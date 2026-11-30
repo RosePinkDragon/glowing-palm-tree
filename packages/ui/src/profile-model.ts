@@ -3,6 +3,7 @@
 import { FULL_NAME_MESSAGE, normalizeFullName } from '@market/core';
 import { accountPendingCopy } from './account-deletion-model.ts';
 import { mobileFieldValue } from './recipient-model.ts';
+import { sameIdentity, type Identity } from './checkout-state.ts';
 
 export type ProfileStatus = 'idle' | 'loading' | 'ready' | 'error';
 export interface ProfileView {
@@ -13,6 +14,27 @@ export interface ProfileView {
   fresh: boolean;
 }
 export const emptyProfileView: ProfileView = { status: 'idle', profile: null, fresh: false };
+
+export type ProfileSnapshot = ProfileView & { identity: Identity };
+export type ProfileState = { snapshot: ProfileSnapshot; request: number };
+type ProfileAction =
+  | { type: 'read-start' | 'save-start' | 'save-finish'; identity: Identity }
+  | { type: 'read-result'; identity: Identity; request: number; change: Partial<ProfileView> }
+  | { type: 'patch'; identity: Identity; change: Partial<ProfileView> };
+
+/** Serialize reads and saves for a single view; responses for old identities or invalidated reads cannot publish. */
+export function advanceProfile(state: ProfileState, current: Identity, action: ProfileAction): ProfileState {
+  if (!sameIdentity(action.identity, current)) return state;
+  const base = sameIdentity(state.snapshot.identity, action.identity) ? state.snapshot : { ...emptyProfileView, identity: action.identity };
+  switch (action.type) {
+    case 'read-start': return { request: state.request + 1, snapshot: { ...base, status: 'loading' } };
+    case 'save-start': return { ...state, request: state.request + 1 };
+    case 'read-result': return action.request === state.request ? { ...state, snapshot: { ...base, ...action.change } } : state;
+    case 'patch': return { ...state, snapshot: { ...base, ...action.change } };
+    case 'save-finish': return sameIdentity(state.snapshot.identity, action.identity) && state.snapshot.status === 'loading'
+      ? { ...state, snapshot: { ...state.snapshot, status: 'error' } } : state;
+  }
+}
 
 /** Required name step: only right after sign-in, only once the server has said there is no name, never on a failed read. */
 export const needsNameStep = (view: ProfileView) => view.fresh && view.status === 'ready' && view.profile === null;
