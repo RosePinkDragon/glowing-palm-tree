@@ -185,7 +185,7 @@ jobs:
               node tests/browser/quick-checkout187.mjs
               node tests/browser/delete-account51.mjs
           - shard: telemetry
-            commands: node scripts/check-telemetry-privacy.mjs
+            commands: node scripts/check-telemetry-privacy.mjs --negative-control
           - shard: cart-photos
             commands: |
               node tests/browser/cart.mjs
