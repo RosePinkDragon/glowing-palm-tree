@@ -1,7 +1,7 @@
 import { initializeApp, getApps, type FirebaseOptions } from 'firebase/app';
 import { initializeAnalytics, isSupported as analyticsSupported, logEvent, setAnalyticsCollectionEnabled, type Analytics } from 'firebase/analytics';
 import { getMessaging, getToken, deleteToken, isSupported as messagingSupported, onMessage, type Messaging } from 'firebase/messaging';
-import { scrubBreadcrumb, scrubEvent, setErrorReporter, setTracer } from './index.ts';
+import { scrubBreadcrumb, scrubEvent, setErrorReporter } from './index.ts';
 import type { AnalyticsPort, MessagingPort, MonitoringPort, TokenResult } from './index';
 
 export type WebConfig = FirebaseOptions & { apiKey: string; projectId: string; appId: string; messagingSenderId: string; measurementId?: string };
@@ -44,26 +44,6 @@ export function createWebAnalytics(config: Partial<WebConfig>, policy?: { enhanc
       clearAnalyticsCookies();
     },
     send(name, context) { if (analytics) logEvent(analytics, name, context); }
-  };
-}
-
-/** Firebase Performance, loaded with a dynamic import only after consent. Needs the same public config as analytics; without it enable() throws and nothing loads. */
-export function createWebPerformance(config: Partial<WebConfig>): MonitoringPort {
-  let perf: import('firebase/performance').FirebasePerformance | undefined;
-  return {
-    async enable() {
-      if (!configured(config)) throw new Error('Firebase Performance is not configured.');
-      const sdk = await import('firebase/performance');
-      perf ??= sdk.getPerformance(appFor(config));
-      perf.instrumentationEnabled = true;
-      perf.dataCollectionEnabled = true;
-      const current = perf;
-      setTracer(name => { const t = sdk.trace(current, name); t.start(); return () => t.stop(); });
-    },
-    async disable() {
-      setTracer(undefined);
-      if (perf) { perf.instrumentationEnabled = false; perf.dataCollectionEnabled = false; }
-    }
   };
 }
 

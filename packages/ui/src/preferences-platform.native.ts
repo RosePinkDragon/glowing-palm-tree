@@ -4,5 +4,5 @@ const analytics: AnalyticsPort = {
   async disable() {},
   send() {},
 };
-const performance: MonitoringPort = { async enable() {}, async disable() {} };
-export function preferenceAdapters() { return { analytics, performance, errors: performance, messaging: unavailableNativeMessaging() }; }
+const errors: MonitoringPort = { async enable() {}, async disable() {} };
+export function preferenceAdapters() { return { analytics, errors, messaging: unavailableNativeMessaging() }; }

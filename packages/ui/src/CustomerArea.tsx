@@ -22,7 +22,7 @@ import { CustomerHistory, CustomerOrderDetail, type ReorderAction } from './Cust
 import { useCustomerCart } from './useCustomerCart';
 import { nameToSaveAfterOrder, type ProfileRead } from './recipient-model';
 import { OfferError, OutsideHoursError, PricingChangedError, ServiceError } from '@market/services';
-import { traced, type EventName } from '@market/notifications';
+import type { EventName } from '@market/notifications';
 import { capturePricing, revisedLines, visibleQuote, type RevisedQuote } from './pricing-model';
 import { RevisedPricing } from './RevisedPricing';
 import { cartKey, readCart } from './cart-state';
@@ -143,7 +143,7 @@ export function CustomerArea({ businessId }: { businessId: BusinessSlug }) {
     setSignedOutKey(null); setRateLimitedKey(null);
     if (market.identity.current.userId !== saved.userId) { navigation.current?.login('/cart'); setLocalError('Sign in with the account used for this order to recover it.'); return; } const started = market.identity.current;
     try {
-      const order = await traced('checkout_submit', () => market.services.placeOrder(orderInput(saved)));
+      const order = await market.services.placeOrder(orderInput(saved));
       if (!sameIdentity(started, market.identity.current)) return;
       market.preferences.fireOnce('order_completed', order.id);
       // The profile has no name and this order was for "Me": keep the name just ordered with as the profile name (#45). Best effort: the order is
