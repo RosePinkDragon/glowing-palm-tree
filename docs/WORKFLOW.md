@@ -48,13 +48,14 @@ The live ruleset is **Protect Main** (id `28394332`). The repository owner creat
   - the branch must be up to date with `main` before merging (strict).
 - **Approvals:** 0 required. The owner is the only human account, and GitHub doesn't let an author approve their own PR. Independent review is done by a separate reviewer agent and recorded in the PR, as this workflow requires.
 - **Bypass actors:** none.
-- **Browser QA** (`browser-qa.yml`) runs only on pushes to `main`, so it can't be a required PR check. The same browser shards run inside App CI and are covered by `ci`.
+- **Browser shards** run inside App CI (#231), so the `ci` aggregate covers them. There is no separate browser check to require.
 
-Verified on 30 November 2026:
-- `GET /repos/RosePinkDragon/glowing-palm-tree/rules/branches/main` returns `deletion`, `non_fast_forward`, `pull_request` and `required_status_checks`, and the branch reports `protected: true`.
-- A disposable PR (#283) was blocked while its required checks were pending, and was closed unmerged.
-- A direct update of `main` with an empty commit was rejected. GitHub said changes must go through a pull request with both checks.
-- PR #281 merged once both checks passed.
+Checked on 30 November 2026:
+- **Read from the API:** `GET /repos/RosePinkDragon/glowing-palm-tree/rules/branches/main` returns `deletion`, `non_fast_forward`, `pull_request` and `required_status_checks`, and the branch reports `protected: true`.
+- **Read from the API:** PR #281 merged once both required checks passed, and the disposable PR #283 was closed unmerged.
+- **Reported by the owner (not recorded in the API):**
+  - GitHub showed #283 as blocked while its checks were pending;
+  - an attempted update of `main` with an empty commit was rejected, saying changes must go through a pull request with both checks.
 
 **Ownership and emergencies.** The repository owner (`RosePinkDragon`) owns these settings. Agents and contributors never change them. In an emergency, the owner temporarily disables or edits the ruleset in **Settings → Rules → Rulesets** (GitHub records this in the audit log), makes the minimum change, restores the ruleset at once, and opens an issue for a follow-up review of what bypassed the gates.
 
