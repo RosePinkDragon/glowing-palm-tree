@@ -6,6 +6,8 @@ import { dayOffersTotal, emptyOfferForm, firstOfferError, formatIst, formatWindo
 const offer = (over: Partial<OwnerOffer> = {}): OwnerOffer => ({ id: 'a', version: 1, paused: false, createdAt: '2026-11-20T10:00:00.000Z', status: 'active', useCount: 0, discountGivenPaise: 0, termsLocked: false, usageKnown: true, name: 'Dinner', kind: 'percent', value: 20, maxDiscountPaise: 10000,
   minOrderPaise: 30000, applyMode: 'automatic', code: null, firstOrderOnly: false, perCustomerLimit: null, totalLimit: null, startsAt: null, endsAt: null, window: null, ...over });
 const form = (over: Partial<OfferForm> = {}): OfferForm => ({ ...emptyOfferForm(), name: 'Dinner deal', value: '20', ...over });
+// Dates in these tests are fixed, so validation uses a fixed clock too (#285).
+const fixedClock = { now: new Date('2026-11-20T12:00:00Z') };
 const errorsOf = (f: OfferForm) => { const r = validateOfferForm(f); assert.equal(r.ok, false); return r.ok ? {} : r.errors; };
 
 test('summaries, application and usage wording', () => {
@@ -37,7 +39,7 @@ test('dates are India time and must be real', () => {
 
 test('a valid form becomes an exact OfferInput', () => {
   const r = validateOfferForm(form({ maxDiscount: '100', minOrder: '300', applyMode: 'code', code: ' dinner20 ', firstOrderOnly: true, perCustomerLimit: '2', totalLimit: '500', startsAt: '2026-11-21 18:00', endsAt: '2026-12-31 23:59',
-    windowOn: true, windowFrom: '18:00', windowTo: '22:30', windowDays: [5, 1] }));
+    windowOn: true, windowFrom: '18:00', windowTo: '22:30', windowDays: [5, 1] }), fixedClock);
   assert.ok(r.ok); if (r.ok) assert.deepEqual(r.input, { name: 'Dinner deal', kind: 'percent', value: 20, maxDiscountPaise: 10000, minOrderPaise: 30000, applyMode: 'code', code: 'DINNER20', firstOrderOnly: true, perCustomerLimit: 2, totalLimit: 500,
     startsAt: '2026-11-21T12:30:00.000Z', endsAt: '2026-12-31T18:29:00.000Z', window: { from: '18:00', to: '22:30', days: [1, 5] } });
   const flat = validateOfferForm(form({ kind: 'flat', value: '50.50', maxDiscount: '999' })); assert.ok(flat.ok); if (flat.ok) assert.deepEqual([flat.input.value, flat.input.maxDiscountPaise], [5050, null], 'max discount is for percent offers only');
@@ -74,8 +76,8 @@ test('an offer round-trips through the form, and a used offer only edits name an
   const o = offer({ kind: 'flat', value: 5050, maxDiscountPaise: null, minOrderPaise: 0, applyMode: 'code', code: 'SAVE50', perCustomerLimit: 1, startsAt: '2026-11-21T12:30:00.000Z', window: { from: '18:00', to: '22:30', days: [2, 4] } });
   const f = formFromOffer(o);
   assert.deepEqual([f.value, f.minOrder, f.startsAt, f.windowOn, f.windowDays], ['50.50', '', '2026-11-21 18:00', true, [2, 4]]);
-  const r = validateOfferForm(f); assert.ok(r.ok); if (r.ok) { const { name, kind, value, maxDiscountPaise, minOrderPaise, applyMode, code, firstOrderOnly, perCustomerLimit, totalLimit, startsAt, endsAt, window } = o; assert.deepEqual(r.input, { name, kind, value, maxDiscountPaise, minOrderPaise, applyMode, code, firstOrderOnly, perCustomerLimit, totalLimit, startsAt, endsAt, window }); }
-  assert.deepEqual(validateLockedForm({ name: ' New name ', endsAt: '2026-12-01 00:00' }), { ok: true, patch: { name: 'New name', endsAt: '2026-11-30T18:30:00.000Z' } });
-  assert.deepEqual(validateLockedForm({ name: 'Fine', endsAt: '' }), { ok: true, patch: { name: 'Fine', endsAt: null } });
-  assert.deepEqual(validateLockedForm({ name: 'x', endsAt: 'nope' }), { ok: false, errors: { name: 'Enter a name of 3 to 40 characters.', endsAt: 'Enter it as 2026-11-21 18:00 (India time), or leave it empty.' } });
+  const r = validateOfferForm(f, fixedClock); assert.ok(r.ok); if (r.ok) { const { name, kind, value, maxDiscountPaise, minOrderPaise, applyMode, code, firstOrderOnly, perCustomerLimit, totalLimit, startsAt, endsAt, window } = o; assert.deepEqual(r.input, { name, kind, value, maxDiscountPaise, minOrderPaise, applyMode, code, firstOrderOnly, perCustomerLimit, totalLimit, startsAt, endsAt, window }); }
+  assert.deepEqual(validateLockedForm({ name: ' New name ', endsAt: '2026-12-01 00:00' }, fixedClock), { ok: true, patch: { name: 'New name', endsAt: '2026-11-30T18:30:00.000Z' } });
+  assert.deepEqual(validateLockedForm({ name: 'Fine', endsAt: '' }, fixedClock), { ok: true, patch: { name: 'Fine', endsAt: null } });
+  assert.deepEqual(validateLockedForm({ name: 'x', endsAt: 'nope' }, fixedClock), { ok: false, errors: { name: 'Enter a name of 3 to 40 characters.', endsAt: 'Enter it as 2026-11-21 18:00 (India time), or leave it empty.' } });
 });
