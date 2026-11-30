@@ -1,9 +1,28 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { emptyProfileView, initialsOf, needsNameStep, profileFailure, validateProfileName, verifiedPhoneDisplay, type ProfileView } from './profile-model.ts';
+import { advanceProfile, emptyProfileView, initialsOf, needsNameStep, profileFailure, validateProfileName, verifiedPhoneDisplay, type ProfileState, type ProfileView } from './profile-model.ts';
 
 const view = (change: Partial<ProfileView>): ProfileView => ({ ...emptyProfileView, ...change });
 const saved = { fullName: 'Asha Patil' };
+
+test('a failed save releases the loading state of an invalidated read without changing another account', () => {
+  const identity = { userId: 'customer-a', generation: 1 };
+  let state: ProfileState = { snapshot: { ...view({ fresh: true }), identity }, request: 0 };
+  state = advanceProfile(state, identity, { type: 'read-start', identity });
+  const read = state.request;
+  assert.equal(state.snapshot.status, 'loading');
+  state = advanceProfile(state, identity, { type: 'save-start', identity });
+  state = advanceProfile(state, identity, { type: 'save-finish', identity }); // save rejected
+  assert.equal(state.snapshot.status, 'error');
+  state = advanceProfile(state, identity, { type: 'read-result', identity, request: read, change: { status: 'ready', profile: saved } });
+  assert.deepEqual(state.snapshot, { ...view({ status: 'error', fresh: true }), identity }, 'the late read cannot replace the error');
+  const ready = advanceProfile(state, identity, { type: 'patch', identity, change: { status: 'ready', profile: saved } });
+  assert.strictEqual(advanceProfile(ready, identity, { type: 'save-finish', identity }), ready, 'a successful save stays ready');
+  for (const current of [{ userId: 'customer-b', generation: 2 }, { ...identity, generation: 2 }]) {
+    assert.strictEqual(advanceProfile(state, current, { type: 'save-finish', identity }), state, 'a different identity is untouched');
+    assert.strictEqual(advanceProfile(state, current, { type: 'read-result', identity, request: state.request, change: { status: 'ready' } }), state);
+  }
+});
 
 test('the name step is only for an account that just signed in and the server says has no name', () => {
   assert.equal(needsNameStep(view({ fresh: true, status: 'ready', profile: null })), true);
