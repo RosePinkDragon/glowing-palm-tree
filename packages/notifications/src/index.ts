@@ -43,26 +43,11 @@ export function createAnalytics(port: AnalyticsPort, context: AnalyticsContext) 
   };
 }
 
-/** Speed monitoring (Firebase Performance). The only custom traces; names carry no data and traces take no attributes. */
-const customTraceNames = ['checkout_submit', 'otp_request', 'otp_verify', 'photo_upload'] as const;
-const traceNames = new Set<string>(customTraceNames);
-export type TraceName = typeof customTraceNames[number];
 export interface MonitoringPort {
   /** Loads and starts the SDK. Must not be called before consent. */
   enable(): Promise<void>;
   /** Stops collection. */
   disable(): Promise<void>;
-}
-type Tracer = (name: TraceName) => () => void;
-let tracer: Tracer | undefined;
-/** Installed by a monitoring adapter while it is enabled; pass undefined on withdrawal. */
-export function setTracer(next: Tracer | undefined) { tracer = next; }
-/** Runs `work` inside a named trace when speed monitoring is active; otherwise just runs it. A tracing fault never affects `work`. */
-export async function traced<T>(name: TraceName, work: () => Promise<T>): Promise<T> {
-  let stop: (() => void) | undefined;
-  try { if (traceNames.has(name)) stop = tracer?.(name); } catch { stop = undefined; }
-  try { return await work(); }
-  finally { try { stop?.(); } catch { /* ignore */ } }
 }
 
 /** Error reports (Sentry). The reporter is installed only while consent is on; reportError does nothing otherwise. */

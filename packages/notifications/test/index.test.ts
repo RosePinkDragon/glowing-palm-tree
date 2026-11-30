@@ -1,9 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { registerHooks } from 'node:module';
 import { defaultStackParser, exceptionFromError } from '@sentry/browser';
-import { createAnalytics, createEventOnce, createMessaging, createMonitoring, reportError, scrubBreadcrumb, scrubEvent, scrubText, setErrorReporter, setTracer, traced, unavailableNativeMessaging, type EventName } from '../src/index.ts';
-import { createWebErrorReporting, createWebPerformance, webSentryOptions } from '../src/web.ts';
+import { createAnalytics, createEventOnce, createMessaging, createMonitoring, reportError, scrubBreadcrumb, scrubEvent, scrubText, setErrorReporter, unavailableNativeMessaging, type EventName } from '../src/index.ts';
+import { createWebErrorReporting, webSentryOptions } from '../src/web.ts';
 
 test('analytics waits for explicit consent and only forwards allowlisted context and events', async () => {
   const calls: unknown[] = [];
@@ -106,7 +105,7 @@ test('logout during in-flight registration removes the registration', async () =
   assert.deepEqual(calls, ['register', 'remove', 'delete']);
 });
 
-test('speed monitoring loads nothing before consent and stops on withdrawal', async () => {
+test('error reporting loads nothing before consent and stops on withdrawal', async () => {
   const calls: string[] = [];
   const monitoring = createMonitoring([{ async enable() { calls.push('enable'); }, async disable() { calls.push('disable'); } }]);
   assert.deepEqual(calls, []);
@@ -115,7 +114,7 @@ test('speed monitoring loads nothing before consent and stops on withdrawal', as
   assert.deepEqual(calls, ['enable', 'disable']);
 });
 
-test('speed monitoring withdrawal during start disables it and a failing port never rejects', async () => {
+test('error reporting withdrawal during start disables it and a failing port never rejects', async () => {
   let finish!: () => void;
   const calls: string[] = [];
   const monitoring = createMonitoring([{ enable: () => new Promise<void>(resolve => { finish = resolve; }), async disable() { calls.push('disable'); } }, { async enable() { throw new Error('unconfigured'); }, async disable() { calls.push('disable-failed'); } }]);
@@ -126,78 +125,6 @@ test('speed monitoring withdrawal during start disables it and a failing port ne
   await Promise.all([starting, withdrawing]);
   // Disabling twice is harmless; what matters is that both ports end disabled and a throwing port never rejects.
   assert.deepEqual([...new Set(calls)].sort(), ['disable', 'disable-failed']);
-});
-
-test('the web performance adapter does not load or install a tracer without configuration', async () => {
-  const performance = createWebPerformance({});
-  await assert.rejects(performance.enable(), /not configured/);
-  let ran = false;
-  assert.equal(await traced('checkout_submit', async () => { ran = true; return 7; }), 7);
-  assert.equal(ran, true);
-  await performance.disable();
-});
-
-test('the performance adapter only collects custom traces and keeps automatic instrumentation off across consent changes', async (t) => {
-  const sdkUrl = 'data:text/javascript,' + encodeURIComponent(`
-    export const calls = [];
-    export const perf = { instrumentationEnabled: true, dataCollectionEnabled: false };
-    export function initializePerformance(app, settings) {
-      calls.push(['init', app.name, settings]);
-      return Object.assign(perf, settings);
-    }
-    export function trace(instance, name) {
-      return { record: (start, duration) => {
-        if (!(start > 0 && duration > 0)) throw new Error('Expected positive trace timing');
-        calls.push(['trace', name, instance.instrumentationEnabled, instance.dataCollectionEnabled]);
-      } };
-    }
-  `);
-  const hooks = registerHooks({
-    resolve(specifier, context, nextResolve) {
-      if (specifier === 'firebase/performance' && context.parentURL?.endsWith('/src/web.ts')) {
-        return { url: sdkUrl, shortCircuit: true };
-      }
-      return nextResolve(specifier, context);
-    },
-  });
-  t.after(() => hooks.deregister());
-  const sdk = await import(sdkUrl) as { calls: unknown[]; perf: { instrumentationEnabled: boolean; dataCollectionEnabled: boolean } };
-  const monitoring = createMonitoring([createWebPerformance({ apiKey: 'test', projectId: 'test', appId: 'test', messagingSenderId: 'test' })]);
-  t.after(() => monitoring.setConsent(false));
-  await traced('checkout_submit', async () => {});
-  assert.deepEqual(sdk.calls, []);
-  await monitoring.setConsent(true);
-  assert.deepEqual(sdk.perf, { instrumentationEnabled: false, dataCollectionEnabled: false });
-  await traced('checkout_submit', async () => {});
-  await traced('Mango Lane' as never, async () => {});
-  assert.equal(sdk.perf.dataCollectionEnabled, false);
-  let finish!: () => void;
-  const oldTrace = traced('otp_verify', () => new Promise<void>(resolve => { finish = resolve; }));
-  await monitoring.setConsent(false);
-  assert.deepEqual(sdk.perf, { instrumentationEnabled: false, dataCollectionEnabled: false });
-  await traced('otp_verify', async () => {});
-  await monitoring.setConsent(true);
-  finish();
-  await oldTrace;
-  await traced('photo_upload', async () => {});
-  assert.deepEqual(sdk.calls, [
-    ['init', '[DEFAULT]', { instrumentationEnabled: false, dataCollectionEnabled: false }],
-    ['trace', 'checkout_submit', false, true],
-    ['trace', 'photo_upload', false, true],
-  ]);
-});
-
-test('traced records names only, stops on failure and ignores tracer faults', async () => {
-  const events: string[] = [];
-  setTracer(name => { events.push(`start ${name}`); return () => events.push(`stop ${name}`); });
-  assert.equal(await traced('otp_request', async () => 'ok'), 'ok');
-  await assert.rejects(traced('photo_upload', async () => { throw new Error('upload failed'); }), /upload failed/);
-  assert.deepEqual(events, ['start otp_request', 'stop otp_request', 'start photo_upload', 'stop photo_upload']);
-  setTracer(() => { throw new Error('tracer broke'); });
-  assert.equal(await traced('otp_verify', async () => 'still runs'), 'still runs');
-  setTracer(undefined);
-  assert.equal(await traced('otp_verify', async () => 'no tracer'), 'no tracer');
-  assert.deepEqual(events.length, 4);
 });
 
 test('events fire once, even when called twice at the same moment as under StrictMode', async () => {

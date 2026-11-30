@@ -31,12 +31,12 @@ export function useNotificationPreferences(business: BusinessSlug, audience: App
   const controllers = useMemo(() => {
     const adapters = preferenceAdapters();
     const tokenSessions = new Map<string, string>();
-    // One consent control: speed monitoring starts and stops with analytics. It never rejects, so a monitoring fault cannot block analytics or ordering.
+    // Error reporting follows the analytics consent switch. A reporting fault cannot block analytics or ordering.
     const base = createAnalytics(adapters.analytics, { brand: business.replace(/-/g, '_') as 'ammu_sammu' | 'kokani_dine_inn', audience });
-    const monitoring = createMonitoring([adapters.performance, adapters.errors]);
+    const monitoring = createMonitoring([adapters.errors]);
     const analytics = {
       track: base.track,
-      async setConsent(granted: boolean) { const speed = monitoring.setConsent(granted); try { await base.setConsent(granted); } finally { await speed; } },
+      async setConsent(granted: boolean) { const reporting = monitoring.setConsent(granted); try { await base.setConsent(granted); } finally { await reporting; } },
     };
     return {
       analytics,
