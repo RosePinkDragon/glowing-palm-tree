@@ -5,10 +5,10 @@ import { createAnalytics, createEventOnce, createMessaging, createMonitoring, ty
 import type { AppAudience, BusinessSlug } from '@market/core';
 import type { MarketServices } from '@market/services';
 import { preferenceAdapters } from './preferences-platform';
+import { preferencesOff, readPreferences, storePreferences, type Preferences } from './preferences-model';
 
 type Session = Awaited<ReturnType<MarketServices['auth']['session']>>;
-type Preferences = { analytics: boolean; push: boolean };
-const off: Preferences = { analytics: false, push: false };
+type Consent = 'analytics' | 'crashReports';
 export function preferenceKey(business: BusinessSlug, audience: AppAudience, userId: string) { return `market:preferences:${business}:${audience}:${encodeURIComponent(userId)}`; }
 function explain(result: Availability): string {
   if (result.status === 'ready') return 'Notifications are on.';
@@ -19,27 +19,27 @@ function explain(result: Availability): string {
 }
 
 export function useNotificationPreferences(business: BusinessSlug, audience: AppAudience, session: Session, services: MarketServices, refreshOrders: () => Promise<void>) {
-  const [prefs, setPrefs] = useState<Preferences>(off);
+  const [prefs, setPrefs] = useState<Preferences>(preferencesOff);
   const [ready, setReady] = useState(false);
   const [analyticsMessage, setAnalyticsMessage] = useState('');
+  const [crashReportsMessage, setCrashReportsMessage] = useState('');
   const [pushMessage, setPushMessage] = useState('');
   const [busy, setBusy] = useState(false);
   const [retryGeneration, setRetryGeneration] = useState(0);
   const currentSession = useRef(session); currentSession.current = session;
   const active = useRef(0);
   const pushEnabled = useRef(false);
+  const signingOut = useRef(false);
+  const requestedConsent = useRef({ analytics: false, crashReports: false });
+  const pendingWithdrawal = useRef<Partial<Record<Consent, string>>>({});
+  const consentChanges = useRef({ analytics: 0, crashReports: 0 });
   const controllers = useMemo(() => {
     const adapters = preferenceAdapters();
     const tokenSessions = new Map<string, string>();
-    // Error reporting follows the analytics consent switch. A reporting fault cannot block analytics or ordering.
-    const base = createAnalytics(adapters.analytics, { brand: business.replace(/-/g, '_') as 'ammu_sammu' | 'kokani_dine_inn', audience });
-    const monitoring = createMonitoring([adapters.errors]);
-    const analytics = {
-      track: base.track,
-      async setConsent(granted: boolean) { const reporting = monitoring.setConsent(granted); try { await base.setConsent(granted); } finally { await reporting; } },
-    };
+    const analytics = createAnalytics(adapters.analytics, { brand: business.replace(/-/g, '_') as 'ammu_sammu' | 'kokani_dine_inn', audience });
     return {
       analytics,
+      crashReports: createMonitoring([adapters.errors]),
       once: createEventOnce(name => analytics.track(name)),
       messaging: createMessaging(adapters.messaging, {
         async register(userId, token) {
@@ -60,54 +60,106 @@ export function useNotificationPreferences(business: BusinessSlug, audience: App
   }, [business, audience, services]);
   const userId = session?.user.id;
   const key = userId ? preferenceKey(business, audience, userId) : '';
-  const save = async (value: Preferences) => { await AsyncStorage.setItem(key, JSON.stringify(value)); };
+  const save = useCallback((changes?: Partial<Preferences>, canWrite?: () => boolean) => {
+    const store = () => storePreferences(AsyncStorage, key, changes, canWrite);
+    if (Platform.OS === 'web' && typeof navigator !== 'undefined' && navigator.locks) {
+      return navigator.locks.request(key, store);
+    }
+    return store();
+  }, [key]);
+  const latestPreferences = useCallback((fallback: Preferences = preferencesOff) => {
+    let value = fallback;
+    if (Platform.OS === 'web' && typeof window !== 'undefined') {
+      try { value = readPreferences(window.localStorage.getItem(key)); } catch { value = preferencesOff; }
+    }
+    return {
+      ...value,
+      analytics: pendingWithdrawal.current.analytics === key ? false : value.analytics,
+      crashReports: pendingWithdrawal.current.crashReports === key ? false : value.crashReports,
+    };
+  }, [key]);
+  const applyConsent = useCallback((kind: Consent, enabled: boolean) => {
+    if (enabled && signingOut.current) return Promise.resolve();
+    if (requestedConsent.current[kind] === enabled) return Promise.resolve();
+    requestedConsent.current[kind] = enabled;
+    return controllers[kind].setConsent(enabled);
+  }, [controllers]);
+  const stopTelemetry = useCallback(() => {
+    void applyConsent('analytics', false).catch(() => {});
+    void applyConsent('crashReports', false);
+  }, [applyConsent]);
   useEffect(() => {
     const generation = ++active.current;
     let subscribed = true;
-    pushEnabled.current = false; setReady(false); setBusy(false); setPrefs(off); setAnalyticsMessage(''); setPushMessage('');
-    if (!userId) { void controllers.analytics.setConsent(false); return () => { active.current++; }; }
+    pushEnabled.current = false; setReady(false); setBusy(false); setPrefs(preferencesOff); setAnalyticsMessage(''); setCrashReportsMessage(''); setPushMessage('');
+    if (!userId) { stopTelemetry(); return () => { active.current++; }; }
     const stop = controllers.messaging.onHint(() => { if (subscribed && active.current === generation && currentSession.current?.user.id === userId) void refreshOrders(); });
     const resume = () => { if (subscribed && active.current === generation) void controllers.messaging.resume(userId).then(result => { if (subscribed && active.current === generation) setPushMessage(explain(result)); }).catch(() => { if (subscribed && active.current === generation) setPushMessage('Could not update notifications. Please try again.'); }); };
-    void AsyncStorage.getItem(key).then(async raw => {
-      let value = off;
-      try { const parsed = raw ? JSON.parse(raw) : null; value = { analytics: parsed?.analytics === true, push: parsed?.push === true }; } catch { /* Invalid saved preferences default off. */ }
+    void save().then(stored => {
       if (!subscribed || active.current !== generation) return;
+      const value = latestPreferences(stored);
       setPrefs(value); pushEnabled.current = value.push; setReady(true);
-      if (value.analytics) void controllers.analytics.setConsent(true).then(() => { if (subscribed && active.current === generation) return controllers.analytics.track('app_open'); }).catch(() => { if (subscribed && active.current === generation) setAnalyticsMessage('Analytics is not available yet.'); });
+      void applyConsent('analytics', value.analytics).then(() => { if (value.analytics && subscribed && active.current === generation) return controllers.analytics.track('app_open'); }).catch(() => { if (subscribed && active.current === generation) setAnalyticsMessage('Usage analytics is not available yet.'); });
+      void applyConsent('crashReports', value.crashReports);
       if (value.push) resume();
     }).catch(() => { if (subscribed && active.current === generation) { setReady(true); setAnalyticsMessage('Settings could not be restored on this device.'); } });
     const onStorage = (event: StorageEvent) => {
-      if (event.key !== key && event.key !== null) return;
-      let next = off;
-      try { const parsed = event.newValue ? JSON.parse(event.newValue) : null; next = { analytics: parsed?.analytics === true, push: parsed?.push === true }; } catch { /* Default off. */ }
+      if (!subscribed || active.current !== generation || (event.key !== key && event.key !== null)) return;
+      const next = latestPreferences();
+      const pushChanged = pushEnabled.current !== next.push;
       pushEnabled.current = next.push; setPrefs(next);
-      void controllers.analytics.setConsent(next.analytics).catch(() => { if (subscribed) setAnalyticsMessage('Analytics is not available yet.'); });
-      if (next.push) resume(); else { controllers.messaging.invalidate(); void controllers.messaging.disable().catch(() => {}); }
+      void applyConsent('analytics', next.analytics).catch(() => { if (subscribed) setAnalyticsMessage('Usage analytics is not available yet.'); });
+      void applyConsent('crashReports', next.crashReports);
+      if (pushChanged) {
+        if (next.push) resume();
+        else { controllers.messaging.invalidate(); void controllers.messaging.disable().catch(() => {}); }
+      }
     };
     if (Platform.OS === 'web' && typeof window !== 'undefined') window.addEventListener('storage', onStorage);
     const appState = AppState.addEventListener('change', state => { if (state === 'active' && pushEnabled.current) resume(); });
-    return () => { subscribed = false; active.current++; controllers.messaging.invalidate(); stop(); appState.remove(); if (Platform.OS === 'web' && typeof window !== 'undefined') window.removeEventListener('storage', onStorage); void controllers.analytics.setConsent(false); void controllers.messaging.disable().catch(() => {}); };
-  }, [userId, key, controllers, refreshOrders, retryGeneration]);
-  const setAnalytics = useCallback(async (enabled: boolean) => {
-    const generation = active.current; setBusy(true); setAnalyticsMessage('');
+    return () => { subscribed = false; active.current++; controllers.messaging.invalidate(); stop(); appState.remove(); if (Platform.OS === 'web' && typeof window !== 'undefined') window.removeEventListener('storage', onStorage); stopTelemetry(); void controllers.messaging.disable().catch(() => {}); };
+  }, [userId, key, controllers, refreshOrders, retryGeneration, save, latestPreferences, applyConsent, stopTelemetry]);
+  const setConsent = useCallback(async (kind: Consent, enabled: boolean) => {
+    if (!userId || (enabled && signingOut.current)) return;
+    const feedback = kind === 'analytics' ? setAnalyticsMessage : setCrashReportsMessage;
+    const generation = active.current;
+    const change = ++consentChanges.current[kind];
+    const current = () => generation === active.current && change === consentChanges.current[kind];
+    feedback('');
+    const withdrawals = pendingWithdrawal.current;
+    if (enabled) delete withdrawals[kind];
+    else withdrawals[kind] = key;
+    setPrefs(previous => ({ ...previous, [kind]: enabled }));
     try {
-      if (!enabled) await controllers.analytics.setConsent(false);
-      const next = { ...prefs, analytics: enabled }; await save(next);
-      if (generation !== active.current) return;
-      setPrefs(next);
-      if (enabled) { await controllers.analytics.setConsent(true); if (generation === active.current) await controllers.analytics.track('app_open'); }
-      if (generation === active.current) setAnalyticsMessage(enabled ? 'Analytics is on.' : 'Analytics is off.');
-    } catch { if (generation === active.current) setAnalyticsMessage('Could not update analytics. Please try again.'); }
-    finally { if (generation === active.current) setBusy(false); }
-  }, [controllers, prefs, key]);
+      const stopped = enabled ? Promise.resolve() : applyConsent(kind, false);
+      const [stored] = await Promise.all([save({ [kind]: enabled }, current), stopped]);
+      if (!current()) return;
+      delete withdrawals[kind];
+      const savedChoice = enabled && latestPreferences(stored)[kind];
+      setPrefs(previous => ({ ...previous, [kind]: savedChoice }));
+      if (enabled) {
+        await applyConsent(kind, savedChoice);
+        if (kind === 'analytics' && savedChoice && current()) await controllers.analytics.track('app_open');
+      }
+      if (current()) feedback(kind === 'analytics'
+        ? savedChoice ? 'Usage analytics is on.' : 'Usage analytics is off.'
+        : savedChoice ? 'Crash report preference saved.' : 'Crash reports are off.');
+    } catch {
+      if (!current()) return;
+      setPrefs(previous => ({ ...previous, [kind]: latestPreferences(previous)[kind] }));
+      feedback(kind === 'analytics'
+        ? 'Could not update usage analytics. Please try again.' : 'Could not update crash reports. Please try again.');
+    }
+  }, [applyConsent, controllers, key, latestPreferences, save, userId]);
+  const setAnalytics = useCallback((enabled: boolean) => setConsent('analytics', enabled), [setConsent]);
+  const setCrashReports = useCallback((enabled: boolean) => setConsent('crashReports', enabled), [setConsent]);
   const setPush = useCallback((enabled: boolean) => {
     if (!userId) return;
     const generation = active.current; setBusy(true); setPushMessage('');
     if (!enabled) {
       controllers.messaging.invalidate(); pushEnabled.current = false;
-      const next = { ...prefs, push: false };
-      setPrefs(next);
-      void Promise.all([save(next), controllers.messaging.disable()]).then(() => {
+      setPrefs(current => ({ ...current, push: false }));
+      void Promise.all([save({ push: false }), controllers.messaging.disable()]).then(() => {
         if (generation === active.current) setPushMessage('Notifications are off.');
       }).catch(() => { if (generation === active.current) setPushMessage('Could not fully update notifications. Please try again.'); })
         .finally(() => { if (generation === active.current) setBusy(false); });
@@ -116,12 +168,17 @@ export function useNotificationPreferences(business: BusinessSlug, audience: App
     // The call must begin here, within the click handler, before any await.
     void controllers.messaging.enable(userId).then(async result => {
       if (generation !== active.current) return;
-      if (result.status === 'ready') { const next = { ...prefs, push: true }; await save(next); if (generation !== active.current) return; setPrefs(next); pushEnabled.current = true; void controllers.analytics.track('notifications_enabled').catch(() => {}); }
+      if (result.status === 'ready') { await save({ push: true }); if (generation !== active.current) return; setPrefs(current => ({ ...current, push: true })); pushEnabled.current = true; void controllers.analytics.track('notifications_enabled').catch(() => {}); }
       if (generation === active.current) setPushMessage(explain(result));
     }).catch(() => { void controllers.messaging.disable().catch(() => {}); if (generation === active.current) setPushMessage('Could not update notifications. Please try again.'); }).finally(() => { if (generation === active.current) setBusy(false); });
-  }, [controllers, prefs, key, userId]);
-  const signOut = useCallback(async () => { setBusy(true); active.current++; controllers.messaging.invalidate(); void controllers.analytics.setConsent(false); try { await controllers.messaging.disable().catch(() => {}); await services.auth.signOut(); } catch (error) { setRetryGeneration(value => value + 1); throw error; } finally { setBusy(false); } }, [controllers, services]);
+  }, [controllers, save, userId]);
+  const signOut = useCallback(async () => {
+    signingOut.current = true; setBusy(true); active.current++; controllers.messaging.invalidate(); stopTelemetry();
+    try { await controllers.messaging.disable().catch(() => {}); await services.auth.signOut(); }
+    catch (error) { setRetryGeneration(value => value + 1); throw error; }
+    finally { signingOut.current = false; setBusy(false); }
+  }, [controllers, services, stopTelemetry]);
   /** Sends a named event at most once per page load (per key); does nothing without consent. */
   const fireOnce = useCallback((name: EventName, key?: string) => { void controllers.once.fire(name, key); }, [controllers]);
-  return { prefs, ready, busy, analyticsMessage, pushMessage, setAnalytics, setPush, signOut, fireOnce };
+  return { prefs, ready, busy, analyticsMessage, crashReportsMessage, pushMessage, setAnalytics, setCrashReports, setPush, signOut, fireOnce };
 }
