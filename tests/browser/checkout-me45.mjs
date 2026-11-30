@@ -3,7 +3,7 @@ import { mkdir } from 'node:fs/promises';
 import { chromium } from 'playwright';
 import { serveWeb } from '../../scripts/serve-web.mjs';
 import { offerRpcMock } from './offer-mocks.mjs';
-import { otpSignIn, profileFixture, profilesUnavailable } from './otp-login.mjs';
+import { answerProfile, otpSignIn, profileFixture, profilesUnavailable } from './otp-login.mjs';
 
 // #45 slice 2c, both brands: checkout's "Me" uses the canonical profile name. The profile name prefills "Me" once the read is confirmed;
 // a typed name is never replaced (not even by a slow read); after a successful order the typed name is saved to a profile that confirmed
@@ -67,13 +67,15 @@ async function run(slug, brand) {
   const text = value => visible(page.getByText(value, { exact: true }));
   const field = label => visible(page.getByLabel(label, { exact: true }));
   const radio = name => visible(page.getByRole('radio', { name, exact: true }));
-  const shot = async name => { await page.waitForTimeout(500); await page.screenshot({ path: `${shots}/${slug}-${name}.png`, fullPage: true }); };
+  const shot = async name => { await page.screenshot({ path: `${shots}/${slug}-${name}.png`, fullPage: true }); };
   const ownKey = user => `market:own-name:${encodeURIComponent(user.id)}`;
   const device = user => page.evaluate(key => localStorage.getItem(key), ownKey(user));
   const until = async (condition, what) => { for (let waited = 0; !(await condition()); waited += 50) { assert.ok(waited < 6000, `timed out waiting for ${what}`); await page.waitForTimeout(50); } };
   const saves = () => profiles.writes.map(write => ({ who: write.who, name: write.body.full_name }));
   const nameValue = () => field('Name').inputValue();
   const frame = () => page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
+  // After the order confirmation, wait until the number of in-flight requests has stayed at zero before asserting no profile write occurred.
+  const networkSettled = () => page.waitForLoadState('networkidle');
   // A signed-in cart reads the profile when it opens: run `action`, wait for that answer, and give the screen a frame to show it.
   const afterRead = async action => {
     const answered = page.waitForResponse(response => new URL(response.url()).pathname === '/rest/v1/profiles' && response.request().method() === 'GET');
@@ -100,9 +102,18 @@ async function run(slug, brand) {
     assert.deepEqual({ name: await nameValue(), phone: await field('Mobile number').inputValue() }, { name: 'Asha Patil', phone: '9876543210' }, 'Name from the profile, Mobile from the verified login');
     assert.equal(await page.evaluate(() => document.body.innerText.includes('Stale Metadata Name')), false, 'user_metadata is never used');
     await shot('me-prefilled-390');
+    await radio('Someone else').click();
+    assert.equal(await field('Recipient name').inputValue(), '', 'the other recipient does not inherit the prefill');
+    await field('Recipient name').fill('Ravi Kadam'); await field('Recipient mobile number').fill('9000011111');
+    await radio('Me').click();
+    assert.deepEqual({ name: await nameValue(), phone: await field('Mobile number').inputValue() }, { name: 'Asha Patil', phone: '9876543210' }, 'switching back keeps the account holder prefill');
+    await radio('Someone else').click(); assert.equal(await field('Recipient name').inputValue(), 'Ravi Kadam', 'the other recipient is kept separately');
+    await radio('Me').click();
+    await field('Name').fill('Unsent Edit'); await openCart();
+    assert.equal(await nameValue(), 'Asha Patil', 'reopening after an unsent edit restores the saved profile name');
     // 2. A name that exists is never replaced by an order, even an edited one; nothing is saved.
     await field('Name').fill('Asha P'); await place({ name: 'Asha P', phone: '+919876543210' });
-    await page.waitForTimeout(300); assert.deepEqual(saves(), [], 'an existing profile name is not overwritten by an order');
+    await networkSettled(); assert.deepEqual(saves(), [], 'an existing profile name is not overwritten by an order');
     assert.equal(profiles.names[users[0].id], 'Asha Patil');
 
     // 3. A typed name wins over a slow profile read: the read is delayed, the customer types first, the answer lands afterwards.
@@ -112,7 +123,7 @@ async function run(slug, brand) {
     assert.equal(await nameValue(), '', 'nothing is shown while the read is slow');
     await field('Name').fill('Typed Early'); await slow; await frame(); profiles.delay = 0;
     assert.equal(await nameValue(), 'Typed Early', 'the late profile read did not overwrite the typed name');
-    await place({ name: 'Typed Early', phone: '+919876543210' }); await page.waitForTimeout(300);
+    await place({ name: 'Typed Early', phone: '+919876543210' }); await networkSettled();
     assert.deepEqual(saves(), [], 'a typed name never replaces an existing profile name');
 
     // 4. No saved name: the typed name is saved to the profile after the order (and only the name is sent).
@@ -128,18 +139,43 @@ async function run(slug, brand) {
     await page.goto(server.url, { waitUntil: 'networkidle' }); await addDish();
     await afterRead(() => visible(page.getByRole('button', { name: /^Cart \(/ })).click()); await text('Deliver to Home').waitFor();
     await radio('Someone else').click(); await field('Recipient name').fill('Ravi Kadam'); await field('Recipient mobile number').fill('9000011111');
-    await place({ name: 'Ravi Kadam', phone: '+919000011111' }); await page.waitForTimeout(300);
+    await place({ name: 'Ravi Kadam', phone: '+919000011111' }); await networkSettled();
     assert.equal(profiles.writes.length, writesBefore, 'a recipient is never saved to the profile'); assert.equal(profiles.names[users[1].id], undefined);
 
     // 6. The profile cannot be read: the order still works and nothing is saved (an unreadable profile is not "no name").
     profiles.mode = 'unavailable'; const before = profiles.writes.length;
     await openCart(); assert.equal(await nameValue(), '', 'unavailable: no name is guessed');
-    await field('Name').fill('Unavailable Typed'); await place({ name: 'Unavailable Typed', phone: '+919123456780' }); await page.waitForTimeout(500);
+    await field('Name').fill('Unavailable Typed'); await place({ name: 'Unavailable Typed', phone: '+919123456780' }); await networkSettled();
     assert.equal(profiles.writes.length, before, 'no save when the profile was unavailable'); profiles.mode = 'live';
     // 7. The save itself fails after the order: the order is unaffected and nothing alarming is shown.
-    profiles.failWrites = 503; await openCart(); await field('Name').fill('Save Fails'); await place({ name: 'Save Fails', phone: '+919123456780' });
-    await until(() => profiles.writes.length === before + 1, 'the failing save request'); await page.waitForTimeout(300);
+    profiles.failWrites = 503; await openCart(); await field('Name').fill('Save Fails');
+    const failedSave = page.waitForResponse(response => new URL(response.url()).pathname === '/rest/v1/profiles' && response.request().method() === 'POST');
+    await place({ name: 'Save Fails', phone: '+919123456780' }); assert.equal((await failedSave).status(), 503);
+    assert.equal(profiles.writes.length, before + 1, 'the failing save was attempted');
     assert.equal(profiles.names[users[1].id], undefined, 'the failed save stored nothing'); assert.deepEqual(errors, []); profiles.failWrites = null;
+
+    // An edited name wins over the legacy device value and the key is removed only after the new name is saved.
+    await page.evaluate(([key, value]) => localStorage.setItem(key, value), [ownKey(users[1]), JSON.stringify({ name: 'Old Name For Meera' })]);
+    await page.goto(server.url, { waitUntil: 'networkidle' }); await addDish();
+    let releaseLegacy;
+    const legacyHeld = new Promise(resolve => { releaseLegacy = resolve; });
+    const legacyPath = url => url.pathname === '/rest/v1/profiles';
+    const legacyRoute = async route => {
+      if (route.request().method() !== 'GET') return route.fallback();
+      await legacyHeld; return answerProfile(profiles, route);
+    };
+    await page.route(legacyPath, legacyRoute);
+    try {
+      const legacyRead = page.waitForResponse(response => new URL(response.url()).pathname === '/rest/v1/profiles' && response.request().method() === 'GET');
+      await visible(page.getByRole('button', { name: /^Cart \(/ })).click(); await text('Deliver to Home').waitFor();
+      assert.equal(await nameValue(), '', 'the profile is still being read');
+      await field('Name').fill('Meera Typed'); releaseLegacy(); await legacyRead; await frame();
+      assert.equal(await nameValue(), 'Meera Typed', 'the typed name wins over the late legacy prefill');
+    } finally { releaseLegacy(); await page.unroute(legacyPath, legacyRoute); }
+    assert.ok(await device(users[1]), 'the old key remains before saving');
+    await place({ name: 'Meera Typed', phone: '+919123456780' });
+    await until(() => profiles.names[users[1].id] === 'Meera Typed', 'the edited name to be saved');
+    await until(async () => (await device(users[1])) === null, 'the edited name to replace the device key');
 
     // 8. The old device-only name: unavailable profile leaves it alone; a profile that confirmed none uses it, saves it only after an order, then removes it.
     await page.evaluate(([key, value]) => localStorage.setItem(key, value), [ownKey(users[2]), JSON.stringify({ name: 'Old Device Name' })]);
@@ -171,9 +207,34 @@ async function run(slug, brand) {
     await page.addInitScript(() => { setInterval(() => { const inputs = Array.from(document.querySelectorAll('input')).map(input => input.value).join(' '); if ((document.body?.innerText + inputs).includes('Asha')) sessionStorage.setItem('sawAsha', '1'); }, 10); });
     await page.goto(server.url, { waitUntil: 'networkidle' });
     profiles.delay = 1500; delete profiles.names[users[1].id]; await signIn(users[1]);
-    await openCart({ read: false }); await page.waitForTimeout(2200); profiles.delay = 0; // the slow read is still on its way when the cart opens
+    await page.goto(server.url, { waitUntil: 'networkidle' }); await addDish();
+    const nextRead = page.waitForResponse(response => new URL(response.url()).pathname === '/rest/v1/profiles' && response.request().method() === 'GET');
+    await visible(page.getByRole('button', { name: /^Cart \(/ })).click(); await text('Delivery details').waitFor(); await text('Deliver to Home').waitFor();
+    await nextRead; await networkSettled(); await frame(); profiles.delay = 0;
     assert.equal(await page.evaluate(() => sessionStorage.getItem('sawAsha')), null, 'the previous account\'s name was never on screen for the next account');
     assert.equal(await nameValue(), '', 'the next account with no name sees an empty Name');
+
+    // Hold the profile save after the order, switch accounts, then complete it with the original request's identity.
+    let releaseSave;
+    const saveHeld = new Promise(resolve => { releaseSave = resolve; });
+    const heldRoute = async route => {
+      if (route.request().method() !== 'POST') return route.fallback();
+      await saveHeld; return answerProfile(profiles, route);
+    };
+    const profilePath = url => url.pathname === '/rest/v1/profiles';
+    await page.route(profilePath, heldRoute);
+    const beforeSwitch = profiles.writes.length;
+    try {
+      const saveStarted = page.waitForRequest(request => new URL(request.url()).pathname === '/rest/v1/profiles' && request.method() === 'POST');
+      await field('Name').fill('Order Account Name'); await place({ name: 'Order Account Name', phone: '+919123456780' });
+      await saveStarted;
+      assert.equal(placed.customer_id, users[1].id, 'the order belongs to the original account');
+      await signOut(); await signIn(users[2]);
+      releaseSave();
+      await until(() => profiles.writes.length === beforeSwitch + 1, 'the held profile save');
+      assert.deepEqual(saves().at(-1), { who: users[1].id, name: 'Order Account Name' }, 'the save uses the identity that placed the order');
+      assert.equal(profiles.names[users[2].id], 'Old Device Name', 'the account signed in later is unchanged');
+    } finally { releaseSave(); await page.unroute(profilePath, heldRoute); }
     assert.deepEqual(errors, []);
     console.log(`PASS: ${slug} checkout "Me" uses the profile name: prefill, typed name kept, save after order, unavailable, migration and account switch`);
   } catch (error) { await shot('checkout-me-failure').catch(() => {}); throw error; }
