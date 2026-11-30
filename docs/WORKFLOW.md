@@ -36,35 +36,30 @@ The preflight enforces agent publication workflow; it does not ban every human f
 creating stacked PRs in GitHub. The existing Delivery policy CI checks main-only PR
 targets, but a required merge gate needs live repository settings.
 
-The additive settings proposal is `docs/policy/main-delivery-ruleset.json`. Its
-checked-in `enforcement: active` value is the desired setting, not evidence of a
-live gate. Read-only inspection on 17 November 2026 returned `[]` from
-`GET /repos/RosePinkDragon/glowing-palm-tree/rulesets?includes_parents=true`.
-Legacy branch protection returned HTTP 403 (`Resource not accessible by integration`),
-so its required checks/protections are unverified; no settings were written or
-activation claimed. An owner with repository administration permission can import
-this JSON at GitHub **Settings → Rules → Rulesets → New ruleset → Import a ruleset**,
-review and save it, or run:
+### Live ruleset on `main` (#215)
 
-```sh
-gh api --hostname github.com --method POST repos/RosePinkDragon/glowing-palm-tree/rulesets --input docs/policy/main-delivery-ruleset.json
-```
+The live ruleset is **Protect Main** (id `28394332`). The repository owner created it on 30 November 2026 with enforcement active. `docs/policy/main-delivery-ruleset.json` mirrors it. GitHub's live setting is the source of truth; keep this file in step when the setting changes.
 
-Create this as an additional ruleset and preserve existing protections. The payload
-requires PRs and the `Delivery policy` status from GitHub Actions (app ID 15368),
-with an up-to-date branch, no bypass actors, and zero mandatory human approvals
-to avoid locking out a sole owner who authors the PR. Independent agent review
-remains required by this workflow. After saving, verify the ruleset is active and
-targets main, the required check appears with its configured source, and an
-unqualified PR cannot merge. Until that verification, do not report the required
-gate as active. This gate does not universally forbid human feature-branch merges.
+- **Target:** the default branch (`~DEFAULT_BRANCH`), which is `main`.
+- **Rules:**
+  - no deletion and no force pushes (`non_fast_forward`);
+  - every change goes through a pull request;
+  - the required status checks `ci` (the App CI aggregate) and `Delivery policy` (published by the Delivery policy gate's `policy` job), both pinned to GitHub Actions (integration `15368`);
+  - the branch must be up to date with `main` before merging (strict).
+- **Approvals:** 0 required. The owner is the only human account, and GitHub doesn't let an author approve their own PR. Independent review is done by a separate reviewer agent and recorded in the PR, as this workflow requires.
+- **Bypass actors:** none.
+- **Browser shards** run inside App CI (#231), so the `ci` aggregate covers them. There is no separate browser check to require.
 
+Checked on 30 November 2026:
+- **Read from the API:** `GET /repos/RosePinkDragon/glowing-palm-tree/rules/branches/main` returns `deletion`, `non_fast_forward`, `pull_request` and `required_status_checks`, and the branch reports `protected: true`.
+- **Read from the API:** PR #281 merged once both required checks passed, and the disposable PR #283 was closed unmerged.
+- **Reported by the owner (not recorded in the API):**
+  - GitHub showed #283 as blocked while its checks were pending;
+  - an attempted update of `main` with an empty commit was rejected, saying changes must go through a pull request with both checks.
 
-Owner verification after activation:
+**Ownership and emergencies.** The repository owner (`RosePinkDragon`) owns these settings. Agents and contributors never change them. In an emergency, the owner temporarily disables or edits the ruleset in **Settings → Rules → Rulesets** (GitHub records this in the audit log), makes the minimum change, restores the ruleset at once, and opens an issue for a follow-up review of what bypassed the gates.
 
-1. Read `GET /repos/RosePinkDragon/glowing-palm-tree/rulesets?includes_parents=true`, then the new ruleset's `GET /repos/RosePinkDragon/glowing-palm-tree/rulesets/<id>`; confirm active enforcement, only `refs/heads/main`, no bypass actors, strict/up-to-date `Delivery policy` from GitHub Actions (15368), and required PRs. Retain every pre-existing ruleset and branch-protection requirement.
-2. Inspect **Settings → Branches** as well; the integration's 403 is not evidence that legacy protections are absent. Zero mandatory self-approvals in the additive proposal avoids a sole-owner deadlock; obtain the independent implementation review required by this workflow before merging.
-3. Confirm the reviewed trusted workflow is on main, and a current PR has the expected `Delivery policy` check. Use a disposable rejected PR to verify a policy denial cannot merge, then close that PR. Record the ruleset ID and actual observed enforcement; until this succeeds, report the gate as a checked-in proposal rather than live enforcement.
+To re-check: read `GET /repos/RosePinkDragon/glowing-palm-tree/rulesets/28394332` and `GET /repos/RosePinkDragon/glowing-palm-tree/rules/branches/main`, then confirm the rules above and that a PR with pending or red checks cannot merge.
 
 ## App CI job selection (#231)
 
