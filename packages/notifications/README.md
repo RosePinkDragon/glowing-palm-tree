@@ -18,6 +18,6 @@ Native push is intentionally unavailable via `unavailableNativeMessaging()`. Exp
 
 The analytics consent control also governs Sentry error reports on web. `createMonitoring([createWebErrorReporting({ dsn, environment, release })])` loads Sentry with a dynamic import after `setConsent(true)`, and `setConsent(false)` closes the client. Missing Sentry configuration makes `enable()` fail quietly. `createMonitoring` handles that failure so ordering can continue. The native build uses a no-op port.
 
-- Sentry reports errors only. `beforeSend` and `beforeBreadcrumb` replace free-text messages and remove arbitrary payloads before sending. Stack locations and release metadata remain available for debugging. HTTP details are limited to the origin, method and breadcrumb status code.
+- Sentry reports errors only. Reports carry the error class, generated bundle stack locations, the configured release and a fixed message. Registered app errors include their code and use its reviewed template. Other errors show `Error details removed`. The transport sends the scrubbed event with the required Sentry envelope metadata.
 - `reportError(error)` hands a caught React render error to the reporter when one is installed, and does nothing otherwise.
 - `createEventOnce(track).fire(name, key?)` sends each event once per page load (per key, for example an order id), even when an effect runs twice. An event that was not sent because consent is off may be sent later.

@@ -1,3 +1,5 @@
+import { diagnosticCode, errorTemplates } from '@market/core';
+
 /** The only permitted event names and dimensions. Never accept caller-provided text. */
 export type EventName = 'app_open' | 'menu_view' | 'ordering_started' | 'order_completed' | 'notifications_enabled';
 export type Brand = 'ammu_sammu' | 'kokani_dine_inn';
@@ -77,43 +79,15 @@ export function stripUrlQuery(value: string): string {
 export function scrubText(value: string): string {
   return stripUrlQuery(value).replace(emailLike, '[email]').replace(indianPhone, '[phone]').replace(codeLike, '[code]');
 }
-/** Minimal shape of a Sentry event/breadcrumb; the scrubber is generic so it needs no SDK types. */
+/** Minimal shape of a Sentry event. Keep the event allowlist independent of SDK types. */
 type Loose = Record<string, unknown>;
 const isObject = (value: unknown): value is Loose => value !== null && typeof value === 'object' && !Array.isArray(value);
 const redactedError = 'Error details removed';
-const httpMethods = new Set(['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS', 'CONNECT', 'TRACE']);
-const exceptionTypes = new Set(['Error', 'TypeError', 'RangeError', 'ReferenceError', 'SyntaxError', 'URIError', 'EvalError', 'AggregateError', 'DOMException', 'AbortError', 'ServiceError', 'OfferError', 'OtpError']);
-const breadcrumbCategories = new Set(['console', 'fetch', 'xhr', 'navigation', 'ui.click', 'ui.input', 'sentry.event']);
-const eventLevels = new Set(['fatal', 'error', 'warning', 'log', 'info', 'debug']);
-
-function requestSummary(value: Loose): Loose {
-  const summary: Loose = {};
-  if (typeof value.method === 'string' && httpMethods.has(value.method)) summary.method = value.method;
-  if (typeof value.url === 'string') {
-    try {
-      const url = new URL(value.url);
-      if (url.protocol === 'https:' || url.protocol === 'http:') summary.url = url.origin;
-    } catch { /* A relative path carries no origin. */ }
-  }
-  return summary;
-}
-
-/** Keep the category and basic HTTP diagnostics without messages or arbitrary payload data. */
-export function scrubBreadcrumb<T extends Loose>(breadcrumb: T): T {
-  const copy: Loose = {};
-  if (typeof breadcrumb.category === 'string' && breadcrumbCategories.has(breadcrumb.category)) copy.category = breadcrumb.category;
-  if (typeof breadcrumb.level === 'string' && eventLevels.has(breadcrumb.level)) copy.level = breadcrumb.level;
-  if (typeof breadcrumb.timestamp === 'number' && Number.isFinite(breadcrumb.timestamp)) copy.timestamp = breadcrumb.timestamp;
-  if (isObject(breadcrumb.data)) {
-    const { status_code } = breadcrumb.data;
-    const summary = requestSummary(breadcrumb.data);
-    if (typeof status_code === 'number' && Number.isInteger(status_code) && status_code >= 0 && status_code <= 599) {
-      summary.status_code = status_code;
-    }
-    if (Object.keys(summary).length) copy.data = summary;
-  }
-  return copy as T;
-}
+const exceptionTypes = new Set([
+  'Error', 'TypeError', 'RangeError', 'ReferenceError', 'SyntaxError', 'URIError', 'EvalError', 'AggregateError', 'DOMException', 'AbortError',
+  'ServiceError', 'OfferError', 'OtpError', 'DomainValidationError', 'OpeningHoursValidationError', 'OutsideHoursError',
+  'RestaurantSettingsValidationError', 'OfferValidationError', 'OwnerOfferError', 'PricingChangedError',
+]);
 
 // Stack strings can come from a thrown value. Preserve only generated Expo bundle paths and numeric positions.
 function codeAsset(value: unknown): string | undefined {
@@ -132,70 +106,32 @@ function scrubStacktrace(stacktrace: unknown): Loose | undefined {
     const copy: Loose = { filename };
     if (typeof frame.lineno === 'number' && Number.isInteger(frame.lineno)) copy.lineno = frame.lineno;
     if (typeof frame.colno === 'number' && Number.isInteger(frame.colno)) copy.colno = frame.colno;
-    if (typeof frame.in_app === 'boolean') copy.in_app = frame.in_app;
     return [copy];
   });
   return frames.length ? { frames } : undefined;
 }
-function scrubException(exception: unknown): Loose | undefined {
+function scrubException(exception: unknown, message: string): Loose | undefined {
   if (!isObject(exception) || !Array.isArray(exception.values)) return undefined;
-  const values = exception.values.filter(isObject).map(item => {
-    const copy: Loose = { type: typeof item.type === 'string' && exceptionTypes.has(item.type) ? item.type : 'Error', value: redactedError };
-    const stacktrace = scrubStacktrace(item.stacktrace);
-    if (stacktrace) copy.stacktrace = stacktrace;
-    if (isObject(item.mechanism)) {
-      const { handled, exception_id, parent_id, is_exception_group } = item.mechanism;
-      const mechanism: Loose = { type: 'generic' };
-      if (typeof handled === 'boolean') mechanism.handled = handled;
-      if (typeof exception_id === 'number' && Number.isInteger(exception_id)) mechanism.exception_id = exception_id;
-      if (typeof parent_id === 'number' && Number.isInteger(parent_id)) mechanism.parent_id = parent_id;
-      if (typeof is_exception_group === 'boolean') mechanism.is_exception_group = is_exception_group;
-      copy.mechanism = mechanism;
-    }
-    return copy;
-  });
-  return values.length ? { values } : undefined;
+  const original = exception.values.at(-1);
+  if (!isObject(original)) return undefined;
+  const type = typeof original.type === 'string' && exceptionTypes.has(original.type) ? original.type : 'Error';
+  const stacktrace = scrubStacktrace(original.stacktrace);
+  return { values: [{ type, value: message, ...(stacktrace ? { stacktrace } : {}) }] };
 }
-/**
- * Free-text messages can contain names or addresses in any language. Replace them before sending,
- * and keep stack locations, release metadata and basic HTTP diagnostics for triage.
- */
-export function scrubEvent<T extends Loose>(event: T): T {
+
+/** The original error contributes only a registered code. Caller and server messages are discarded. */
+export function scrubEvent<T extends Loose>(event: T, originalError?: unknown, release?: string): T {
   const copy: Loose = {};
-  for (const key of ['event_id', 'release', 'environment', 'dist', 'platform']) {
-    if (typeof event[key] === 'string') copy[key] = event[key];
-  }
-  if (typeof event.timestamp === 'number' && Number.isFinite(event.timestamp)) copy.timestamp = event.timestamp;
-  if (typeof event.level === 'string' && eventLevels.has(event.level)) copy.level = event.level;
-  if (isObject(event.sdk) && event.sdk.name === 'sentry.javascript.browser' &&
-    typeof event.sdk.version === 'string' && /^\d+\.\d+\.\d+$/.test(event.sdk.version)) {
-    copy.sdk = { name: event.sdk.name, version: event.sdk.version };
-  }
-  if (isObject(event.debug_meta) && Array.isArray(event.debug_meta.images)) {
-    const images = event.debug_meta.images.flatMap(image => {
-      if (!isObject(image) || image.type !== 'sourcemap' ||
-        typeof image.debug_id !== 'string' || !/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(image.debug_id)) return [];
-      const codeFile = codeAsset(image.code_file);
-      return codeFile ? [{ type: 'sourcemap', debug_id: image.debug_id, code_file: codeFile }] : [];
-    });
-    if (images.length) copy.debug_meta = { images };
-  }
-  if (isObject(event.request)) copy.request = requestSummary(event.request);
-  if ('message' in event || 'logentry' in event) copy.message = redactedError;
-  const exception = scrubException(event.exception);
+  if (typeof event.event_id === 'string' && /^[a-f0-9]{32}$/i.test(event.event_id)) copy.event_id = event.event_id;
+  if (release) copy.release = release;
+  const code = diagnosticCode(originalError);
+  const message = code ? errorTemplates[code] : redactedError;
+  if (code) copy.tags = { error_code: code };
+  const exception = scrubException(event.exception, message);
   if (exception) copy.exception = exception;
+  else copy.message = message;
   const stacktrace = scrubStacktrace(event.stacktrace);
   if (stacktrace) copy.stacktrace = stacktrace;
-  if (Array.isArray(event.breadcrumbs)) copy.breadcrumbs = event.breadcrumbs.filter(isObject).map(scrubBreadcrumb);
-  const trace = isObject(event.contexts) && isObject(event.contexts.trace) ? event.contexts.trace : undefined;
-  if (trace) {
-    const ids: Loose = {};
-    for (const [key, length] of [['trace_id', 32], ['span_id', 16], ['parent_span_id', 16]] as const) {
-      const id = trace[key];
-      if (typeof id === 'string' && id.length === length && /^[\da-f]+$/i.test(id)) ids[key] = id;
-    }
-    if (Object.keys(ids).length) copy.contexts = { trace: ids };
-  }
   return copy as T;
 }
 
