@@ -6,7 +6,7 @@ import { minimumCopy, minimumOrder, noMatchCopy, suggestDishes, classifyFailure,
 
 test('a request that never arrived is offline, whatever wrapped the message', () => {
   for (const error of [new TypeError('Failed to fetch'), new Error('Load failed'), new Error('Network request failed'), new ServiceError('BACKEND_ERROR', 'Could not load menu: TypeError: Failed to fetch'),
-    new ServiceError('X', 'Could not load menu', new TypeError('NetworkError when attempting to fetch resource.')), 'TypeError: Failed to fetch']) {
+    new ServiceError('BACKEND_ERROR', 'Could not load menu', new TypeError('NetworkError when attempting to fetch resource.'), 'X'), 'TypeError: Failed to fetch']) {
     assert.equal(classifyFailure(error), 'offline', String(error));
     assert.equal(isNetworkFailure(error), true);
   }
@@ -18,13 +18,13 @@ test('the browser saying it is offline wins over any other error', () => {
 });
 
 test('server and sign-in problems are told apart from offline and from each other', () => {
-  assert.equal(classifyFailure(new ServiceError('PGRST301', 'Could not load menu: JWT expired')), 'auth');
+  assert.equal(classifyFailure(new ServiceError('BACKEND_ERROR', 'Could not load menu: JWT expired', undefined, 'PGRST301')), 'auth');
   assert.equal(classifyFailure(new ServiceError('SIGN_IN_REQUIRED', 'Your session ended. Sign in again.')), 'auth');
   assert.equal(classifyFailure({ message: 'denied', status: 401 }), 'auth');
-  assert.equal(classifyFailure(new ServiceError('42501', 'Could not load menu: permission denied')), 'server', 'a refused public read is not a sign-in problem');
+  assert.equal(classifyFailure(new ServiceError('BACKEND_ERROR', 'Could not load menu: permission denied', undefined, '42501')), 'server', 'a refused public read is not a sign-in problem');
   assert.equal(classifyFailure({ message: 'forbidden', status: 403 }), 'server');
   assert.equal(classifyFailure(new ServiceError('BACKEND_ERROR', 'Could not load menu: Internal Server Error')), 'server');
-  assert.equal(classifyFailure(new ServiceError('PT503', 'Could not load business: upstream unavailable')), 'server');
+  assert.equal(classifyFailure(new ServiceError('BACKEND_ERROR', 'Could not load business: upstream unavailable', undefined, 'PT503')), 'server');
   assert.equal(classifyFailure(new ServiceError('NOT_FOUND', 'Business not found.')), 'server');
   assert.equal(classifyFailure(undefined), 'server');
   assert.equal(classifyFailure(null), 'server');

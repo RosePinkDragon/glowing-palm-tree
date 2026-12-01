@@ -36,3 +36,5 @@ acceptance examples, pricing rules, place-time changes (`offer_changed`), exact 
 limit, the Asia/Kolkata daily window and cancellation giving a use back. `offers-races.sh` observes the real offer lock wait for the last
 use, races six orders for two uses (automatic and code), and races one customer's two orders against a per-customer limit and first order
 only, plus a concurrent identical request. Both run in the final-schema pass for both PostGIS layouts.
+
+`owner-membership.sql` (#59 slice C1) covers the owner list, audit and add/remove functions: grants (authenticated-only, service_role-only completion), scope (customers and other restaurants' owners refused), self-removal, the last usable owner, token and job revocation for one restaurant only, idempotent add, a pending target, last-four-digit audit, the add rate limit, deletion redaction and the 120-character name. `owner-membership-races.sh` races two owners removing each other, a removal against the other owner's account deletion, an add against a removal of the same user in both orders, and an add against the target's deletion, synchronised on real lock waits.

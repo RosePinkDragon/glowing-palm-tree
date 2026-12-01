@@ -95,7 +95,7 @@ Environment variables (Production; public values only, the same for all four unl
 | `EXPO_PUBLIC_TURNSTILE_SITE_KEY` | Turnstile site key. Must be set in all four Vercel projects and Supabase Auth CAPTCHA (Turnstile) enabled together, at the same time. If only one side is set, every login-code request fails |
 | `EXPO_PUBLIC_FIREBASE_API_KEY`, `_PROJECT_ID`, `_MESSAGING_SENDER_ID`, `_APP_ID`, `_MEASUREMENT_ID`, `_ANALYTICS_STREAM_VERIFIED` | Part of the web launch (step 7a): each app uses its own Firebase web app config. Set `_ANALYTICS_STREAM_VERIFIED=true` only after Enhanced Measurement is confirmed off for that app's stream; until then analytics stays unavailable |
 | `EXPO_PUBLIC_FIREBASE_VAPID_KEY` | Not part of the web launch (step 5); leave unset |
-| `EXPO_PUBLIC_SENTRY_DSN`, `EXPO_PUBLIC_SENTRY_ENVIRONMENT`, `EXPO_PUBLIC_SENTRY_RELEASE` | Error reports (step 7b). Leave all unset to switch error reports off. `_RELEASE` is optional, for example a short commit id |
+| `EXPO_PUBLIC_SENTRY_DSN`, `EXPO_PUBLIC_SENTRY_RELEASE` | Error reports (step 7b). Leave the DSN unset to switch error reports off. `_RELEASE` is optional, for example a short commit id |
 | `EXPO_PUBLIC_WEB_BASE_PATH` | Leave blank (or `/`) |
 
 `EXPO_PUBLIC_EAS_PROJECT_ID` is not used for web. Variables are baked in at build time, so redeploy after changing any. Add each project's production domain to the Supabase redirect URLs (step 4) and to the Turnstile widget. You trigger the deploys; agents do not.
@@ -111,13 +111,15 @@ Usage analytics (Google Analytics through Firebase) starts when a signed-in user
 
 ### 7b. Sentry error reports (part of the web launch)
 
-Sentry records uncaught errors, unhandled promise rejections and screens that fail to render, only for people who switched on **Share app usage** and only when a DSN is set. Reports keep stack locations, release metadata and basic HTTP diagnostics. The app replaces free-text error messages, removes arbitrary payloads and keeps only the origin from request URLs before sending.
+Sentry records uncaught errors, unhandled promise rejections and screens that fail to render, only for people who switched on **Share app usage** and only when a DSN is set. The app sends an allowlisted error class, generated bundle stack locations, the configured release and a fixed message. Known app codes include the code and use a reviewed template such as `Delivery unavailable for **** at ****.` Other errors use `Error details removed`.
 
 1. In Sentry (free plan is enough) create one project with the **Browser JavaScript** platform. Copy its DSN (**Settings → Client Keys (DSN)**). A DSN is public client configuration.
-2. Set `EXPO_PUBLIC_SENTRY_DSN` to that DSN in all four Vercel projects. Set `EXPO_PUBLIC_SENTRY_ENVIRONMENT` to `production` (and something else such as `preview` for Preview deployments). Optionally set `EXPO_PUBLIC_SENTRY_RELEASE` (for example a short commit id) so errors can be tied to a deploy. Leaving the DSN unset switches error reports off.
+2. Set `EXPO_PUBLIC_SENTRY_DSN` to that DSN in all four Vercel projects. Optionally set `EXPO_PUBLIC_SENTRY_RELEASE` (for example a short commit id) so errors can be tied to a deploy.
 3. In the Sentry project settings turn on **Data Scrubbing** and **Use Default Scrubbers** under **Settings → Security & Privacy**. Enable **Prevent Storing of IP Addresses** if the plan supports it and record the project setting in the release evidence.
-4. Redeploy, switch on **Share app usage** on a deployed domain, and trigger a test error containing a synthetic name and address. Confirm the event has stack locations and that the synthetic text, URL paths and query strings are absent from request fields. Verify IP storage on that test event and record the result with the project setting.
+4. Redeploy, switch on **Share app usage** on a deployed domain, and trigger a test error containing a synthetic name and address. Confirm the event has stack locations and the expected fixed message, with zero synthetic values in the event. Verify IP storage on that test event and record the result with the project setting.
 5. Withdrawal: switching the setting off closes the Sentry client; no further reports are sent.
+
+Locally, run `TELEMETRY_BRAND=ammu-sammu node scripts/check-telemetry-privacy.mjs --negative-control` and repeat with `TELEMETRY_BRAND=kokani-dine-inn`. Each command builds a customer export with synthetic provider configuration. Set `TELEMETRY_WEB_ROOT=apps/<brand>-customer/dist/web` to reuse that same fixture export. The ordinary CI web builds have different provider settings. Set `TELEMETRY_GTAG_DIR` to a directory containing local `gtag.js` and `destination.js` copies for test measurement ID `G-FIXTURE247` to reuse the same Google scripts across runs. With the directory unset, the script downloads the public copies before opening the intercepted browser.
 
 ### 7c. Where to watch server-side speed and errors (Supabase)
 
@@ -554,6 +556,17 @@ select public.manage_order_budget('ammu-sammu', '<customer-uuid>'::uuid, true);
 ```
 
 The 20-order rolling window counts cancelled orders. A reset starts a fresh budget for that customer and restaurant and preserves orders and replay keys. Resetting an account while deletion is pending returns SQLSTATE `PT409` with detail `ACCOUNT_LIFECYCLE_PENDING`. Create live orders through checkout so the order time is recorded under the same account lock as the reset. The budget uses the recorded order time for privileged imports. New checkout snapshots store the recipient phone as `+91` plus ten digits. Existing order snapshots keep their original format.
+
+## Owner management (#59, slice C1: database only)
+
+Added by the forward-only migration `20261201143000_owner_membership.sql`. No Edge Function, services or screens yet (slices C2 and C3).
+
+- **Names:** `business_memberships.display_name` and `order_status_actors.actor_name` now allow 1-120 characters (the snapshot must match, because status changes copy the owner's name). The UI and services still enforce 60 until C2/C3.
+- **Audit:** `owner_membership_events` (RLS on, no grants) records each add or remove with actor, target name and only the last four digits of the target's phone. Owners read it through `list_owner_events(slug, limit)`. Account deletion (`redact_owner_history_names`) replaces the deleted account's names with "Former owner", clears its ids and last four digits.
+- **Functions** (private SECURITY DEFINER, `search_path=''`, behind public invoker wrappers): `list_owners`, `list_owner_events`, `remove_owner`, `prepare_add_owner` (authenticated) and `complete_add_owner` (service_role only). Removal revokes owner access, admin device tokens and unsent push jobs for that restaurant only; customer sign-in, other restaurants and sessions stay.
+- **Lock order:** `remove_owner` takes users, sessions, the business row FOR NO KEY UPDATE, then the restaurant's admin memberships. `complete_add_owner` takes the target's `accounts` row FOR SHARE (so a pending deletion cannot slip in) before the business row. `request_account_deletion` is unchanged and compatible.
+- **Error codes** (`detail`): `OWNER_ACCESS_REQUIRED`, `INVALID_SESSION`, `INVALID_TARGET`, `INVALID_PHONE`, `INVALID_DISPLAY_NAME`, `INVALID_REQUEST`, `CANNOT_REMOVE_SELF`, `LAST_USABLE_OWNER`, `ALREADY_OWNER`, `TARGET_PENDING_DELETION`, `TARGET_NOT_OWNER`, `TARGET_NOT_FOUND`, `RATE_LIMITED`.
+- **Orphan Auth users:** if the Edge Function (C2) creates an Auth user and `complete_add_owner` then fails, the user is left for manual cleanup.
 
 ## Customer account deletion (#51, slice 1: database and services)
 

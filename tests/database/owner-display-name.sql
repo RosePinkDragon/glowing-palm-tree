@@ -41,7 +41,7 @@ set local role authenticated;
 -- NULL is mapped explicitly; all other invalid values use the unchanged table constraint.
 do $$ declare name text; detail text; before_name text; begin
  select display_name into before_name from public.business_memberships where business_id='10000000-0000-4000-8000-000000000001' and user_id=auth.uid();
- foreach name in array array[null::text,'',' ',' padded','padded ',repeat('a',61),E'A\tB',E'A\nB',E'A\rB',E'A\u0001B',E'A\u007FB',E'A\u0085B',E'A\u009FB',E'A\u00A0B',E'A\u00ADB',E'A\u2000B',E'A\u200BB',E'A\u200EB',E'A\u200FB',E'A\u2028B',E'A\u202EB',E'A\u205FB',E'A\u2060B',E'A\u2066B',E'A\u2069B',E'A\u3000B',E'A\uFEFFB'] loop
+ foreach name in array array[null::text,'',' ',' padded','padded ',repeat('a',121),E'A\tB',E'A\nB',E'A\rB',E'A\u0001B',E'A\u007FB',E'A\u0085B',E'A\u009FB',E'A\u00A0B',E'A\u00ADB',E'A\u2000B',E'A\u200BB',E'A\u200EB',E'A\u200FB',E'A\u2028B',E'A\u202EB',E'A\u205FB',E'A\u2060B',E'A\u2066B',E'A\u2069B',E'A\u3000B',E'A\uFEFFB'] loop
   begin perform public.set_owner_display_name('ammu-sammu',name); raise exception 'invalid name accepted: %',name;
   exception when invalid_parameter_value then
    get stacked diagnostics detail=pg_exception_detail;
@@ -49,7 +49,7 @@ do $$ declare name text; detail text; before_name text; begin
   end;
   perform public.test_assert((select display_name=before_name from public.business_memberships where business_id='10000000-0000-4000-8000-000000000001' and user_id=auth.uid()),'invalid input leaves name unchanged');
  end loop;
- foreach name in array array['A',repeat('a',60),E'\u0938\u0941\u0930\u0947\u0936',E'\u0930\u094D\u200D\u092F',E'A\u200CB',E'e\u0301',repeat(chr(128512),60),E'\u1680Name\u1680'] loop
+ foreach name in array array['A',repeat('a',120),E'\u0938\u0941\u0930\u0947\u0936',E'\u0930\u094D\u200D\u092F',E'A\u200CB',E'e\u0301',repeat(chr(128512),120),E'\u1680Name\u1680'] loop
   perform public.test_assert(public.set_owner_display_name('ammu-sammu',name)->>'display_name'=name,'existing Unicode and character-count rules preserved');
  end loop;
 end $$;

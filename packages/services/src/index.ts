@@ -1,6 +1,7 @@
 import { createClient, type SupabaseClient, type SupportedStorage } from '@supabase/supabase-js';
 import { businesses, clockFromDatabase, formatClock, validateOpeningHours, normalizeFullName, FULL_NAME_MESSAGE, isAddressLabel, isAddressLocationSource, isDiet, validateAddressDraft, type AddressDraft, type OrderAddress, type SavedAddress, type Diet, type AppAudience, type BusinessSlug, type CartLine, type DailySummary, type LocationFix, type OpeningHours, type OpeningHoursField, type MenuItem, type Order, type OrderStatus } from '@market/core';
 import { storage } from './storage';
+import { markDiagnosticError, type DiagnosticCode } from '@market/core';
 
 export type { SupportedStorage } from '@supabase/supabase-js';
 export interface PublicConfig { url?: string; anonKey?: string }
@@ -115,7 +116,13 @@ export interface CustomerRestaurantLink {
 export class ServiceError extends Error {
   readonly code: string;
   override readonly cause?: unknown;
-  constructor(code: string, message: string, cause?: unknown) { super(message); this.name = 'ServiceError'; this.code = code; this.cause = cause; }
+  constructor(code: DiagnosticCode, message: string, cause?: unknown, backendCode?: string) {
+    super(message);
+    this.name = 'ServiceError';
+    this.code = backendCode ?? code;
+    this.cause = cause;
+    markDiagnosticError(this, code);
+  }
 }
 export class OpeningHoursValidationError extends ServiceError {
   readonly fields: Partial<Record<OpeningHoursField, string>>;
@@ -427,7 +434,7 @@ function demoRestaurantError(error: { code?: string; details?: string; message: 
 }
 
 function fail(error: { message: string; code?: string } | null, action: string): void {
-  if (error) throw new ServiceError(error.code ?? 'BACKEND_ERROR', `${action}: ${error.message}`, error);
+  if (error) throw new ServiceError('BACKEND_ERROR', `${action}: ${error.message}`, error, error.code);
 }
 
 /**
@@ -980,8 +987,11 @@ export function createMarketServices(options: ServiceOptions) {
       if (error?.code === '42501') throw new ServiceError('SIGN_IN_REQUIRED', 'Sign in again before leaving.', error);
       if (error?.code === '22023' && error.details === 'INVALID_BUSINESS') throw new ServiceError('INVALID_BUSINESS', 'This restaurant is unavailable.', error);
       lifecycleError(error);
-      const conflicts = new Set(['ACTIVE_ORDERS','LAST_BUSINESS','STALE_RELATIONSHIP','LEAVE_REQUEST_CONFLICT']);
-      if (error?.code === 'PT409' && typeof error.details === 'string' && conflicts.has(error.details)) throw new ServiceError(error.details, 'The restaurant relationship cannot be left in its current state.', error);
+      const conflict = error?.details;
+      if (error?.code === 'PT409' && (conflict === 'ACTIVE_ORDERS' || conflict === 'LAST_BUSINESS' ||
+        conflict === 'STALE_RELATIONSHIP' || conflict === 'LEAVE_REQUEST_CONFLICT')) {
+        throw new ServiceError(conflict, 'The restaurant relationship cannot be left in its current state.', error);
+      }
       if (error?.code === '22023' && error.details === 'INVALID_LEAVE_REQUEST') throw new ServiceError('INVALID_LEAVE_REQUEST', 'Use the original request ID and relationship generation.', error);
       if (error) throw new ServiceError('BUSINESS_LEAVE_FAILED', 'Could not leave this restaurant. Retry with the same request ID.', error);
       if (!data || typeof data !== 'object' || Array.isArray(data) || data.customer_id !== expected.userId || data.business_id !== business.id ||
