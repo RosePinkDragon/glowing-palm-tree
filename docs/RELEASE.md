@@ -487,13 +487,14 @@ checks ready for a future grant. Clients currently write tokens through RPCs.
 
 Cost of the session lookup (#213, criterion 6). `tests/database/active-session-perf.sql` (part of `run.sh`, about a second) asserts, with 20 000 users and sessions, that
 `auth.sessions` has a primary key on `id`, and that the lookups of both helpers (`id = ? and user_id = ? and not_after` with and without `FOR SHARE`, the `users` KEY SHARE and the
-pending-deletion check on `accounts`) are index scans and not Seq Scans, as literal and as generic plans. It asserts no timing, so noise cannot fail it; it prints the timings as notices.
+pending-deletion check on `accounts`) are index scans and not Seq Scans, as literal and as generic plans. The EXPLAINed queries are fragments of the helper bodies, and the suite fails
+if a helper's text no longer contains them. It asserts no timing, so noise cannot fail it; it prints the timings as notices.
 Re-run: `tests/database/run.sh`, or against any migrated and seeded local database `psql -X -v ON_ERROR_STOP=1 -d <db> -f tests/database/active-session-perf.sql` (after `fixture.sql`, the migrations, `seed.sql` and `helpers.sql`).
-Measured on 1 Dec 2026 (PostgreSQL 16.15, shared Linux machine, three runs, 20 002 sessions): the JWT read alone 3.1 to 3.3 us; `session_rls_private.require_active_session()` 12.4 to 13.1 us per call;
-`customer_lifecycle_private.require_active_session()` (users KEY SHARE and sessions FOR SHARE) 9.5 to 9.9 us per call; one direct `menu_items` UPDATE as `authenticated` 111 to 119 us without
-the session conjunct and 136 to 152 us with it, so about 25 to 33 us (the helper runs once per statement, as an InitPlan, not once per row). `auto_explain` of the two helpers showed
-`Index Scan using sessions_pkey` (3 buffers, no reads) plus `users_pkey` (3 buffers) and `accounts_pkey`; no Seq Scan. Conclusion: the lookup is a few primary-key probes, tens of microseconds on a statement or
-RPC that already costs milliseconds and a network round trip, so no further optimisation (cache, index) is warranted. Limits: the local `auth.sessions` is the test fixture (primary key only). The hosted Auth schema is expected to
+Measured on 2 Dec 2026 (PostgreSQL 16.15, shared Linux machine, four runs, 20 002 sessions): the JWT read alone 3.2 to 3.3 us; `session_rls_private.require_active_session()` 12.8 to 14.0 us per call;
+`customer_lifecycle_private.require_active_session()` (users KEY SHARE and sessions FOR SHARE) 9.5 to 9.9 us per call. One direct `menu_items` UPDATE as `authenticated` costs 114 to 130 us with no session check at all
+(trigger disabled and policy conjuncts removed, the pre-#213 state) and 165 to 181 us as it is now (statement trigger `guard_direct_write`, which calls the helper once, plus the policy conjunct in USING and in WITH CHECK),
+so the checks add about 35 to 68 us per statement. Keeping the trigger and removing only the conjuncts gave 132 to 147 us, so the conjuncts alone are about 15 to 30 us. Conclusion: the lookup is a few primary-key probes, tens of
+microseconds on a statement or RPC that already costs milliseconds and a network round trip, so no cache or extra index is warranted. Limits: the local `auth.sessions` is the test fixture (primary key only). The hosted Auth schema is expected to
 keep the same primary key; confirm it before the first real deploy with `select indexdef from pg_indexes where schemaname = 'auth' and tablename = 'sessions'`. Numbers are observations on one machine, not budgets.
 
 PR B, only after A merges, supplies the leave request/receipt, last-business and active-order

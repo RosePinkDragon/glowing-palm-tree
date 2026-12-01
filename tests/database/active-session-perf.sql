@@ -7,8 +7,8 @@
 --      on a 20 000-row table, with literal values and with a generic (parameterised) plan, and never a Seq Scan;
 --   3. both helpers accept the live session after the load.
 -- Reported (RAISE NOTICE, never asserted, because shared machines are noisy): microseconds per call of each helper against a
--- baseline that only reads the JWT, and the cost of one direct menu-item UPDATE as `authenticated` with and without the
--- session conjunct in its policy. The lookups below copy the helpers' SQL; if a helper's query changes, change them too.
+-- baseline that only reads the JWT, and the cost of one direct menu-item UPDATE as `authenticated` as it is now and with the session
+-- checks (trigger and policy conjuncts) removed. The EXPLAINed queries are fragments of the helper bodies, checked against the live function text.
 begin;
 -- The owner of Ammu Sammu, with a session that differs from the user id, and one menu item to update.
 insert into auth.users(id) values ('21330000-0000-4000-8000-000000000001');
@@ -35,29 +35,42 @@ declare j jsonb; begin execute 'explain (format json) ' || stmt into j; return j
 create function public.t_indexed(plan jsonb, rel text) returns boolean language sql immutable as $$
   select jsonb_path_exists(plan, '$[*].Plan.** ? (@."Relation Name" == $rel && @."Node Type" like_regex "Index")', jsonb_build_object('rel', rel))
      and not jsonb_path_exists(plan, '$[*].Plan.** ? (@."Relation Name" == $rel && @."Node Type" == "Seq Scan")', jsonb_build_object('rel', rel)) $$;
+-- Each template below is a fragment of a helper's body, tied to the real function by a text check (pg_get_functiondef, whitespace
+-- normalised), so the suite fails if a helper's query changes. Only its parameters (claim, auth.uid(), session, p_caller) are replaced for EXPLAIN.
+create function public.t_norm(t text) returns text language sql immutable as $$ select regexp_replace(t, '\s+', ' ', 'g') $$;
 do $$
 declare
   u constant text := '21331000-0000-4000-8000-000000004e20';   -- user 20 000
-  s text := '''' || auth.implicit_session('21331000-0000-4000-8000-000000004e20'::uuid)::text || '''';
-  rls_lookup text; life_lookup text; users_lock text; pending text;
+  sid constant text := auth.implicit_session('21331000-0000-4000-8000-000000004e20'::uuid)::text;
+  rls_t constant text := 'from auth.sessions s where s.id = claim::uuid and s.user_id = auth.uid() and (s.not_after is null or s.not_after > clock_timestamp())';
+  pending_t constant text := 'from customer_lifecycle_private.accounts a where a.customer_id = auth.uid() and a.state = ''deletion_pending''';
+  life_t constant text := 'from auth.sessions where id=session and user_id=p_caller and (not_after is null or not_after > clock_timestamp()) for share';
+  users_t constant text := 'from auth.users where id=p_caller for key share';
+  rls_def text := public.t_norm(pg_get_functiondef('session_rls_private.require_active_session()'::regprocedure));
+  life_def text := public.t_norm(pg_get_functiondef('customer_lifecycle_private.require_active_session(uuid)'::regprocedure));
+  -- literal(t) and generic(t): the template with the session and user as literals, or as $1 and $2.
+  q text;
 begin
-  rls_lookup  := format('select 1 from auth.sessions s where s.id = %s::uuid and s.user_id = %L::uuid and (s.not_after is null or s.not_after > clock_timestamp())', s, u);
-  life_lookup := format('select 1 from auth.sessions where id = %s::uuid and user_id = %L::uuid and (not_after is null or not_after > clock_timestamp()) for share', s, u);
-  users_lock  := format('select 1 from auth.users where id = %L::uuid for key share', u);
-  pending := format('select 1 from customer_lifecycle_private.accounts a where a.customer_id = %L::uuid and a.state = ''deletion_pending''', u);
-  perform public.test_assert(public.t_indexed(public.t_plan(pending), 'accounts'), 'the pending-deletion check is an index scan on accounts (literal plan)');
-  perform public.test_assert(public.t_indexed(public.t_plan(rls_lookup), 'sessions'), 'RLS helper lookup is an index scan on auth.sessions (literal plan)');
-  perform public.test_assert(public.t_indexed(public.t_plan(life_lookup), 'sessions'), 'RPC helper lookup (FOR SHARE) is an index scan on auth.sessions (literal plan)');
-  perform public.test_assert(public.t_indexed(public.t_plan(users_lock), 'users'), 'the users KEY SHARE is an index scan on auth.users (literal plan)');
-  -- The generic plan, as a plpgsql function with parameters would cache it.
+  perform public.test_assert(position(rls_t in rls_def) > 0, 'the RLS helper still contains the session lookup that is EXPLAINed here');
+  perform public.test_assert(position(pending_t in rls_def) > 0, 'the RLS helper still contains the pending-deletion check that is EXPLAINed here');
+  perform public.test_assert(position(life_t in life_def) > 0, 'the RPC helper still contains the session lookup that is EXPLAINed here');
+  perform public.test_assert(position(users_t in life_def) > 0, 'the RPC helper still contains the users lock that is EXPLAINed here');
+  -- Literal plans.
+  perform public.test_assert(public.t_indexed(public.t_plan('select 1 ' || replace(replace(rls_t, 'claim::uuid', quote_literal(sid) || '::uuid'), 'auth.uid()', quote_literal(u) || '::uuid')), 'sessions'), 'RLS helper lookup is an index scan on auth.sessions (literal plan)');
+  perform public.test_assert(public.t_indexed(public.t_plan('select 1 ' || replace(pending_t, 'auth.uid()', quote_literal(u) || '::uuid')), 'accounts'), 'the pending-deletion check is an index scan on accounts (literal plan)');
+  perform public.test_assert(public.t_indexed(public.t_plan('select 1 ' || replace(replace(life_t, 'id=session', 'id=' || quote_literal(sid) || '::uuid'), 'user_id=p_caller', 'user_id=' || quote_literal(u) || '::uuid')), 'sessions'), 'RPC helper lookup (FOR SHARE) is an index scan on auth.sessions (literal plan)');
+  perform public.test_assert(public.t_indexed(public.t_plan('select 1 ' || replace(users_t, 'p_caller', quote_literal(u) || '::uuid')), 'users'), 'the users KEY SHARE is an index scan on auth.users (literal plan)');
+  -- Generic plans, as a plpgsql function with parameters would cache them: $1 is the session, $2 the user.
   set local plan_cache_mode = force_generic_plan;
-  prepare perf_rls(uuid, uuid) as select 1 from auth.sessions s where s.id = $1 and s.user_id = $2 and (s.not_after is null or s.not_after > clock_timestamp());
-  prepare perf_life(uuid, uuid) as select 1 from auth.sessions where id = $1 and user_id = $2 and (not_after is null or not_after > clock_timestamp()) for share;
-  prepare perf_users(uuid) as select 1 from auth.users where id = $1 for key share;
+  execute 'prepare perf_rls(uuid, uuid) as select 1 ' || replace(replace(rls_t, 'claim::uuid', '$1'), 'auth.uid()', '$2');
+  execute 'prepare perf_pending(uuid) as select 1 ' || replace(pending_t, 'auth.uid()', '$1');
+  execute 'prepare perf_life(uuid, uuid) as select 1 ' || replace(replace(life_t, 'id=session', 'id=$1'), 'user_id=p_caller', 'user_id=$2');
+  execute 'prepare perf_users(uuid) as select 1 ' || replace(users_t, 'p_caller', '$1');
   perform public.test_assert(public.t_indexed(public.t_plan('execute perf_rls(null, null)'), 'sessions'), 'RLS helper lookup is an index scan (generic plan)');
+  perform public.test_assert(public.t_indexed(public.t_plan('execute perf_pending(null)'), 'accounts'), 'the pending-deletion check is an index scan (generic plan)');
   perform public.test_assert(public.t_indexed(public.t_plan('execute perf_life(null, null)'), 'sessions'), 'RPC helper lookup is an index scan (generic plan)');
   perform public.test_assert(public.t_indexed(public.t_plan('execute perf_users(null)'), 'users'), 'users KEY SHARE is an index scan (generic plan)');
-  deallocate perf_rls; deallocate perf_life; deallocate perf_users;
+  deallocate perf_rls; deallocate perf_pending; deallocate perf_life; deallocate perf_users;
   reset plan_cache_mode;
 end $$;
 
@@ -83,23 +96,30 @@ begin
     n, (select count(*) from auth.sessions), round(base,1), round(rls,1), round(life,1);
 end $$;
 
--- The same direct write, as the policy is now and as it was before #213 slice B (the policy is swapped inside this transaction only).
+-- The same direct menu-item UPDATE as `authenticated` in three states, swapped inside this transaction only:
+--   current   : the statement trigger guard_direct_write (calls require_active_session() once per statement) and the policy conjunct
+--               (in USING and in WITH CHECK, evaluated as an InitPlan);
+--   no policy : the trigger stays, the conjuncts are removed (what is NOT the pre-#213 state);
+--   pre-#213  : the trigger is disabled too, so no session lookup runs at all.
 set local role authenticated;
 do $$
 declare
-  m constant integer := 500; t0 timestamptz; with_session numeric; without_session numeric; i integer;
+  m constant integer := 500; t0 timestamptz; i integer; cur numeric; no_policy numeric; pre numeric;
+  upd constant text := 'update public.menu_items set name = ''Perf one'' where id = ''21330000-0000-4000-8000-0000000000d1''';
 begin
-  t0 := clock_timestamp(); for i in 1..m loop update public.menu_items set name = 'Perf one' where id = '21330000-0000-4000-8000-0000000000d1'; end loop;
-  with_session := extract(epoch from clock_timestamp() - t0) * 1e6 / m;
+  t0 := clock_timestamp(); for i in 1..m loop execute upd; end loop; cur := extract(epoch from clock_timestamp() - t0) * 1e6 / m;
   perform public.test_assert((select count(*) from public.menu_items where id='21330000-0000-4000-8000-0000000000d1' and name='Perf one') = 1, 'the owner can update the item with an active session');
   reset role;
   alter policy menu_admin_update on public.menu_items using (public.is_business_admin(business_id)) with check (public.is_business_admin(business_id));
   set local role authenticated;
-  t0 := clock_timestamp(); for i in 1..m loop update public.menu_items set name = 'Perf one' where id = '21330000-0000-4000-8000-0000000000d1'; end loop;
-  without_session := extract(epoch from clock_timestamp() - t0) * 1e6 / m;
+  t0 := clock_timestamp(); for i in 1..m loop execute upd; end loop; no_policy := extract(epoch from clock_timestamp() - t0) * 1e6 / m;
   reset role;
-  raise notice 'menu_items UPDATE as authenticated (us per statement, % statements): with the session conjunct %, without %, difference %',
-    m, round(with_session,1), round(without_session,1), round(with_session - without_session,1);
+  alter table public.menu_items disable trigger require_active_session;
+  set local role authenticated;
+  t0 := clock_timestamp(); for i in 1..m loop execute upd; end loop; pre := extract(epoch from clock_timestamp() - t0) * 1e6 / m;
+  reset role;
+  raise notice 'menu_items UPDATE as authenticated (us per statement, % statements): current %, trigger kept and policy conjuncts removed %, pre-#213 (no trigger, no conjuncts) %, cost of the checks %',
+    m, round(cur,1), round(no_policy,1), round(pre,1), round(cur - pre,1);
 end $$;
 reset role;
 rollback;
