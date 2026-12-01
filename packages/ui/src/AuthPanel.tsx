@@ -9,7 +9,7 @@ import { sameIdentity } from './checkout-state';
 
 type Market = ReturnType<typeof useMarket>;
 /** `onLegal` opens the terms or privacy page; apps without those pages (the owners' apps) omit it and the notice stays plain text. */
-export function AuthPanel({ market, accountActions, onLegal }: { market: Market; accountActions?: ReactNode; onLegal?: (path: '/terms' | '/privacy') => void }) {
+export function AuthPanel({ market, accountActions, onLegal, createAccount = true }: { market: Market; accountActions?: ReactNode; onLegal?: (path: '/terms' | '/privacy') => void; createAccount?: boolean }) {
   const { colors } = useMarketTheme();
   const [message, setMessage] = useState(''); const [failed, setFailed] = useState(false);
   useEffect(() => { setMessage(''); }, [market.identityVersion]);
@@ -17,7 +17,7 @@ export function AuthPanel({ market, accountActions, onLegal }: { market: Market;
   if (market.services.mode === 'demo') return <MarketCard><MarketText variant="heading">Account unavailable</MarketText><MarketText>Accounts and ordering are not available in this sample menu.</MarketText></MarketCard>;
   if (market.session && !market.recovery) return <MarketCard><MarketText variant="heading">Your account</MarketText><MarketText>{market.session.user.email ?? formatAccountPhone(market.session.user.phone) ?? 'Signed in'}</MarketText>{!market.services.persistenceAvailable() ? <MarketText variant="muted">This session is stored only for this visit because device storage is unavailable.</MarketText> : null}<NotificationPreferences settings={market.preferences} /><MarketButton label="Sign out" variant="secondary" disabled={market.preferences.busy} onPress={() => { void market.preferences.signOut().catch(e => { setFailed(true); setMessage(messageOf(e)); }); }} />{accountActions}{feedback}</MarketCard>;
   // Everyone signs in with a WhatsApp code (#50): customers (a new number creates the account) and owners (50-C, no email form).
-  return <PhoneLogin market={market} onLegal={onLegal} />;
+  return <PhoneLogin market={market} onLegal={onLegal} createAccount={createAccount} />;
 }
 
 /** The web CAPTCHA widget is only rendered when EXPO_PUBLIC_TURNSTILE_SITE_KEY is set at build time (public, never a secret); without it the screens skip CAPTCHA entirely and Supabase must have CAPTCHA protection off. Native builds never show it (#50 is web-first). */
@@ -55,7 +55,7 @@ function Captcha({ onToken, onFailed, resetKey }: { onToken: (token: string) => 
 const hiddenText = { position: 'absolute', width: 1, height: 1, overflow: 'hidden', opacity: 0 } as const;
 type Stage = 'phone' | 'code';
 /** Customers and owners sign in with a phone number and a one-time code sent on WhatsApp; for customers a new number creates the account (#50). */
-function PhoneLogin({ market, onLegal }: { market: Market; onLegal?: (path: '/terms' | '/privacy') => void }) {
+function PhoneLogin({ market, onLegal, createAccount }: { market: Market; onLegal?: (path: '/terms' | '/privacy') => void; createAccount: boolean }) {
   const { colors } = useMarketTheme(); const fonts = useMarketFonts(); const { services } = market;
   // Owners use the same screens with a server that answers identically for owners and everyone else, so nothing here may reveal which a number is.
   const owner = services.audience === 'admin';
@@ -84,7 +84,7 @@ function PhoneLogin({ market, onLegal }: { market: Market; onLegal?: (path: '/te
     if (working.current) return; working.current = true; setBusy(true); setErrorCode(null); setFieldError('');
     const started = market.identity.current;
     try {
-      await (owner ? services.auth.requestOwnerCode(target, useCaptcha ? captcha : undefined) : services.auth.requestCode(target, useCaptcha ? captcha : undefined));
+      await (owner ? services.auth.requestOwnerCode(target, useCaptcha ? captcha : undefined) : services.auth.requestCode(target, useCaptcha ? captcha : undefined, createAccount ? undefined : { createAccount: false }));
       if (!alive.current || !sameIdentity(started, market.identity.current)) return;
       const t = Date.now(); setNow(t); setCooldown({ phone: target, until: cooldownDeadline(t) }); setAnnounce(owner ? `If this number belongs to a restaurant owner, a code is on its way on WhatsApp. You can ask for another in ${RESEND_COOLDOWN_SECONDS} seconds.` : `Code sent on WhatsApp. You can ask for another in ${RESEND_COOLDOWN_SECONDS} seconds.`);
       setPhone(target); setCode(''); if (moveOn) setStage('code');
