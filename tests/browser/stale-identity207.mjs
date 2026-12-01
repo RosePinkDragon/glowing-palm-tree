@@ -7,7 +7,7 @@ import { otpSignIn } from './otp-login.mjs';
 // #207 part 2: a response that was issued for customer A and arrives after A signed out is never used, whoever is signed in by then.
 // Through the real customer UI (CustomerArea, the services and the installed SDK) with fixture HTTP whose responses are decided when the request is
 // made (by the caller's token) and released later: the order read behind a placed order (receipt), a revised quote (pricing_changed), the order history
-// and an offer quote. Each is released after (a) A -> B and (b) A -> guest -> A (a new generation of the same user). Rendered text, the URL, the requests
+// and an offer quote. Each is released after (a) A -> B, (b) A -> guest -> A (a new generation of the same user) and (c) A -> guest, who stays signed out (nothing of A may reach an anonymous visitor). Rendered text, the URL, the requests
 // sent and every localStorage value (market:checkout:<biz>, market:cart:<biz>, own-name) are asserted. Already covered elsewhere, not repeated here:
 // checkout-signin213 (INVALID_SESSION keeps the attempt and key, other user refused), checkout48 (lost response retry), customer-offers182 (stale quote after a cart edit).
 const api = 'https://market-fixture.supabase.co';
@@ -19,6 +19,9 @@ const HOME = { latitude: 17.719, longitude: 73.397 };
 const addressRow = { id: '20710000-0000-4000-8000-000000000001', label: 'home', custom_label: null, house: 'Flat 3', street_area: 'Sai Krupa Apartments, Bharne Naka', landmark: null, ...HOME, location_source: 'pin', version: 1, updated_at: '2026-11-15T10:00:00Z', in_area: true, distance_m: 1200 };
 const price = 25000, fee = 2000, autoId = '20730000-0000-4000-8000-0000000000a1';
 const secretName = 'Asha Patil'; // typed by A at checkout: never to be shown or stored for anyone else
+// A signed-out visitor has no surface for the order list or an offer quote (the quote is only requested for a signed-in cart), so a late answer for A could not be seen there, and the
+// A -> guest case is checked where it is observable: the order receipt and the revised-quote screen.
+const GUEST_SCENARIOS = new Set(['receipt', 'revised quote']);
 const shots = process.env.STALE_SHOTS ?? 'dist/browser';
 const browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH || undefined, headless: true, args: ['--no-sandbox', '--disable-dev-shm-usage'] });
 await mkdir(shots, { recursive: true });
@@ -113,7 +116,7 @@ async function world(slug, brand) {
   w.addAndOpenCart = async () => { if (await button('Add to cart').count()) await button('Add to cart').first().click(); await w.cartLink().click(); await text('Delivery details').waitFor(); await text('Deliver to Home').waitFor(); };
   w.fillName = name => visible(page.getByLabel('Name', { exact: true })).fill(name);
     /** Signs A out and then B, or A again, in: the same customer is a new generation. */
-  w.switchTo = async variant => { await w.signOut(); await w.signIn(variant === 'B' ? B : A); };
+  w.switchTo = async variant => { await w.signOut(); if (variant !== 'guest') await w.signIn(variant === 'B' ? B : A); };
   return w;
 }
 
@@ -124,7 +127,7 @@ const assertNoLeak = async (w, variant, { before, privates = [secretName], allow
   for (const secret of privates) assert.equal(body.includes(secret), false, `${secret} is not shown after A -> ${variant}`);
   assert.equal(new URL(w.page.url()).pathname.startsWith('/orders/'), false, 'no receipt or order screen was opened');
   assert.equal(body.includes('Review revised order'), false, 'no revised quote');
-  if (variant === 'B') for (const [key, value] of Object.entries(after)) if (key !== `market:checkout:${w.slug}` || !allowAttempt) assert.equal(value.includes(secretName), false, `${key} holds nothing of A's for B`);
+  if (variant !== 'A') for (const [key, value] of Object.entries(after)) if (key !== `market:checkout:${w.slug}` || !allowAttempt) assert.equal(value.includes(secretName), false, `${key} holds nothing of A's for B`);
   assert.deepEqual(w.fx.errors, []);
 };
 
@@ -145,7 +148,7 @@ async function receipt(slug, brand, variant) {
     // After a reload the same holds.
     await page.reload({ waitUntil: 'networkidle' }); await page.waitForTimeout(800);
     assert.equal((await w.body()).includes(secretName), false); assert.equal(new URL(page.url()).pathname.startsWith('/orders/'), false);
-    if (variant === 'B') {
+    if (variant !== 'A') { // B, or a guest: nobody who may replay A's attempt
       await page.goto(`${w.server.url}/cart`, { waitUntil: 'networkidle' });
       assert.equal(await text('Order awaiting confirmation').count() > 0, true, 'the unconfirmed attempt is still pending');
       await button('Retry order recovery').click(); await text('Sign in with the account used for this order to recover it.').waitFor();
@@ -172,7 +175,7 @@ async function revised(slug, brand, variant) {
     gate.release(); await page.waitForTimeout(1500);
     await w.shot(`revised-${variant}-390`);
     await assertNoLeak(w, variant, { before, allowAttempt: true, privates: [secretName, 'Delivery fee: ₹20 → ₹30'] });
-    assert.equal(fx.places.length, sent, 'nothing is re-sent'); { const cart = await w.cart(); assert.equal(cart?.ownerId, (variant === 'B' ? B : A).id); assert.deepEqual(cart.lines, [], 'the new identity\'s cart holds none of A\'s dishes'); }
+    assert.equal(fx.places.length, sent, 'nothing is re-sent'); { const cart = await w.cart(); if (variant !== 'guest') assert.equal(cart?.ownerId, (variant === 'B' ? B : A).id); else assert.equal(cart?.ownerId ?? null, null, 'a guest cart has no owner'); assert.deepEqual(cart?.lines ?? [], [], 'the new identity\'s cart holds none of A\'s dishes'); }
     assert.equal((await w.attempt())?.idempotencyKey, key, 'A\'s attempt is not released by a response for another generation');
     await page.reload({ waitUntil: 'networkidle' }); await page.waitForTimeout(800);
     assert.equal((await w.body()).includes('Review revised order'), false, 'not after a reload either');
@@ -227,6 +230,6 @@ async function offerQuote(slug, brand, variant) {
 
 try {
   for (const [brand, slug] of ['ammu-sammu', 'kokani-dine-inn'].entries()) {
-    for (const variant of ['B', 'A'].filter(v => !process.env.STALE_VARIANT || v === process.env.STALE_VARIANT)) for (const [name, run] of [['receipt', receipt], ['revised quote', revised], ['order history', history], ['offer quote', offerQuote]].filter(([name]) => !process.env.STALE_ONLY || name === process.env.STALE_ONLY)) { await run(slug, brand, variant); console.log(`ok ${slug} ${name} A -> ${variant === 'B' ? 'B' : 'guest -> A'}`); }
+    for (const variant of ['B', 'A', 'guest'].filter(v => !process.env.STALE_VARIANT || v === process.env.STALE_VARIANT)) for (const [name, run] of [['receipt', receipt], ['revised quote', revised], ['order history', history], ['offer quote', offerQuote]].filter(([name]) => (!process.env.STALE_ONLY || name === process.env.STALE_ONLY) && (variant !== 'guest' || GUEST_SCENARIOS.has(name)))) { await run(slug, brand, variant); console.log(`ok ${slug} ${name} A -> ${variant === 'B' ? 'B' : variant === 'A' ? 'guest -> A' : 'guest (signed out)'}`); }
   }
 } finally { await browser.close(); }
