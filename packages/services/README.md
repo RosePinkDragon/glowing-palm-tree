@@ -80,7 +80,7 @@ a replacement login (even for the same user) or disposal rejects the result.
 Matching-session token refresh is accepted, and the write pins that session's token.
 
 `validateOwnerDisplayName(value)` mirrors the existing membership constraint:
-already trimmed ASCII spaces, 1–60 Unicode code points, no prohibited controls,
+already trimmed ASCII spaces, 1–120 Unicode code points, no prohibited controls,
 invisible spacing or bidi characters. ZWJ/ZWNJ remain valid for Indic names.
 It never strips disallowed characters to make a rejected name valid.
 `INVALID_OWNER_NAME` identifies bad input. Lost owner access uses `ADMIN_REQUIRED`,
@@ -106,3 +106,9 @@ resolves identically for owners and non-owners and cannot report delivery. In th
 admin member of that restaurant; any other number fails as `WRONG_OR_EXPIRED_CODE`. An owner who requests again within 30 seconds is consumed silently by the server, so the owners' screen must enforce its own 30 s cooldown.
 The owners' `verifyCode` verifies on a throwaway client and moves the session to the real client only for an admin member, so a
 non-owner never reaches its storage or auth events. The email and password functions remain until the screens switch.
+
+## Owner management (#59, slice C2)
+
+`listOwners(slug)`, `listOwnerEvents(slug, limit = 50)`, `addOwner(slug, phone, name)` and `removeOwner(slug, userId)` are owners'-app methods (admin audience). `slug` must be the restaurant the service was created for (`BUSINESS_MISMATCH` otherwise); each call pins the signed-in owner's token and delivers nothing if the session changed. `addOwner` calls the `add-owner` Edge Function and resolves with nothing (no user id or phone comes back); it is safe to retry. Names are trimmed of spaces and limited to 120 characters.
+
+Every failure is an `OwnerMembershipError` whose `code` is an `OwnerMembershipCode` and whose `retryable` flag is true for `RATE_LIMITED`, `NETWORK` and `UNAVAILABLE` only. Codes: `OWNER_ACCESS_REQUIRED`, `SIGN_IN_REQUIRED` (also for `INVALID_SESSION` and an expired token), `INVALID_TARGET`, `INVALID_PHONE`, `INVALID_DISPLAY_NAME`, `INVALID_REQUEST`, `CANNOT_REMOVE_SELF`, `LAST_USABLE_OWNER`, `ALREADY_OWNER`, `TARGET_PENDING_DELETION`, `TARGET_NOT_OWNER`, `TARGET_NOT_FOUND`, `RATE_LIMITED`, `NETWORK`, `UNAVAILABLE`, `INVALID_RESPONSE`. Messages are fixed owner-facing text; server messages are never shown. Wrong audience uses `ADMIN_REQUIRED`; a session change or disposal uses `SESSION_CHANGED` or `DISPOSED`.

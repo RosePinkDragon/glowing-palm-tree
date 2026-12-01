@@ -147,12 +147,64 @@ export class RestaurantSettingsValidationError extends ServiceError {
   constructor(fields: Partial<Record<SettingsField, string>>) { super('INVALID_SETTINGS', 'Check the restaurant details.'); this.name = 'RestaurantSettingsValidationError'; this.fields = fields; }
 }
 
+/** One owner of the restaurant, from list_owners (#59). Only the last four digits of the phone are ever returned. */
+export interface OwnerMember { userId: string; name: string; phoneLast4: string | null; isSelf: boolean; addedAt: string }
+/** One audit row from list_owner_events, newest first. A deleted account's names read "Former owner" and its last four digits are null. */
+export interface OwnerEvent { id: number; action: 'added' | 'removed'; actorName: string; targetName: string; targetPhoneLast4: string | null; createdAt: string }
+/**
+ * Every code the owner-management methods can throw as `error.code`: the C1 database detail codes, the add-owner function's own codes,
+ * and three transport codes. SIGN_IN_REQUIRED covers INVALID_SESSION and an expired or invalid token.
+ */
+export type OwnerMembershipCode =
+  | 'OWNER_ACCESS_REQUIRED' | 'SIGN_IN_REQUIRED' | 'INVALID_TARGET' | 'INVALID_PHONE' | 'INVALID_DISPLAY_NAME' | 'INVALID_REQUEST'
+  | 'CANNOT_REMOVE_SELF' | 'LAST_USABLE_OWNER' | 'ALREADY_OWNER' | 'TARGET_PENDING_DELETION' | 'TARGET_NOT_OWNER' | 'TARGET_NOT_FOUND'
+  | 'RATE_LIMITED' | 'NETWORK' | 'UNAVAILABLE' | 'INVALID_RESPONSE';
+/** `retryable` is true for RATE_LIMITED (wait), NETWORK and UNAVAILABLE (try again); every other code needs the owner to change something. */
+export class OwnerMembershipError extends ServiceError {
+  readonly retryable: boolean;
+  constructor(code: OwnerMembershipCode, message: string, cause?: unknown) {
+    super(code === 'NETWORK' || code === 'UNAVAILABLE' ? 'OWNER_MEMBERSHIP_FAILED' : 'OWNER_MEMBERSHIP_REFUSED', message, cause, code);
+    this.name = 'OwnerMembershipError';
+    this.retryable = code === 'RATE_LIMITED' || code === 'NETWORK' || code === 'UNAVAILABLE';
+  }
+}
+const ownerMembershipMessages: Record<OwnerMembershipCode, string> = {
+  OWNER_ACCESS_REQUIRED: 'You are no longer an owner of this restaurant. Sign in again.',
+  SIGN_IN_REQUIRED: 'Your session ended. Sign in again.',
+  INVALID_TARGET: 'Choose an owner to remove.',
+  INVALID_PHONE: 'Enter a 10-digit Indian mobile number.',
+  INVALID_DISPLAY_NAME: 'Enter a name of 1 to 120 characters without control or invisible characters.',
+  INVALID_REQUEST: 'Check the details and try again.',
+  CANNOT_REMOVE_SELF: 'You cannot remove yourself. Ask another owner to do it.',
+  LAST_USABLE_OWNER: 'The restaurant needs at least one other owner whose account is not being deleted.',
+  ALREADY_OWNER: 'This person is already an owner.',
+  TARGET_PENDING_DELETION: 'This person is deleting their account and cannot be added.',
+  TARGET_NOT_OWNER: 'This person is no longer an owner. Reload the list.',
+  TARGET_NOT_FOUND: 'The account could not be found. Try adding the owner again.',
+  RATE_LIMITED: 'Too many owners were added recently. Try again later.',
+  NETWORK: 'Could not reach the server. Check your connection and try again.',
+  UNAVAILABLE: 'The server could not finish this. Try again.',
+  INVALID_RESPONSE: 'The server returned an invalid answer.',
+};
+const ownerMembershipCodes = new Set<string>(Object.keys(ownerMembershipMessages));
+const ownerMembershipError = (code: OwnerMembershipCode, cause?: unknown) => new OwnerMembershipError(code, ownerMembershipMessages[code], cause);
+/** A PostgREST error (SQLSTATE in `code`, our detail code in `details`) to a typed error. An empty code means the request never got an answer. */
+function ownerRpcError(error: { code?: string; details?: string | null }): OwnerMembershipError {
+  const sqlstate = error.code ?? '', detail = error.details ?? '';
+  if (!sqlstate) return ownerMembershipError('NETWORK', error);
+  if (detail === 'INVALID_SESSION' || sqlstate === 'PGRST301' || sqlstate === 'PGRST303' || sqlstate === '28000' || sqlstate === '28P01') return ownerMembershipError('SIGN_IN_REQUIRED', error);
+  if (ownerMembershipCodes.has(detail) && !['NETWORK', 'UNAVAILABLE', 'INVALID_RESPONSE', 'SIGN_IN_REQUIRED'].includes(detail)) return ownerMembershipError(detail as OwnerMembershipCode, error);
+  if (sqlstate === '42501') return ownerMembershipError('OWNER_ACCESS_REQUIRED', error);
+  if (sqlstate === 'PT429') return ownerMembershipError('RATE_LIMITED', error);
+  return ownerMembershipError('UNAVAILABLE', error);
+}
+
 /** Mirror membership_display_name_valid. btrim trims ASCII spaces; ZWJ/ZWNJ are allowed. */
 export function validateOwnerDisplayName(value: unknown): string {
-  if (typeof value !== 'string' || value.startsWith(' ') || value.endsWith(' ') || [...value].length < 1 || [...value].length > 60 ||
+  if (typeof value !== 'string' || value.startsWith(' ') || value.endsWith(' ') || [...value].length < 1 || [...value].length > 120 ||
     /[\u0000-\u001f\u007f-\u009f\u00A0\u00AD\u2000-\u200B\u200E\u200F\u2028-\u202F\u205F\u2060\u2066-\u2069\u3000\uFEFF]/u.test(value) ||
     [...value].some(char => char.length === 1 && char.charCodeAt(0) >= 0xd800 && char.charCodeAt(0) <= 0xdfff)) {
-    throw new ServiceError('INVALID_OWNER_NAME', 'Enter an owner name of 1 to 60 characters without control or invisible characters.');
+    throw new ServiceError('INVALID_OWNER_NAME', 'Enter an owner name of 1 to 120 characters without control or invisible characters.');
   }
   return value;
 }
@@ -1165,12 +1217,93 @@ export function createMarketServices(options: ServiceOptions) {
     const { data, error } = await scope.db.rpc('set_owner_display_name', { p_business_slug: slug, p_display_name: valid })
       .setHeader('Authorization', `Bearer ${token}`);
     await scope.ensureCurrent();
-    if (error?.code === '22023') throw new ServiceError('INVALID_OWNER_NAME', 'Enter an owner name of 1 to 60 characters without control or invisible characters.', error);
+    if (error?.code === '22023') throw new ServiceError('INVALID_OWNER_NAME', 'Enter an owner name of 1 to 120 characters without control or invisible characters.', error);
     if (error?.code === '42501') throw new ServiceError('ADMIN_REQUIRED', 'Your owner access changed. Sign in again before saving.', error);
     if (error) throw new ServiceError('OWNER_NAME_SAVE_FAILED', 'Could not save your owner name.', error);
     const saved = ownerNameResponse(data, scope.userId, scope.businessId, false);
     if (saved !== valid) throw new ServiceError('INVALID_RESPONSE', 'The server did not confirm the requested owner name.');
     return saved;
+  };
+  // Owner management (#59). Every call pins the signed-in owner's token and refuses to deliver a result if the session or service changed.
+  const ownerToken = async (businessSlug: string): Promise<{ db: SupabaseClient; token: string; started: number; ensureSame: () => void }> => {
+    const db = requireClient(), started = generation;
+    if (audience !== 'admin') throw new ServiceError('ADMIN_REQUIRED', 'Use an owner account to manage owners.');
+    if (businessSlug !== slug) throw new ServiceError('BUSINESS_MISMATCH', 'This restaurant does not match the app.');
+    const { data, error } = await db.auth.getSession();
+    const token = data.session?.access_token, identity = token ? sessionIdentity(token) : null;
+    if (disposed || generation !== started) throw new ServiceError('SESSION_CHANGED', 'Your session changed. Reload the owners.');
+    if (error || !token || !identity) throw ownerMembershipError('SIGN_IN_REQUIRED', error);
+    const ensureSame = () => { if (disposed || generation !== started) throw new ServiceError('SESSION_CHANGED', 'Your session changed. Reload the owners.'); };
+    return { db, token, started, ensureSame };
+  };
+  const ownerRows = async (rpcName: 'list_owners' | 'list_owner_events', businessSlug: string, extra: Record<string, unknown>): Promise<Record<string, unknown>[]> => {
+    const { db, token, ensureSame } = await ownerToken(businessSlug);
+    const { data, error } = await db.rpc(rpcName, { p_business_slug: slug, ...extra }).setHeader('Authorization', `Bearer ${token}`);
+    ensureSame();
+    if (error) throw ownerRpcError(error);
+    if (!Array.isArray(data) || data.some(row => !row || typeof row !== 'object' || Array.isArray(row))) throw ownerMembershipError('INVALID_RESPONSE');
+    return data as Record<string, unknown>[];
+  };
+  const last4 = (value: unknown): string | null => {
+    if (value === null || value === undefined) return null;
+    if (typeof value !== 'string' || !/^[0-9]{4}$/.test(value)) throw ownerMembershipError('INVALID_RESPONSE');
+    return value;
+  };
+  const isoText = (value: unknown): string => {
+    if (typeof value !== 'string' || Number.isNaN(Date.parse(value))) throw ownerMembershipError('INVALID_RESPONSE');
+    return value;
+  };
+  const listOwners = async (businessSlug: BusinessSlug = slug): Promise<OwnerMember[]> => {
+    const rows = await ownerRows('list_owners', businessSlug, {});
+    return rows.map(row => {
+      if (typeof row.user_id !== 'string' || !orderIdPattern.test(row.user_id) || typeof row.display_name !== 'string' || !row.display_name || typeof row.is_self !== 'boolean') throw ownerMembershipError('INVALID_RESPONSE');
+      return { userId: row.user_id, name: row.display_name, phoneLast4: last4(row.phone_last4), isSelf: row.is_self, addedAt: isoText(row.added_at) };
+    });
+  };
+  const listOwnerEvents = async (businessSlug: BusinessSlug = slug, limit = 50): Promise<OwnerEvent[]> => {
+    if (!Number.isInteger(limit) || limit < 1 || limit > 100) throw ownerMembershipError('INVALID_REQUEST');
+    const rows = await ownerRows('list_owner_events', businessSlug, { p_limit: limit });
+    return rows.map(row => {
+      if (typeof row.id !== 'number' || !Number.isSafeInteger(row.id) || (row.action !== 'added' && row.action !== 'removed') ||
+        typeof row.actor_name !== 'string' || typeof row.target_name !== 'string') throw ownerMembershipError('INVALID_RESPONSE');
+      return { id: row.id, action: row.action, actorName: row.actor_name, targetName: row.target_name, targetPhoneLast4: last4(row.target_phone_last4), createdAt: isoText(row.created_at) };
+    });
+  };
+  /** Adds an owner by phone and name through the add-owner function. Resolves with nothing: the function returns no user id or phone. Safe to retry. */
+  const addOwner = async (businessSlug: BusinessSlug, phone: string, name: string): Promise<void> => {
+    const e164 = settingsPhone(phone, true);
+    if (!e164) throw ownerMembershipError('INVALID_PHONE');
+    const trimmed = typeof name === 'string' ? name.replace(/^ +| +$/g, '') : '';
+    try { validateOwnerDisplayName(trimmed); } catch { throw ownerMembershipError('INVALID_DISPLAY_NAME'); }
+    const { token, ensureSame } = await ownerToken(businessSlug);
+    let response: Response;
+    try {
+      response = await fetch(`${url!.replace(/\/+$/, '')}/functions/v1/add-owner`, {
+        method: 'POST', headers: { apikey: key!, authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+        body: JSON.stringify({ slug, phone: e164, name: trimmed }), signal: AbortSignal.timeout(30000),
+      });
+    } catch (cause) { ensureSame(); throw ownerMembershipError('NETWORK', cause); }
+    let body: { ok?: unknown; error?: unknown } | null = null;
+    try { body = await response.json(); } catch { /* the status decides */ }
+    ensureSame();
+    if (response.ok && body?.ok === true) return;
+    if (response.ok) throw ownerMembershipError('INVALID_RESPONSE');
+    const code = typeof body?.error === 'string' ? body.error.toUpperCase() : '';
+    if (response.status === 429) throw ownerMembershipError('RATE_LIMITED');
+    if (response.status === 401) throw ownerMembershipError('SIGN_IN_REQUIRED');
+    if (ownerMembershipCodes.has(code) && !['NETWORK', 'UNAVAILABLE', 'INVALID_RESPONSE'].includes(code)) throw ownerMembershipError(code as OwnerMembershipCode);
+    throw ownerMembershipError('UNAVAILABLE');
+  };
+  /** Removes an owner of this restaurant only; their customer sign-in stays. Returns when the removal was recorded. */
+  const removeOwner = async (businessSlug: BusinessSlug, userId: string): Promise<{ removedAt: string }> => {
+    if (typeof userId !== 'string' || !orderIdPattern.test(userId)) throw ownerMembershipError('INVALID_TARGET');
+    const { db, token, ensureSame } = await ownerToken(businessSlug);
+    const { data, error } = await db.rpc('remove_owner', { p_business_slug: slug, p_user_id: userId }).setHeader('Authorization', `Bearer ${token}`);
+    ensureSame();
+    if (error) throw ownerRpcError(error);
+    const row = data as Record<string, unknown> | null;
+    if (!row || typeof row !== 'object' || row.removed !== true || row.user_id !== userId) throw ownerMembershipError('INVALID_RESPONSE');
+    return { removedAt: isoText(row.removed_at) };
   };
   const requireAdminBusiness = async (): Promise<Business> => {
     if (audience !== 'admin') throw new ServiceError('ADMIN_REQUIRED', 'Use an admin account to manage the menu.');
@@ -1717,7 +1850,7 @@ export function createMarketServices(options: ServiceOptions) {
   const registerDeviceToken = (token: string, sessionAccessToken: string) => deviceTokenRpc('register_device_token', token, sessionAccessToken);
   const unregisterDeviceToken = (token: string, sessionAccessToken: string) => deviceTokenRpc('unregister_device_token', token, sessionAccessToken);
   const dispose = () => { if (disposed) return; disposed = true; clearSubscriptions(); for (const unsubscribe of [...publicSubscriptions]) unsubscribe(); authListener?.unsubscribe(); };
-  return { mode: client ? 'backend' as const : 'demo' as const, audience, persistenceAvailable: persistence.isAvailable, dispose, auth, joinBusiness, leaveBusiness, getMyRestaurants, getBusiness, getMenu, getOrders, getOrderHistory, getActiveOrders, getCustomerOrder, getProfile, saveProfile, listNotifications, markNotificationRead, markAllNotificationsRead, getUnreadNotificationCount, isAdmin, getOwnerDisplayName, getOwnerProfile, setOwnerDisplayName, getRestaurantSettings, saveRestaurantSettings, saveOpeningHours, getCategories, saveCategory, deleteCategory, saveMenuItem, deleteMenuItem, setMenuItemAvailability, reorderMenuItems, reorderCategories, getDailySummary, uploadMenuPhoto, removeMenuPhoto, retryMenuPhotoCleanup, placeOrder, listActiveOffers, checkOfferCode, quoteOrder, listOffers, getDayOffers, createOffer, updateOffer, pauseOffer, resumeOffer, endOffer, listAddresses, saveAddress, deleteAddress, transitionOrder, subscribeOrders, setAcceptingOrders, subscribeBusinessState, registerDeviceToken, unregisterDeviceToken, requestAccountDeletion };
+  return { mode: client ? 'backend' as const : 'demo' as const, audience, persistenceAvailable: persistence.isAvailable, dispose, auth, joinBusiness, leaveBusiness, getMyRestaurants, getBusiness, getMenu, getOrders, getOrderHistory, getActiveOrders, getCustomerOrder, getProfile, saveProfile, listNotifications, markNotificationRead, markAllNotificationsRead, getUnreadNotificationCount, isAdmin, getOwnerDisplayName, getOwnerProfile, setOwnerDisplayName, listOwners, listOwnerEvents, addOwner, removeOwner, getRestaurantSettings, saveRestaurantSettings, saveOpeningHours, getCategories, saveCategory, deleteCategory, saveMenuItem, deleteMenuItem, setMenuItemAvailability, reorderMenuItems, reorderCategories, getDailySummary, uploadMenuPhoto, removeMenuPhoto, retryMenuPhotoCleanup, placeOrder, listActiveOffers, checkOfferCode, quoteOrder, listOffers, getDayOffers, createOffer, updateOffer, pauseOffer, resumeOffer, endOffer, listAddresses, saveAddress, deleteAddress, transitionOrder, subscribeOrders, setAcceptingOrders, subscribeBusinessState, registerDeviceToken, unregisterDeviceToken, requestAccountDeletion };
 }
 
 export type MarketServices = ReturnType<typeof createMarketServices>;
