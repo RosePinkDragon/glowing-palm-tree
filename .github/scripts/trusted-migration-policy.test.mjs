@@ -106,15 +106,16 @@ test('unchanged file metadata contributes no migration rewrite', async () => {
   assert.deepEqual(await fixture('frozen').run([file]), { errors: [], warnings: [] });
 });
 
-test('ruleset proposal preserves strict main checks, no bypasses and a feasible sole-owner review gate', () => {
+test('the recorded live ruleset (#215) keeps strict main checks, no bypasses, no deletion or force push and a feasible sole-owner review gate', () => {
   const ruleset = JSON.parse(readFileSync(new URL('../../docs/policy/main-delivery-ruleset.json', import.meta.url), 'utf8'));
   assert.equal(ruleset.target, 'branch'); assert.equal(ruleset.enforcement, 'active');
-  assert.deepEqual(ruleset.conditions.ref_name, { include: ['refs/heads/main'], exclude: [] });
+  assert.deepEqual(ruleset.conditions.ref_name, { include: ['~DEFAULT_BRANCH'], exclude: [] });
+  for (const type of ['deletion', 'non_fast_forward', 'pull_request', 'required_status_checks']) assert.ok(ruleset.rules.some(rule => rule.type === type), `${type} rule`);
   assert.deepEqual(ruleset.bypass_actors, []);
   const checks = ruleset.rules.find(rule => rule.type === 'required_status_checks').parameters;
   assert.equal(checks.strict_required_status_checks_policy, true);
   assert.equal(checks.do_not_enforce_on_create, false);
-  assert.deepEqual(checks.required_status_checks, [{ context: 'Delivery policy', integration_id: 15368 }]);
+  assert.deepEqual(checks.required_status_checks, [{ context: 'ci', integration_id: 15368 }, { context: 'Delivery policy', integration_id: 15368 }]);
   const reviews = ruleset.rules.find(rule => rule.type === 'pull_request').parameters;
   assert.equal(reviews.required_approving_review_count, 0); assert.equal(reviews.require_code_owner_review, false);
 });
