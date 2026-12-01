@@ -27,6 +27,37 @@ export function deleteAccountCopy(thisName: string, otherName: string): DeleteAc
     busy: 'Deleting…',
   };
 }
+/**
+ * The "Leave instead" hint (#51, design: Edit profile sheet and web page). Shown only when the customer is linked to BOTH restaurants; the caller
+ * decides that from the relationship read (leaveInsteadHint in leave-model.ts) and shows nothing while it is unknown or failed. The three parts let
+ * the screen make the middle one the link; joined with single spaces they read as one sentence.
+ */
+export function leaveInsteadCopy(thisName: string, otherName: string) {
+  const question = `Only want to stop using ${thisName}?`, action = `Leave ${thisName} instead`, rest = `and keep your account for ${otherName}.`;
+  return { question, action, rest, text: `${question} ${action} ${rest}` };
+}
+
+/** The shape of a customer order that this model needs; the real Order satisfies it. */
+export interface BlockingOrderInput { id: string; orderNumber?: string; status: string; businessId?: string }
+export type BlockingOrderLink = { kind: 'order'; id: string; path: string; line: string } | { kind: 'orders' };
+const orderId = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const statusPhrase: Record<string, string> = { placed: 'waiting for the restaurant', accepted: 'accepted', preparing: 'being prepared', out_for_delivery: 'out for delivery' };
+/**
+ * Where "View your orders" should lead when deletion is blocked by an active order. request_account_deletion does not say which order (it would
+ * add an order id to a server error), so the app looks at the caller's own active orders here: exactly one still-active order of this restaurant
+ * links straight to it; none, several, more than one page, or anything unexpected falls back to the orders list.
+ */
+export function blockingOrderLink(orders: readonly BlockingOrderInput[], hasMore: boolean, slug: string): BlockingOrderLink {
+  const active = orders.filter(order => order.status in statusPhrase && (order.businessId === undefined || order.businessId === slug));
+  const only = active[0];
+  if (hasMore || active.length !== 1 || !only || !orderId.test(only.id)) return { kind: 'orders' };
+  const phrase = statusPhrase[only.status];
+  return { kind: 'order', id: only.id, path: `/orders/${only.id.toLowerCase()}`, line: only.orderNumber ? `Order ${only.orderNumber} is ${phrase}.` : `Your order is ${phrase}.` };
+}
+/** The extra line on the web page's blocked-by-order state (design: "Finish active orders before requesting deletion"). */
+export const blockedPageNote = 'Finish active orders before requesting deletion.';
+export const blockedOrderLabels = { sheet: 'Track order', page: 'View this order', list: 'View your orders' };
+
 export const deleteAccountEntry = { label: 'Delete my account', hint: 'Removes it from both apps' };
 
 export const deletedNotice = {

@@ -6,10 +6,10 @@ import { businesses, type BusinessSlug } from '@market/core';
 import { MarketButton, MarketStatus } from './components';
 import { AuthPanel } from './AuthPanel';
 import { AccessiblePanel, capturePanelFocus, restorePanelFocus } from './AccessiblePanel';
-import { clearLocalKeys, keysToClear, deleteAccountCopy, deleteAccountEntry, deleteAccountPage, deletedNotice, deletionFailure, pageDeletedNotice, type DeleteAccountCopy, type DeletionFailure } from './account-deletion-model';
+import { blockedOrderLabels, blockedPageNote, blockingOrderLink, clearLocalKeys, keysToClear, deleteAccountCopy, deleteAccountEntry, deleteAccountPage, deletedNotice, deletionFailure, leaveInsteadCopy, pageDeletedNotice, type BlockingOrderLink, type DeleteAccountCopy, type DeletionFailure } from './account-deletion-model';
 import { cartKey } from './cart-state';
 import { attemptKey, sameIdentity } from './checkout-state';
-import { leaveRequestKey } from './leave-model';
+import { leaveInsteadHint, leaveRequestKey, type LeaveLink } from './leave-model';
 import { ownNameKey } from './recipient-model';
 import { MarketIcon } from './MarketIcons';
 import { useMarketFonts, useMarketTheme } from './theme';
@@ -61,6 +61,45 @@ export function useAccountDeletion({ market, signOut, onDeleted }: { market: Mar
   return { busy, failure, setFailure, confirm };
 }
 
+/**
+ * The customer's restaurant links, read only while `enabled`, for the "Leave instead" hint. Anything but a successful read (not signed in, demo,
+ * a failed or stale read) leaves the links unknown, and unknown shows no hint.
+ */
+function useLeaveInstead(market: Market, enabled: boolean) {
+  const { name, businessId } = useMarketTheme();
+  const [links, setLinks] = useState<LeaveLink[] | null>(null);
+  const userId = market.session?.user.id ?? null, backend = market.services.mode === 'backend';
+  useEffect(() => {
+    if (!enabled || !userId || !backend || !market.authReady) { setLinks(null); return; }
+    let active = true; const started = market.identity.current;
+    void market.services.getMyRestaurants().then(rows => { if (active && sameIdentity(started, market.identity.current)) setLinks(rows); }).catch(() => { if (active) setLinks(null); });
+    return () => { active = false; };
+  }, [enabled, userId, backend, market.authReady, market.identityVersion, market.services, market.identity]);
+  return leaveInsteadHint(links, businessId, name);
+}
+/**
+ * Which order blocks deletion. The server refusal names none, so once a refusal is shown this reads the caller's own active orders (the existing
+ * customer orders service) and picks the link; until that answers, and if it fails, the person gets "View your orders".
+ */
+function useBlockingOrder(market: Market, blocked: boolean): BlockingOrderLink {
+  const { businessId } = useMarketTheme();
+  const [link, setLink] = useState<BlockingOrderLink>({ kind: 'orders' });
+  useEffect(() => {
+    setLink({ kind: 'orders' });
+    if (!blocked || market.services.mode !== 'backend') return;
+    let active = true; const started = market.identity.current;
+    void market.services.getActiveOrders({ limit: 2 }).then(page => { if (active && sameIdentity(started, market.identity.current)) setLink(blockingOrderLink(page.orders, page.nextCursor !== null, businessId)); }).catch(() => {});
+    return () => { active = false; };
+  }, [blocked, market.services, market.identity, businessId]);
+  return link;
+}
+/** "Only want to stop using X? Leave X instead and keep your account for Y." The middle part is the link to the existing Leave flow. */
+export function LeaveInsteadHint({ hint, onLeave }: { hint: ReturnType<typeof leaveInsteadCopy>; onLeave: () => void }) {
+  const { colors } = useMarketTheme();
+  return <Text testID="leave-instead-hint" style={{ color: colors.ink, fontSize: 15, lineHeight: 23 }}>{hint.question}{' '}
+    <Text accessibilityRole="link" accessibilityLabel={hint.action} onPress={onLeave} style={{ color: colors.primary, fontWeight: '700', textDecorationLine: 'underline', ...(Platform.OS === 'web' ? { cursor: 'pointer' } as object : {}) }}>{hint.action}</Text>{' '}{hint.rest}</Text>;
+}
+
 /** What is deleted and what is kept: the same points in the sheet and on the page. */
 export function DeletionPoints({ copy }: { copy: DeleteAccountCopy }) {
   const { colors } = useMarketTheme();
@@ -85,13 +124,15 @@ export function DestructiveButton({ label, busy, onPress }: { label: string; bus
  * A refusal that is not a retry (an active order, the only owner, an ended sign-in): its explanation and way forward, nothing deleted. The primary button
  * takes focus when this appears, because the confirm button that had it is gone (web).
  */
-export function DeletionBlocked({ failure, title = false, onOrders, onSignIn, onDismiss }: { failure: DeletionFailure; /** Show the failure's title as a heading (the page; the sheet already has it as its title). */ title?: boolean; onOrders: () => void; onSignIn: () => void; onDismiss: () => void }) {
+export function DeletionBlocked({ failure, order = { kind: 'orders' }, title = false, onOrders, onOrder, onSignIn, onDismiss }: { failure: DeletionFailure; /** Which order blocks it, when known: a link straight to it instead of the orders list. */ order?: BlockingOrderLink; /** Show the failure's title as a heading (the page; the sheet already has it as its title). */ title?: boolean; onOrders: () => void; onOrder?: (path: string) => void; onSignIn: () => void; onDismiss: () => void }) {
   const { colors } = useMarketTheme();
   useEffect(() => { if (Platform.OS === 'web') { const id = setTimeout(() => document.getElementById(keepId)?.focus(), 0); return () => clearTimeout(id); } }, [failure.kind]);
   return <>
     {title ? <Text accessibilityRole="header" aria-level={2} style={{ color: colors.ink, fontSize: 20, lineHeight: 28, fontWeight: '700' }}>{failure.title}</Text> : null}
+    {failure.kind === 'active-order' && order.kind === 'order' ? <Text style={{ color: colors.ink, fontSize: 16, lineHeight: 24, fontWeight: '700' }}>{order.line}</Text> : null}
     <Text accessibilityRole="alert" accessibilityLiveRegion="polite" style={{ color: colors.ink, fontSize: 16, lineHeight: 24 }}>{failure.message}</Text>
-    {failure.kind === 'active-order' ? <MarketButton nativeID={keepId} label="View your orders" onPress={onOrders} /> : null}
+    {failure.kind === 'active-order' && title ? <Text style={{ color: colors.ink, fontSize: 16, lineHeight: 24 }}>{blockedPageNote}</Text> : null}
+    {failure.kind === 'active-order' ? <MarketButton nativeID={keepId} label={order.kind === 'order' ? (title ? blockedOrderLabels.page : blockedOrderLabels.sheet) : blockedOrderLabels.list} onPress={() => order.kind === 'order' && onOrder ? onOrder(order.path) : onOrders()} /> : null}
     {failure.kind === 'sign-in' ? <MarketButton nativeID={keepId} label="Sign in" onPress={onSignIn} /> : null}
     <MarketButton nativeID={failure.kind === 'only-owner' ? keepId : undefined} label="OK" variant="secondary" onPress={onDismiss} />
   </>;
@@ -110,6 +151,8 @@ export function DeleteAccount({ market, signOut, onDeleted, go, login }: { marke
   const { busy, failure, setFailure, confirm } = useAccountDeletion({ market, signOut, onDeleted: result => { setOpen(false); onDeleted(result); } });
   const close = () => { if (busy) return; setOpen(false); setFailure(null); restorePanelFocus(trigger.current); };
   const blocked = failure && !failure.retry ? failure : null, retryable = failure?.retry ? failure : null;
+  const hint = useLeaveInstead(market, open && !blocked);
+  const order = useBlockingOrder(market, blocked?.kind === 'active-order');
   const danger = { color: colors.danger, fontSize: 15, lineHeight: 22, ...(fonts.bodySemiBold ? { fontFamily: fonts.bodySemiBold } : { fontWeight: '700' as const }) };
   return <View style={{ paddingTop: 6, borderTopWidth: 1, borderTopColor: colors.border }} testID={`delete-account-${businessId}`}>
     <Pressable accessibilityRole="button" accessibilityLabel={`${deleteAccountEntry.label}, ${deleteAccountEntry.hint.charAt(0).toLowerCase()}${deleteAccountEntry.hint.slice(1)}`} onPress={() => { trigger.current = capturePanelFocus(); setFailure(null); setOpen(true); }}
@@ -118,10 +161,11 @@ export function DeleteAccount({ market, signOut, onDeleted, go, login }: { marke
       <View style={{ flex: 1 }}><Text style={danger}>{deleteAccountEntry.label}</Text><Text style={{ color: colors.muted, fontSize: 13, lineHeight: 19 }}>{deleteAccountEntry.hint}</Text></View>
     </Pressable>
     {open ? <AccessiblePanel sheet title={blocked ? blocked.title : copy.title} initialFocusId={keepId} closeDisabled={busy} onClose={close}>
-      {blocked ? <DeletionBlocked failure={blocked} onDismiss={close} onOrders={() => { setOpen(false); setFailure(null); go('/orders'); }}
+      {blocked ? <DeletionBlocked failure={blocked} order={order} onDismiss={close} onOrders={() => { setOpen(false); setFailure(null); go('/orders'); }} onOrder={path => { setOpen(false); setFailure(null); go(path); }}
         onSignIn={() => { setOpen(false); setFailure(null); void market.services.auth.signOut().catch(() => {}).finally(() => login('/profile')); }} /> : <>
         <Text style={{ color: colors.ink, fontSize: 16, lineHeight: 24 }}>{copy.intro}</Text>
         <DeletionPoints copy={copy} />
+        {hint ? <LeaveInsteadHint hint={hint} onLeave={() => { if (busy) return; setOpen(false); setFailure(null); go('/account'); }} /> : null}
         {retryable ? <DeletionRetryNote failure={retryable} /> : null}
         <DestructiveButton label={busy ? copy.busy : retryable ? 'Try again' : copy.confirm} busy={busy} onPress={() => void confirm()} />
         <MarketButton nativeID={keepId} label={copy.keep} variant="secondary" disabled={busy} onPress={close} />
@@ -145,6 +189,11 @@ export function DeleteAccountPage({ market, signOut, go, demo = false }: { demo?
   const { busy, failure, setFailure, confirm } = useAccountDeletion({ market, signOut, onDeleted: setDone });
   useEffect(() => { setFailure(null); }, [market.identityVersion]);
   useEffect(() => { if (done && Platform.OS === 'web') { const id = setTimeout(() => (title.current as unknown as HTMLElement | null)?.focus(), 0); return () => clearTimeout(id); } }, [done]);
+  const blocked = failure && !failure.retry ? failure : null, retryable = failure?.retry ? failure : null;
+  const signedIn = market.authReady && !!market.session;
+  // Hooks stay above every early return. The hint is read only for a signed-in customer on the confirm step; the order only once a refusal is shown.
+  const hint = useLeaveInstead(market, !demo && signedIn && !blocked && !done);
+  const order = useBlockingOrder(market, !demo && blocked?.kind === 'active-order');
   const heading = (text: string) => <Text ref={title} accessibilityRole="header" aria-level={1} {...(Platform.OS === 'web' ? { tabIndex: -1 } as object : {})} style={{ color: colors.ink, fontSize: 30, lineHeight: 38, ...(fonts.heading ? { fontFamily: fonts.heading } : { fontWeight: '700' as const }) }}>{text}</Text>;
   const eyebrow = <Text style={{ color: colors.muted, fontSize: 13, lineHeight: 19, letterSpacing: 1, textTransform: 'uppercase', fontWeight: '700' }}>{deleteAccountPage.eyebrow(name)}</Text>;
   const shell = { gap: 18, width: '100%', maxWidth: 720, alignSelf: 'center' } as const;
@@ -156,8 +205,6 @@ export function DeleteAccountPage({ market, signOut, go, demo = false }: { demo?
     {!done.signedOut ? <Text accessibilityRole="alert" style={{ color: colors.danger, fontSize: 15, lineHeight: 23 }}>{pageDeletedNotice.signOutFailed}</Text> : null}
     <MarketButton label={pageDeletedNotice.close} onPress={() => go('/')} />
   </View>;
-  const blocked = failure && !failure.retry ? failure : null, retryable = failure?.retry ? failure : null;
-  const signedIn = market.authReady && !!market.session;
   // A demo restaurant has no real accounts (the Profile row is hidden the same way): no sign-in, no delete button.
   if (demo) return <View style={shell}>{eyebrow}{heading(deleteAccountPage.title)}<Text style={{ color: colors.ink, fontSize: 16, lineHeight: 24 }}>{deleteAccountPage.demo}</Text><MarketButton label={pageDeletedNotice.close} variant="secondary" onPress={() => go('/')} /></View>;
   return <View style={shell}>
@@ -171,9 +218,10 @@ export function DeleteAccountPage({ market, signOut, go, demo = false }: { demo?
         <Text style={{ color: colors.ink, fontSize: 16, lineHeight: 24 }}>{deleteAccountPage.signedOutStep(name)}</Text>
         <AuthPanel market={market} createAccount={false} onLegal={path => go(path)} />
       </>
-      : blocked ? <DeletionBlocked failure={blocked} title onDismiss={() => setFailure(null)} onOrders={() => go('/orders')} onSignIn={() => { setFailure(null); void market.services.auth.signOut().catch(() => {}); }} />
+      : blocked ? <DeletionBlocked failure={blocked} order={order} title onDismiss={() => setFailure(null)} onOrders={() => go('/orders')} onOrder={path => go(path)} onSignIn={() => { setFailure(null); void market.services.auth.signOut().catch(() => {}); }} />
       : <>
         <Text style={{ color: colors.ink, fontSize: 16, lineHeight: 24 }}>{deleteAccountPage.signedInStep}</Text>
+        {hint ? <LeaveInsteadHint hint={hint} onLeave={() => { if (!busy) go('/account'); }} /> : null}
         {retryable ? <DeletionRetryNote failure={retryable} /> : null}
         <DestructiveButton label={busy ? copy.busy : retryable ? 'Try again' : copy.confirm} busy={busy} onPress={() => void confirm()} />
         <MarketButton label={copy.keep} variant="secondary" disabled={busy} onPress={() => go('/')} />

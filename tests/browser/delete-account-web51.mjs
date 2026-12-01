@@ -52,6 +52,11 @@ async function run(slug, brand) {
   }));
   // What request_account_deletion answers: ok | active | owner | offline | session | fail | pending | slow.
   const rpc = { mode: 'ok', calls: [], delay: 0 };
+  // The customer's restaurant links (the "Leave instead" hint needs both active) and their active orders (the link in the blocked-by-order state).
+  const ids = { 'ammu-sammu': '51b00000-0000-4000-8000-000000000001', 'kokani-dine-inn': '51b00000-0000-4000-8000-000000000002' }, names = { 'ammu-sammu': 'Ammu Sammu', 'kokani-dine-inn': 'Kokani Dine Inn' };
+  const link = (s, state = 'active') => ({ business_id: ids[s], generation: `51e00000-0000-4000-8000-00000000000${s === 'ammu-sammu' ? 1 : 2}`, state, businesses: { slug: s, name: names[s] } });
+  const fixture = { links: [link('ammu-sammu'), link('kokani-dine-inn')], linksFail: false, linkReads: 0, active: [], orderReads: [] };
+  const activeOrder = (n, status = 'preparing') => ({ id: `51f00000-0000-4000-8000-00000000000${n}`, business_id: businessId, customer_id: known.id, status, version: 2, customer_name: 'Asha Patil', customer_phone: '919876543210', delivery_address_line: 'Flat 3, Sai Krupa', latitude: 19.03, longitude: 73.02, subtotal_paise: 10000, delivery_fee_paise: 2000, total_paise: 12000, created_at: '2026-11-30T10:00:00Z', order_number: `${brand ? 'KDI' : 'AMS'}-202612004${n}`, order_items: [{ menu_item_id: item.id, diet: null, name: 'Delete page fixture meal', quantity: 1, unit_price_paise: 10000, line_total_paise: 10000 }], order_status_history: [{ status: 'placed', created_at: '2026-11-30T10:00:00Z' }] });
   // Auth: GoTrue's behaviour for the phone-code calls. A number with an account answers 200, or the resend cooldown (429) when a code was sent a moment ago;
   // an unknown number with create_user:false answers 422 otp_disabled. `created` would be an account made by a request, which this page must never do.
   const auth = { otp: [], verify: [], sent: new Map(), created: 0, tokens: 0 };
@@ -83,9 +88,13 @@ async function run(slug, brand) {
     if (url.pathname === '/rest/v1/businesses') return json(business);
     if (url.pathname === '/rest/v1/menu_items') return json([item]);
     if (url.pathname === '/rest/v1/menu_categories') return json([{ id: item.category_id, name: 'Meals', sort_order: 0 }]);
-    if (url.pathname === '/rest/v1/orders') return json([]);
+    if (url.pathname === '/rest/v1/orders') {
+      fixture.orderReads.push(url.search);
+      if (url.searchParams.has('id')) return json(fixture.active.find(row => url.searchParams.get('id') === `eq.${row.id}`) ?? null);
+      return json(url.searchParams.get('status')?.startsWith('in.') ? fixture.active : []);
+    }
     if (url.pathname === '/rest/v1/rpc/customer_notification_unread_count') return json(0);
-    if (url.pathname === '/rest/v1/customer_businesses') return json([]);
+    if (url.pathname === '/rest/v1/customer_businesses') { fixture.linkReads++; return fixture.linksFail ? json({ message: 'boom' }, 500) : json(fixture.links); }
     if (url.pathname === '/rest/v1/rpc/request_account_deletion') {
       rpc.calls.push({ who, body: request.postData() });
       if (rpc.delay) await new Promise(resolve => setTimeout(resolve, rpc.delay));
@@ -184,6 +193,24 @@ async function run(slug, brand) {
     assert.equal(rpc.calls.length, 0, 'signing in deletes nothing');
     await shot('delete-page-signed-in-390');
 
+    // 4b. "Leave instead" (#51, design): shown on the page only when linked to BOTH restaurants; one restaurant, a failed read and no links show nothing.
+    const hint = () => visible(page.getByTestId('leave-instead-hint'));
+    const hintLink = () => visible(page.getByRole('link', { name: `Leave ${here} instead`, exact: true }));
+    const hintText = `Only want to stop using ${here}? Leave ${here} instead and keep your account for ${there}.`;
+    const reopen = async () => { const before = fixture.linkReads; await open(); await button('Delete my account').waitFor(); for (let i = 0; i < 40 && fixture.linkReads === before; i++) await page.waitForTimeout(50); await page.waitForTimeout(300); };
+    await hint().waitFor(); assert.equal((await hint().innerText()).replace(/\s+/g, ' '), hintText);
+    await shot('delete-page-leave-instead-390');
+    fixture.links = [link(slug)]; await reopen(); assert.equal(await hint().count(), 0, 'one restaurant only: no hint');
+    fixture.links = [link(slug), link(otherSlug, 'left')]; await reopen(); assert.equal(await hint().count(), 0, 'the other restaurant was left: no hint');
+    fixture.links = [link(slug), link(otherSlug)]; fixture.linksFail = true; await reopen(); assert.equal(await hint().count(), 0, 'the read failed: unknown, so no hint');
+    fixture.linksFail = false; fixture.links = []; await reopen(); assert.equal(await hint().count(), 0, 'no links: no hint');
+    fixture.links = [link(slug), link(otherSlug)]; await reopen(); await hint().waitFor();
+    assert.equal(rpc.calls.length, 0, 'the hint sends nothing');
+    await hintLink().click(); await page.waitForURL(url => url.pathname === '/account');
+    await button(`Leave ${here}`).waitFor(); await button(`Leave ${here}`).click();
+    await heading(`Leave ${here}?`).waitFor(); await button('Cancel').click(); assert.equal(rpc.calls.length, 0, 'nothing was deleted');
+    await open(); await button('Delete my account').waitFor();
+
     // 5. Blocked by an active order, then only owner: the same wording as the app, nothing cleared, and the way forward is focused.
     const uid = encodeURIComponent(known.id);
     await page.evaluate(([id, slugA, slugB]) => { localStorage.setItem(`market:own-name:${id}`, 'Asha'); localStorage.setItem(`market:leave:${slugA}:${id}`, '{"version":1}'); localStorage.setItem(`market:checkout:${slugB}`, 'x'); }, [uid, slug, otherSlug]);
@@ -196,8 +223,28 @@ async function run(slug, brand) {
     rpc.mode = 'owner'; await button('Delete my account').click();
     await heading('Add another owner first').waitFor();
     await page.waitForFunction(() => document.activeElement?.textContent === 'OK'); await button('OK').click(); await button('Delete my account').waitFor();
+    await text('Finish active orders before requesting deletion.').count().then(count => assert.equal(count, 0, 'the note shows only in the blocked state'));
     rpc.mode = 'active'; await button('Delete my account').click(); await button('View your orders').click(); await page.waitForURL(/\/orders$/);
     await open(); await button('Delete my account').waitFor();
+    // 5b. One active order: the page names it and links straight to it (the server refusal carries no order id; the page reads the caller's own active orders).
+    const orderOne = activeOrder(1), orderTwo = activeOrder(2, 'placed');
+    fixture.active = [orderOne]; fixture.orderReads.length = 0; rpc.mode = 'active'; await button('Delete my account').click();
+    await heading("Your order isn't finished yet").waitFor();
+    await text(`Order ${orderOne.order_number} is being prepared.`).waitFor();
+    await text('Finish active orders before requesting deletion.').waitFor();
+    await text('You can delete your account once your order is delivered or cancelled. Nothing has been deleted.').waitFor();
+    await page.waitForFunction(() => document.activeElement?.textContent === 'View this order');
+    assert.ok(fixture.orderReads.some(query => /status=in\./.test(query)), 'the caller\'s own active orders were read');
+    await shot('delete-page-blocked-order-390');
+    await button('View this order').click(); await page.waitForURL(url => url.pathname === `/orders/${orderOne.id}`);
+    await text(`Order ${orderOne.order_number}`).first().waitFor();
+    // 5c. Several active orders: no guess, the orders list.
+    fixture.active = [orderOne, orderTwo]; await open(); await button('Delete my account').click();
+    await heading("Your order isn't finished yet").waitFor();
+    await page.waitForFunction(() => document.activeElement?.textContent === 'View your orders'); await page.waitForTimeout(400);
+    assert.equal(await button('View this order').count(), 0, 'two active orders: no single order to link');
+    await button('View your orders').click(); await page.waitForURL(/\/orders$/);
+    fixture.active = []; await open(); await button('Delete my account').waitFor();
 
     // 6. Offline, then a server failure (no server text), each with Try again that repeats the request; Keep my account leaves with nothing sent.
     rpc.mode = 'offline'; await button('Delete my account').click();
@@ -242,6 +289,7 @@ async function run(slug, brand) {
     business.is_demo = true; await open();
     await text("Account deletion isn't available for this demo restaurant.").waitFor();
     assert.equal(await phoneField().count(), 0, 'no sign-in on a demo restaurant'); assert.equal(await button('Delete my account').count(), 0);
+    assert.equal(await hint().count(), 0, 'no Leave instead hint on a demo restaurant, although the links say both');
     business.is_demo = false;
 
     // 9. No third-party request, no unexpected request, no page error in the whole journey.

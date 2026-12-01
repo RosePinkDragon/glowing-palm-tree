@@ -1,5 +1,5 @@
 import type { BusinessSlug } from '@market/core';
-import { accountPendingCopy } from './account-deletion-model.ts';
+import { accountPendingCopy, leaveInsteadCopy } from './account-deletion-model.ts';
 
 // #52 customer "Leave [restaurant]": pure rules, free of React so they can be unit tested.
 export interface LeaveLink { businessSlug: BusinessSlug; businessName: string; generation: string; state: 'active' | 'leave_pending' | 'left' }
@@ -11,6 +11,15 @@ export function leaveTarget(links: readonly LeaveLink[] | null, slug: BusinessSl
   const here = links?.find(link => link.businessSlug === slug);
   const other = links?.find(link => link.businessSlug !== slug && link.state === 'active');
   return here && here.state === 'active' && other ? { generation: here.generation, otherName: other.businessName } : null;
+}
+
+/**
+ * The "Leave instead" hint of the delete screens (#51): the copy only while this restaurant AND another are both active links of the customer.
+ * Links not read yet (null), a failed read, one restaurant only, or a leave already pending all show nothing: no guessing.
+ */
+export function leaveInsteadHint(links: readonly LeaveLink[] | null, slug: BusinessSlug, thisName: string): ReturnType<typeof leaveInsteadCopy> | null {
+  const target = leaveTarget(links, slug);
+  return target ? leaveInsteadCopy(thisName, target.otherName) : null;
 }
 
 export function leaveRequestKey(slug: BusinessSlug, userId: string) { return `market:leave:${slug}:${encodeURIComponent(userId)}`; }
