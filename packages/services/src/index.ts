@@ -161,7 +161,6 @@ export type OwnerMembershipCode =
   | 'RATE_LIMITED' | 'NETWORK' | 'UNAVAILABLE' | 'INVALID_RESPONSE';
 /** `retryable` is true for RATE_LIMITED (wait), NETWORK and UNAVAILABLE (try again); every other code needs the owner to change something. */
 export class OwnerMembershipError extends ServiceError {
-  declare readonly code: OwnerMembershipCode;
   readonly retryable: boolean;
   constructor(code: OwnerMembershipCode, message: string, cause?: unknown) {
     super(code === 'NETWORK' || code === 'UNAVAILABLE' ? 'OWNER_MEMBERSHIP_FAILED' : 'OWNER_MEMBERSHIP_REFUSED', message, cause, code);
