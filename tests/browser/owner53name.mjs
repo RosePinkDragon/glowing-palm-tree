@@ -16,7 +16,7 @@ const deferred = () => { let resolve; const promise = new Promise(done => { reso
 const browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH || undefined, headless: true, args: ['--no-sandbox', '--disable-dev-shm-usage'] });
 await mkdir(shots, { recursive: true });
 const errors = [];
-const invalidMessage = 'Enter an owner name of 1 to 60 characters without control or invisible characters.';
+const invalidMessage = 'Enter an owner name of 1 to 120 characters without control or invisible characters.';
 try {
   for (const [brand, slug] of ['ammu-sammu', 'kokani-dine-inn'].entries()) {
     const admin = await serveWeb(`apps/${slug}-admin/dist/web`);
@@ -78,7 +78,7 @@ try {
       await text(invalidMessage).waitFor();
       assert.equal(await input.getAttribute('aria-invalid'), 'true'); await eventually(async () => await focused() === 'Name shown to your team'); // focus returns to the field
       const described = await input.getAttribute('aria-describedby');
-      assert.match(await page.evaluate(ids => ids.split(' ').map(id => document.getElementById(id)?.textContent ?? '').join(' '), described), /owner name of 1 to 60/);
+      assert.match(await page.evaluate(ids => ids.split(' ').map(id => document.getElementById(id)?.textContent ?? '').join(' '), described), /owner name of 1 to 120/);
       assert.equal(await input.inputValue(), 'Suresh​Pawar'); assert.equal(saves.length, 0);
       await shot({ width: 390, height: 844 }, 'error'); await shot({ width: 1280, height: 800 }, 'error'); await page.setViewportSize({ width: 390, height: 844 });
       // Editing clears the error.
