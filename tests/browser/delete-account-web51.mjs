@@ -15,6 +15,7 @@ import { answerProfile } from './otp-login.mjs';
 const api = 'https://market-fixture.supabase.co';
 const part = value => Buffer.from(JSON.stringify(value)).toString('base64url');
 const mkUser = (n, phone) => ({ id: `51a00000-0000-4000-8000-00000000000${n}`, aud: 'authenticated', role: 'authenticated', email: `w${n}@example.test`, phone, app_metadata: {}, user_metadata: {}, identities: [], created_at: '2026-01-01T00:00:00Z' });
+const notOnWhatsApp = '9123456780';
 const known = mkUser(1, '919876543210');
 const sessionFor = user => ({ access_token: `${part({ alg: 'HS256' })}.${part({ sub: user.id, aud: 'authenticated', role: 'authenticated', session_id: user.id, exp: Math.floor(Date.now() / 1000) + 3600 })}.fixture`, refresh_token: user.id, expires_in: 3600, expires_at: Math.floor(Date.now() / 1000) + 3600, token_type: 'bearer', user });
 const knownNumber = '9876543210', unknownNumber = '9000000000';
@@ -64,6 +65,7 @@ async function run(slug, brand) {
     if (url.pathname === '/auth/v1/otp') {
       const body = request.postDataJSON(), phone = String(body.phone).replace('+', ''), exists = phone === known.phone;
       auth.otp.push(body);
+      if (phone === `91${notOnWhatsApp}`) return json({ code: 422, msg: 'NOT_ON_WHATSAPP' }, 422);
       if (!exists && body.create_user === false) return json({ code: 422, error_code: 'otp_disabled', msg: 'Signups not allowed for otp' }, 422);
       if (!exists) auth.created++;
       if (exists && Date.now() - (auth.sent.get(phone) ?? 0) < 40000) return json({ code: 429, error_code: 'over_sms_send_rate_limit', msg: 'For security purposes, you can only request this after 21 seconds.' }, 429);
@@ -168,6 +170,9 @@ async function run(slug, brand) {
     // The same for the unknown number asking twice (the control for the comparison above).
     await open(); await getCode(unknownNumber); assert.equal(await codeScreen(), unknownScreen);
     await open(); await getCode(unknownNumber); assert.equal(await codeScreen(), unknownScreen);
+    // A known number that is not on WhatsApp (the send hook's 422) gets the same screen too.
+    await open(); await getCode(notOnWhatsApp); assert.equal(auth.otp.at(-1).create_user, false);
+    assert.equal((await codeScreen()).replace('+91 NUMBER', ''), unknownScreen.replace('+91 NUMBER', ''), 'not-on-WhatsApp looks exactly like an unknown number');
     auth.sent.clear();
 
     // 4. The number with an account signs in on the page itself and the page turns into the confirm step.

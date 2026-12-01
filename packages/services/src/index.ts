@@ -1021,7 +1021,7 @@ export function createMarketServices(options: ServiceOptions) {
     // `createAccount: false` (the delete-account page, #51) never creates a user. Auth then refuses an unknown number with
     // 422 otp_disabled "Signups not allowed for otp"; that is reported as success, exactly like a sent code, so the caller
     // cannot tell whether the number has an account. The same goes for Auth's per-number resend cooldown (429 over_sms_send_rate_limit
-    // "only request this after N seconds"): only a number with an account can hit it, so it also resolves like a sent code. Every other failure keeps its normal mapping.
+    // "only request this after N seconds"): only a number with an account can hit it, so it also resolves like a sent code, and so does the send hook's NOT_ON_WHATSAPP (a known number that is not on WhatsApp). Every other failure keeps its normal mapping.
     async requestCode(phone: string, captchaToken?: string, options?: { createAccount?: boolean }) {
       if (audience !== 'customer') throw new ServiceError('CUSTOMER_REQUIRED', 'Owners request their code with requestOwnerCode.');
       const db = requireClient(); const e164 = settingsPhone(phone, true); if (!e164) throw new OtpError('GENERIC');
@@ -1030,7 +1030,7 @@ export function createMarketServices(options: ServiceOptions) {
       if (error) {
         if (!createAccount && isSignupRefusal(error)) return;
         const failure = otpFailure(error, 'request');
-        if (!createAccount && failure.code === 'RESEND_COOLDOWN') return;
+        if (!createAccount && (failure.code === 'RESEND_COOLDOWN' || failure.code === 'NOT_ON_WHATSAPP')) return;
         throw failure;
       }
     },

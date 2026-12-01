@@ -100,7 +100,6 @@ test('createAccount:false asks Auth not to create a user and hides whether the n
     }
     // Everything else keeps its normal mapping with createAccount:false.
     const others: [string, () => Response | Promise<Response>, OtpErrorCode][] = [
-      ['hook: not on WhatsApp', () => authError(422, undefined, 'NOT_ON_WHATSAPP'), 'NOT_ON_WHATSAPP'],
       ['project sms limit', () => authError(429, 'over_sms_send_rate_limit', 'SMS rate limit exceeded'), 'RATE_LIMITED'],
       ['captcha', () => authError(400, 'captcha_failed', 'captcha protection: request disallowed'), 'GENERIC'],
       ['other 422', () => authError(422, 'validation_failed', 'Invalid phone'), 'GENERIC'],
@@ -117,6 +116,10 @@ test('createAccount:false asks Auth not to create a user and hides whether the n
     // A known number inside Auth's resend window gets a 429 cooldown that an unknown number never gets: with createAccount:false it resolves like a
     // sent code (the page must not reveal the number), and the default path still reports it with the wait.
     const cooldown = () => authError(429, 'over_sms_send_rate_limit', 'For security purposes, you can only request this after 42 seconds.');
+    // The send hook's 422 for a known number that is not on WhatsApp must not differ from an unknown number's answer; the default path still reports it.
+    const notOnWhatsApp = () => authError(422, undefined, 'NOT_ON_WHATSAPP');
+    await withFetch(notOnWhatsApp, async (seen) => { assert.equal(await service.auth.requestCode('9876543210', 't', { createAccount: false }), undefined); assert.equal(seen.length, 1); });
+    await withFetch(notOnWhatsApp, async () => { await assert.rejects(service.auth.requestCode('9876543210', 't'), code('NOT_ON_WHATSAPP')); });
     await withFetch(cooldown, async (seen) => { assert.equal(await service.auth.requestCode('9876543210', 't', { createAccount: false }), undefined); assert.equal(seen.length, 1); });
     await withFetch(cooldown, async () => { await assert.rejects(service.auth.requestCode('9876543210', 't'), code('RESEND_COOLDOWN')); });
     await withFetch(() => Response.json({}), async (seen) => {
