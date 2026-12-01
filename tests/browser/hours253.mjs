@@ -165,7 +165,6 @@ try {
         let settled = -1; for (let i = 0; i < 40 && settled !== state.businesses; i++) { settled = state.businesses; await new Promise(resolve => setTimeout(resolve, 600)); } // the reload that follows a refusal finishes
         await new Promise(resolve => setTimeout(resolve, 1500));
         assert.equal(state.businesses, settled, `the restaurant is not re-read over and over (${settled - loads} reads after the refusal, then none)`);
-        assert.equal(state.businesses, settled, `the restaurant is not re-read over and over (${settled - loads} reads after the refusal, then none)`);
         await u.notice().waitFor(); assert.equal(await u.button('Place order').isDisabled(), true);
         assert.equal(state.placed.length, 1, 'nothing is resent'); assert.equal((await u.saved()).lines.length, 1, 'the cart is kept');
         assert.equal(await visible(page.getByText(/Please check your details and try again/)).count(), 0);
