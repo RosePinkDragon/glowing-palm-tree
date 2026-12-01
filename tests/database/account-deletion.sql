@@ -82,6 +82,7 @@ do $$ declare f text; begin
   perform public.test_assert(not has_table_privilege('authenticated','customer_lifecycle_private.retention_settings','select,insert,update,delete')
     and not has_table_privilege('service_role','customer_lifecycle_private.retention_settings','select,insert,update,delete'),'retention table private');
   perform public.test_assert((select proconfig @> array['search_path=""'] and prosecdef from pg_proc where oid='customer_lifecycle_private.request_account_deletion()'::regprocedure),'definer boundary');
+  perform public.test_assert((select proconfig @> array['search_path=""'] and prosecdef from pg_proc where oid='public.purge_deleted_customer_order_snapshots()'::regprocedure),'the purge keeps its definer boundary');
   perform public.test_assert(customer_lifecycle_private.order_snapshot_retention()=interval '365 days','default retention is 365 days (placeholder)');
 end $$;
 
@@ -264,6 +265,9 @@ select public.test_assert(public.purge_deleted_customer_order_snapshots()=0,'not
 update public.orders set customer_deleted_at=now()-interval '364 days' where id in ('51000000-0000-4000-9000-000000000001','51000000-0000-4000-9000-000000000002');
 select public.test_assert(public.purge_deleted_customer_order_snapshots()=0,'nothing is due one day before the period ends');
 select public.test_assert((select customer_name='Customer 1' from public.orders where id='51000000-0000-4000-9000-000000000001'),'snapshot intact before the period ends');
+-- The checkout request data before the purge: the client's key and the request digest.
+create temp table request_before as select id, idempotency_key, request_hash from public.orders where id in ('51000000-0000-4000-9000-000000000001','51000000-0000-4000-9000-000000000002');
+select public.test_assert((select count(*)=2 and bool_and(request_hash like 'hash%') from request_before),'request data is intact before the period ends');
 update public.orders set customer_deleted_at=now()-interval '366 days' where id='51000000-0000-4000-9000-000000000001';
 set local role service_role;
 create temp table purged(n integer); grant all on purged to service_role;
@@ -275,6 +279,12 @@ select public.test_assert((select customer_id is null and customer_pii_purged_at
   and address_location_source is null and saved_address_id is null and saved_address_version is null and placed_from_distance_m is null and kitchen_distance_m is null
   and status='delivered' and total_paise=150 and order_number is not null and business_id is not null from public.orders where id='51000000-0000-4000-9000-000000000001'),'purged order: snapshots blank, record kept');
 select public.test_assert((select customer_name='Customer 1' and latitude=19.03 from public.orders where id='51000000-0000-4000-9000-000000000002'),'a not-yet-due order of the same customer keeps its snapshot');
+-- The purge also clears the stored request data: values derived from the order's own id, nothing from the request. A not-yet-due order keeps its own.
+select public.test_assert((select o.idempotency_key=o.id and o.request_hash='purged:'||o.id::text and o.idempotency_key<>b.idempotency_key and o.request_hash<>b.request_hash
+  from public.orders o join request_before b using (id) where o.id='51000000-0000-4000-9000-000000000001'),'purged order: idempotency key and request hash are blanked to values derived from its id');
+select public.test_assert((select o.idempotency_key=b.idempotency_key and o.request_hash=b.request_hash from public.orders o join request_before b using (id) where o.id='51000000-0000-4000-9000-000000000002'),'a not-yet-due order keeps its request data');
+select public.test_assert((select count(*)=2 and bool_and(request_hash like 'hash%' and idempotency_key<>id) from public.orders where id in ('51000000-0000-4000-9000-000000000006','51000000-0000-4000-9000-000000000007')),'active orders of a deleted customer keep their request data (the purge is final-orders-only)');
+select public.test_assert((select count(*)>=1 and bool_and(request_hash like 'hash%' and idempotency_key<>id) from public.orders where customer_id is not null),'orders of customers who are still linked keep their request data');
 select public.test_assert((select b.orders=(select jsonb_agg(to_jsonb(o) order by o.id) from public.orders o where customer_id=public.t_user(2)) from before_user2 b),'non-deleted customer orders are never purged');
 select public.test_assert((select count(*)=1 from public.order_items where order_id='51000000-0000-4000-9000-000000000001'),'purged order keeps its items');
 select public.test_assert(public.purge_deleted_customer_order_snapshots()=0,'purge is idempotent');
@@ -282,6 +292,7 @@ select public.test_assert(public.purge_deleted_customer_order_snapshots()=0,'pur
 update customer_lifecycle_private.retention_settings set order_snapshot_retention=interval '30 days';
 select public.test_assert(public.purge_deleted_customer_order_snapshots()=1,'a shorter period purges exactly the older order');
 select public.test_assert((select customer_name is null and customer_pii_purged_at is not null from public.orders where id='51000000-0000-4000-9000-000000000002'),'older order purged under the shorter period');
+select public.test_assert((select idempotency_key=id and request_hash='purged:'||id::text from public.orders where id='51000000-0000-4000-9000-000000000002'),'the same blanking applies under the shorter period');
 select public.test_assert((select count(*)=2 and bool_and(customer_name is not null) from public.orders where id in ('51000000-0000-4000-9000-000000000004','51000000-0000-4000-9000-000000000005')),'recent deletions keep their snapshot');
 update customer_lifecycle_private.retention_settings set order_snapshot_retention=interval '2 years';
 update public.orders set customer_deleted_at=now()-interval '500 days' where id='51000000-0000-4000-9000-000000000004';
