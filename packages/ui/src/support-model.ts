@@ -18,7 +18,7 @@ const draft = (restaurant: string): SupportConfig => ({
   privacy: [
     { heading: 'Draft privacy policy', text: `This is placeholder privacy text for ${restaurant}, pending owner and legal review before deployment. It is not a final privacy policy.` },
     { heading: 'Information used by the app', text: 'The app uses account information, order contents, delivery contact details and the delivery location you submit to provide ordering and delivery. Optional notification and usage preferences are available in Account settings.' },
-    { heading: 'Questions and requests', text: 'The owner must publish verified contact details, retention periods, service-provider details and the process for privacy and deletion requests before deployment. Account deletion is not currently available in the app.' },
+    { heading: 'Questions and requests', text: 'The owner must publish verified contact details, retention periods, service-provider details and the process for privacy and deletion requests before deployment. You can delete your account at any time, with or without the app, on the Delete your account page.' },
   ],
   terms: [
     { heading: 'Draft terms', text: `These are placeholder terms for ${restaurant}, pending owner and legal review before deployment. They are not final terms of service.` },

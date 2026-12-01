@@ -101,14 +101,24 @@ test('createAccount:false asks Auth not to create a user and hides whether the n
     // Everything else keeps its normal mapping with createAccount:false.
     const others: [string, () => Response | Promise<Response>, OtpErrorCode][] = [
       ['hook: not on WhatsApp', () => authError(422, undefined, 'NOT_ON_WHATSAPP'), 'NOT_ON_WHATSAPP'],
-      ['resend cooldown', () => authError(429, 'over_sms_send_rate_limit', 'For security purposes, you can only request this after 42 seconds.'), 'RESEND_COOLDOWN'],
       ['project sms limit', () => authError(429, 'over_sms_send_rate_limit', 'SMS rate limit exceeded'), 'RATE_LIMITED'],
       ['captcha', () => authError(400, 'captcha_failed', 'captcha protection: request disallowed'), 'GENERIC'],
       ['other 422', () => authError(422, 'validation_failed', 'Invalid phone'), 'GENERIC'],
+      // Regex boundaries: the refusal wording only counts on a 422, and only as the refusal itself.
+      ['422 with unrelated text', () => authError(422, undefined, 'Unable to validate phone format'), 'GENERIC'],
+      ['422 that merely mentions signing up', () => authError(422, 'validation_failed', 'Phone signup is required'), 'GENERIC'],
+      ['rate limit whose text says signups not allowed', () => authError(429, 'over_request_rate_limit', 'Signups not allowed for otp: too many requests'), 'RATE_LIMITED'],
+      ['project sms limit whose text says signups not allowed', () => authError(429, 'over_sms_send_rate_limit', 'SMS rate limit exceeded. Signups not allowed for otp'), 'RATE_LIMITED'],
+      ['cooldown wording on a 500', () => authError(500, 'unexpected_failure', 'you can only request this after 42 seconds.'), 'GENERIC'],
       ['server error', () => authError(500, 'unexpected_failure', 'boom'), 'GENERIC'],
       ['network failure', () => { throw new TypeError('offline'); }, 'GENERIC'],
     ];
     for (const [name, reply, expected] of others) await withFetch(reply, async () => { await assert.rejects(service.auth.requestCode('9876543210', 't', { createAccount: false }), code(expected), name); });
+    // A known number inside Auth's resend window gets a 429 cooldown that an unknown number never gets: with createAccount:false it resolves like a
+    // sent code (the page must not reveal the number), and the default path still reports it with the wait.
+    const cooldown = () => authError(429, 'over_sms_send_rate_limit', 'For security purposes, you can only request this after 42 seconds.');
+    await withFetch(cooldown, async (seen) => { assert.equal(await service.auth.requestCode('9876543210', 't', { createAccount: false }), undefined); assert.equal(seen.length, 1); });
+    await withFetch(cooldown, async () => { await assert.rejects(service.auth.requestCode('9876543210', 't'), code('RESEND_COOLDOWN')); });
     await withFetch(() => Response.json({}), async (seen) => {
       await assert.rejects(service.auth.requestCode('12345', 't', { createAccount: false }), code('GENERIC'));
       assert.equal(seen.length, 0);

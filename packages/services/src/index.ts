@@ -1020,13 +1020,19 @@ export function createMarketServices(options: ServiceOptions) {
     // whatever channel is named, so none is. Owners never call Auth to request a code (see requestOwnerCode).
     // `createAccount: false` (the delete-account page, #51) never creates a user. Auth then refuses an unknown number with
     // 422 otp_disabled "Signups not allowed for otp"; that is reported as success, exactly like a sent code, so the caller
-    // cannot tell whether the number has an account. Every other failure keeps its normal mapping.
+    // cannot tell whether the number has an account. The same goes for Auth's per-number resend cooldown (429 over_sms_send_rate_limit
+    // "only request this after N seconds"): only a number with an account can hit it, so it also resolves like a sent code. Every other failure keeps its normal mapping.
     async requestCode(phone: string, captchaToken?: string, options?: { createAccount?: boolean }) {
       if (audience !== 'customer') throw new ServiceError('CUSTOMER_REQUIRED', 'Owners request their code with requestOwnerCode.');
       const db = requireClient(); const e164 = settingsPhone(phone, true); if (!e164) throw new OtpError('GENERIC');
       const createAccount = options?.createAccount !== false;
       const { error } = await db.auth.signInWithOtp({ phone: e164, options: { shouldCreateUser: createAccount, ...(captchaToken ? { captchaToken } : {}) } });
-      if (error && !(!createAccount && isSignupRefusal(error))) throw otpFailure(error, 'request');
+      if (error) {
+        if (!createAccount && isSignupRefusal(error)) return;
+        const failure = otpFailure(error, 'request');
+        if (!createAccount && failure.code === 'RESEND_COOLDOWN') return;
+        throw failure;
+      }
     },
     // The server answers the same whether or not a code was sent (request-owner-code), so this resolves for every
     // number that passes the CAPTCHA, and the screen must look the same afterwards. It never reports NOT_ON_WHATSAPP.

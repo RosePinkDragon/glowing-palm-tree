@@ -79,6 +79,10 @@
     {
       "source": "/terms",
       "destination": "/index.html"
+    },
+    {
+      "source": "/delete-account",
+      "destination": "/index.html"
     }
   ]
 }

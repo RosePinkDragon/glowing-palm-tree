@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { ServiceError } from '@market/services';
-import { ORDER_RECORD_RETENTION_COPY, accountPendingCopy, clearLocalKeys, deleteAccountCopy, deletedNotice, deletionFailure, keysToClear } from './account-deletion-model.ts';
+import { ORDER_RECORD_RETENTION_COPY, accountPendingCopy, clearLocalKeys, deleteAccountCopy, deleteAccountPage, deletedNotice, pageDeletedNotice, deletionFailure, keysToClear } from './account-deletion-model.ts';
 
 test('the warning names both restaurants, the retention copy once, and says it cannot be undone', () => {
   const copy = deleteAccountCopy('Ammu Sammu', 'Kokani Dine Inn');
@@ -18,6 +18,19 @@ test('the final state never says the deletion is finished', () => {
   assert.match(deletedNotice.title, /being deleted/);
   assert.doesNotMatch(`${deletedNotice.title} ${deletedNotice.message}`, /has been deleted|is deleted|fully deleted|permanently deleted/i);
   assert.match(accountPendingCopy, /being deleted/);
+});
+
+test('the public page names the restaurant, reuses the in-app points, and never says the deletion is finished', () => {
+  assert.equal(deleteAccountPage.title, 'Delete your account');
+  for (const name of ['Ammu Sammu', 'Kokani Dine Inn']) {
+    assert.match(deleteAccountPage.eyebrow(name), new RegExp(name)); assert.match(deleteAccountPage.lead(name), new RegExp(name)); assert.match(deleteAccountPage.signedOutStep(name), new RegExp(name));
+  }
+  assert.match(pageDeletedNotice.title, /being deleted…$/);
+  assert.equal(pageDeletedNotice.completes, 'This completes within about a day.');
+  assert.doesNotMatch(Object.values(pageDeletedNotice).join(' '), /has been deleted|is deleted|fully deleted|permanently deleted|instantly|immediately/i);
+  // The code screen must read the same for a number with no account, so it never states that a code was sent to an account.
+  assert.match(deleteAccountPage.signIn.sent, /^If this number has an account/);
+  assert.doesNotMatch(Object.values(deleteAccountPage.signIn).join(' '), /new here|sign up|creates your account/i);
 });
 
 test('every failure maps to its own friendly copy, never server text', () => {

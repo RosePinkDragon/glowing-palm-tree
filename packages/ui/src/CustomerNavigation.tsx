@@ -13,8 +13,8 @@ import { OfflineBar } from './StateScreen';
 import type { useMarket } from './useMarket';
 import type { ReorderAction } from './CustomerOrders';
 
-export type CustomerScreen = 'Menu' | 'Cart' | 'Orders' | 'Order' | 'Account' | 'Login' | 'Help' | 'Privacy' | 'Terms' | 'Profile' | 'Addresses' | 'Notifications';
-type Routes = { Menu: undefined; Cart: undefined; Orders: undefined; Order: { id: string }; Account: undefined; Help: { id?: string } | undefined; Privacy: undefined; Terms: undefined; Profile: undefined; Addresses: undefined; Notifications: undefined; Login: { next?: string } | undefined; NotFound: undefined };
+export type CustomerScreen = 'Menu' | 'Cart' | 'Orders' | 'Order' | 'Account' | 'Login' | 'Help' | 'Privacy' | 'Terms' | 'Profile' | 'Addresses' | 'Notifications' | 'DeleteAccount';
+type Routes = { Menu: undefined; Cart: undefined; Orders: undefined; Order: { id: string }; Account: undefined; Help: { id?: string } | undefined; Privacy: undefined; Terms: undefined; Profile: undefined; Addresses: undefined; Notifications: undefined; DeleteAccount: undefined; Login: { next?: string } | undefined; NotFound: undefined };
 type Market = ReturnType<typeof useMarket>;
 type Controls = { go: (path: string) => void; login: (next: string) => void };
 const Stack = createNativeStackNavigator<Routes>();
@@ -28,6 +28,7 @@ function destination(path: string) {
   if (path.startsWith('/help?id=') && uuid.test(path.slice(9))) return { name: 'Help', params: { id: path.slice(9) } };
   if (path === '/privacy') return { name: 'Privacy', params: undefined };
   if (path === '/terms') return { name: 'Terms', params: undefined };
+  if (path === '/delete-account') return { name: 'DeleteAccount', params: undefined };
   if (path === '/login') return { name: 'Login', params: { next: '/help' } };
   if (path === '/profile') return { name: 'Profile', params: undefined };
   if (path === '/addresses') return { name: 'Addresses', params: undefined };
@@ -98,12 +99,12 @@ export function CustomerNavigation({ market, render, controls, cartCount, signOu
   const openAddress = () => { if (market.session) controls.current?.go('/addresses'); else controls.current?.login('/addresses'); };
   const linking = {
     prefixes: [Linking.createURL('/')],
-    config: { initialRouteName: 'Menu' as const, screens: { Menu: '', Cart: 'cart', Orders: 'orders', Order: 'orders/:id', Account: 'account', Help: 'help', Privacy: 'privacy', Terms: 'terms', Profile: 'profile', Addresses: 'addresses', Notifications: 'notifications', Login: 'login', NotFound: '*' } }
+    config: { initialRouteName: 'Menu' as const, screens: { Menu: '', Cart: 'cart', Orders: 'orders', Order: 'orders/:id', Account: 'account', Help: 'help', Privacy: 'privacy', Terms: 'terms', Profile: 'profile', Addresses: 'addresses', Notifications: 'notifications', DeleteAccount: 'delete-account', Login: 'login', NotFound: '*' } }
   };
   return <SafeAreaProvider><Content.Provider value={{ market, render, deliveryLine, welcome, address: openAddress, account: <AccountControl onDark={statusHeader === 'band'} onPress={openAccount} /> }}>
     <View style={{ flex: 1 }} accessibilityElementsHidden={drawer} importantForAccessibility={drawer ? 'no-hide-descendants' : 'auto'}><OfflineBar offline={offline} /><NavigationContainer onReady={() => setOnCart(navigation.getCurrentRoute()?.name === 'Cart')} onStateChange={() => { setDrawer(false); setOnCart(navigation.getCurrentRoute()?.name === 'Cart'); }} ref={navigation} linking={linking} fallback={<MarketStatus kind="loading" title="Opening the app" />} theme={{ dark: false, colors: { primary: colors.primary, background: colors.background, card: colors.surface, text: colors.ink, border: colors.border, notification: colors.primary }, fonts: { regular: { fontFamily: 'System', fontWeight: '400' }, medium: { fontFamily: 'System', fontWeight: '500' }, bold: { fontFamily: 'System', fontWeight: '700' }, heavy: { fontFamily: 'System', fontWeight: '800' } } }}>
-      <Stack.Navigator screenOptions={({ route }) => ({ title: route.name === 'Menu' ? name : route.name === 'Order' ? 'Order status' : route.name === 'Login' ? 'Sign in' : route.name === 'NotFound' ? 'Page not found' : route.name === 'Cart' ? (statusHeader === 'band' ? 'Your order' : 'Checkout') : route.name === 'Orders' ? 'Your orders' : route.name === 'Help' ? 'Help & support' : route.name === 'Privacy' ? 'Privacy policy' : route.name === 'Terms' ? 'Terms' : route.name === 'Profile' ? 'Edit profile' : route.name === 'Addresses' ? 'Saved addresses' : route.name === 'Notifications' ? 'Notifications' : 'Your account', headerBackTitle: 'Back', ...(fonts.heading ? { headerTitleStyle: { fontFamily: fonts.heading, fontSize: 20, color: colors.ink } } : {}), contentStyle: { backgroundColor: colors.background }, headerShown: route.name !== 'Menu', headerRight: () => <AccountControl onPress={openAccount} /> })}>
-        {(['Menu', 'Cart', 'Orders', 'Order', 'Account', 'Login', 'Help', 'Privacy', 'Terms', 'Profile', 'Addresses', 'Notifications', 'NotFound'] as const).map(screen => <Stack.Screen key={screen} name={screen} component={CustomerRoute} />)}
+      <Stack.Navigator screenOptions={({ route }) => ({ title: route.name === 'Menu' ? name : route.name === 'Order' ? 'Order status' : route.name === 'Login' ? 'Sign in' : route.name === 'NotFound' ? 'Page not found' : route.name === 'Cart' ? (statusHeader === 'band' ? 'Your order' : 'Checkout') : route.name === 'Orders' ? 'Your orders' : route.name === 'Help' ? 'Help & support' : route.name === 'Privacy' ? 'Privacy policy' : route.name === 'Terms' ? 'Terms' : route.name === 'Profile' ? 'Edit profile' : route.name === 'Addresses' ? 'Saved addresses' : route.name === 'Notifications' ? 'Notifications' : route.name === 'DeleteAccount' ? 'Delete account' : 'Your account', headerBackTitle: 'Back', ...(fonts.heading ? { headerTitleStyle: { fontFamily: fonts.heading, fontSize: 20, color: colors.ink } } : {}), contentStyle: { backgroundColor: colors.background }, headerShown: route.name !== 'Menu', headerRight: () => <AccountControl onPress={openAccount} /> })}>
+        {(['Menu', 'Cart', 'Orders', 'Order', 'Account', 'Login', 'Help', 'Privacy', 'Terms', 'Profile', 'Addresses', 'Notifications', 'DeleteAccount', 'NotFound'] as const).map(screen => <Stack.Screen key={screen} name={screen} component={CustomerRoute} />)}
       </Stack.Navigator>
     </NavigationContainer>
     {cartCount && !onCart ? <View style={{ padding: 12, backgroundColor: colors.surface, borderTopWidth: 1, borderColor: colors.border }}><MarketButton label={`Cart (${cartCount}) · View cart`} onPress={() => controls.current?.go('/cart')} /></View> : null}
