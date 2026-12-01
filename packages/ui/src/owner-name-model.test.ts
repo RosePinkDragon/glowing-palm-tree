@@ -9,10 +9,10 @@ test('names are trimmed and empty text is refused', () => {
 });
 
 test('length counts code points like the server, not UTF-16 units', () => {
-  assert.ok(checkOwnerName('a'.repeat(60)).ok);
-  assert.ok(!checkOwnerName('a'.repeat(61)).ok);
-  assert.ok(checkOwnerName('😀'.repeat(60)).ok);
-  assert.ok(!checkOwnerName('😀'.repeat(61)).ok);
+  assert.ok(checkOwnerName('a'.repeat(120)).ok);
+  assert.ok(!checkOwnerName('a'.repeat(121)).ok);
+  assert.ok(checkOwnerName('😀'.repeat(120)).ok);
+  assert.ok(!checkOwnerName('😀'.repeat(121)).ok);
 });
 
 test('other rules are left to the server', () => {

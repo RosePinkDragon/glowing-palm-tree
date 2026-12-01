@@ -50,3 +50,8 @@ secrets = "env(SUPABASE_AUTH_HOOK_SEND_SMS_SECRET)"
 # before any database or Auth work, so the gateway JWT check is off.
 [functions.finish-account-deletions]
 verify_jwt = false
+
+# Owners add owners (#59). verify_jwt is off only so that the browser's CORS preflight (no token) reaches the handler; the handler
+# refuses a request without a bearer token and runs prepare_add_owner with the caller's own JWT.
+[functions.add-owner]
+verify_jwt = false

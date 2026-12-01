@@ -91,8 +91,8 @@ interface State {
 }
 
 test('owner-name validation mirrors SQL, including code points and permitted Indic characters', () => {
- for (const value of ['A', 'a'.repeat(60), 'सुरेश', 'र्‍य', 'A\u200cB', 'e\u0301', '😀'.repeat(60), '\u1680Name\u1680']) assert.equal(validateOwnerDisplayName(value), value);
- for (const value of [null, undefined, 4, {}, [], '', ' ', ' padded', 'padded ', 'a'.repeat(61), '😀'.repeat(61), '\ud800', '\udfff']) assert.throws(() => validateOwnerDisplayName(value), code('INVALID_OWNER_NAME'));
+ for (const value of ['A', 'a'.repeat(120), 'सुरेश', 'र्‍य', 'A\u200cB', 'e\u0301', '😀'.repeat(120), '\u1680Name\u1680']) assert.equal(validateOwnerDisplayName(value), value);
+ for (const value of [null, undefined, 4, {}, [], '', ' ', ' padded', 'padded ', 'a'.repeat(121), '😀'.repeat(121), '\ud800', '\udfff']) assert.throws(() => validateOwnerDisplayName(value), code('INVALID_OWNER_NAME'));
  for (const char of ['\0', '\t', '\n', '\r', '\u0001', '\u007f', '\u0085', '\u009f', '\u00a0', '\u00ad', '\u2000', '\u200b', '\u200e', '\u200f', '\u2028', '\u202e', '\u205f', '\u2060', '\u2066', '\u2069', '\u3000', '\ufeff']) assert.throws(() => validateOwnerDisplayName(`A${char}B`), code('INVALID_OWNER_NAME'));
 });
 
@@ -127,7 +127,7 @@ test('unavailable phone remains null, never substituted; malformed phones fail',
 for (const environment of ['unset', 'configured'] as const) test(`invalid names fail before network; guest/customer/demo/disposed/non-member calls fail closed (${environment} env)`, async () => {
  await withSupabaseTestEnvironment(environment, () => fixture(async ({ service, state, create }) => {
   const before = state.requests.length;
-  for (const value of [null, {}, '', ' padded', 'a'.repeat(61)]) await assert.rejects(service.setOwnerDisplayName(value as string), code('INVALID_OWNER_NAME'));
+  for (const value of [null, {}, '', ' padded', 'a'.repeat(121)]) await assert.rejects(service.setOwnerDisplayName(value as string), code('INVALID_OWNER_NAME'));
   assert.equal(state.requests.length, before);
   const guest = create(), customer = create('customer'), demo = createMarketServices({ businessSlug: 'ammu-sammu', audience: 'admin', config: {} });
   for (const [instance, expected] of [[guest, 'SIGN_IN_REQUIRED'], [customer, 'ADMIN_REQUIRED'], [demo, 'DEMO_MODE']] as const) {

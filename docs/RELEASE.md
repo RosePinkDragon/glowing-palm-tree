@@ -557,16 +557,34 @@ select public.manage_order_budget('ammu-sammu', '<customer-uuid>'::uuid, true);
 
 The 20-order rolling window counts cancelled orders. A reset starts a fresh budget for that customer and restaurant and preserves orders and replay keys. Resetting an account while deletion is pending returns SQLSTATE `PT409` with detail `ACCOUNT_LIFECYCLE_PENDING`. Create live orders through checkout so the order time is recorded under the same account lock as the reset. The budget uses the recorded order time for privileged imports. New checkout snapshots store the recipient phone as `+91` plus ten digits. Existing order snapshots keep their original format.
 
-## Owner management (#59, slice C1: database only)
+## Owner management (#59, slices C1 and C2)
 
-Added by the forward-only migration `20261201143000_owner_membership.sql`. No Edge Function, services or screens yet (slices C2 and C3).
+Slice C1 added the forward-only migration `20261201143000_owner_membership.sql`. Slice C2 adds the `add-owner` Edge Function and the services methods (`listOwners`, `listOwnerEvents`, `addOwner`, `removeOwner`). The screen is slice C3.
 
-- **Names:** `business_memberships.display_name` and `order_status_actors.actor_name` now allow 1-120 characters (the snapshot must match, because status changes copy the owner's name). The UI and services still enforce 60 until C2/C3.
+- **Names:** `business_memberships.display_name` and `order_status_actors.actor_name` now allow 1-120 characters (the snapshot must match, because status changes copy the owner's name). The owners' name field and the services check enforce 120 from slice C2.
 - **Audit:** `owner_membership_events` (RLS on, no grants) records each add or remove with actor, target name and only the last four digits of the target's phone. Owners read it through `list_owner_events(slug, limit)`. Account deletion (`redact_owner_history_names`) replaces the deleted account's names with "Former owner", clears its ids and last four digits.
 - **Functions** (private SECURITY DEFINER, `search_path=''`, behind public invoker wrappers): `list_owners`, `list_owner_events`, `remove_owner`, `prepare_add_owner` (authenticated) and `complete_add_owner` (service_role only). Removal revokes owner access, admin device tokens and unsent push jobs for that restaurant only; customer sign-in, other restaurants and sessions stay.
 - **Lock order:** `remove_owner` takes users, sessions, the business row FOR NO KEY UPDATE, then the restaurant's admin memberships. `complete_add_owner` takes the target's `accounts` row FOR SHARE (so a pending deletion cannot slip in) before the business row. `request_account_deletion` is unchanged and compatible.
 - **Error codes** (`detail`): `OWNER_ACCESS_REQUIRED`, `INVALID_SESSION`, `INVALID_TARGET`, `INVALID_PHONE`, `INVALID_DISPLAY_NAME`, `INVALID_REQUEST`, `CANNOT_REMOVE_SELF`, `LAST_USABLE_OWNER`, `ALREADY_OWNER`, `TARGET_PENDING_DELETION`, `TARGET_NOT_OWNER`, `TARGET_NOT_FOUND`, `RATE_LIMITED`.
-- **Orphan Auth users:** if the Edge Function (C2) creates an Auth user and `complete_add_owner` then fails, the user is left for manual cleanup.
+- **Orphan Auth users:** if `add-owner` creates an Auth user and `complete_add_owner` then fails, the function leaves that user in place (it never deletes users: it cannot prove the user is unused, and a concurrent add of the same number would lose its membership to the cascade). The orphan is a phone-confirmed Auth user with no membership; it is harmless, and adding the same number again re-uses it. Find any later with `select id, created_at from auth.users u where u.phone = '<number without +>' and not exists (select 1 from public.business_memberships m where m.user_id = u.id)` and delete it in the dashboard only if it also has no customer data.
+
+### Add-owner Edge Function (#59 slice C2)
+
+`supabase/functions/add-owner` ([notes](../supabase/functions/add-owner/README.md)). The owner's session token calls it; it validates the name (1 to 120 characters) before any Auth call, runs `prepare_add_owner` as the caller, creates or finds the phone-confirmed Auth user with the service role, then runs `complete_add_owner`. It answers `{ ok: true }` only.
+
+1. **Deploy** after the C1 migration is applied: `supabase functions deploy add-owner`. `verify_jwt = false` comes from `config.toml` (so the browser's CORS preflight passes); the handler refuses any request without a bearer token and the database verifies the token.
+2. **Secrets:** none to set. It uses `SUPABASE_URL`, `SUPABASE_ANON_KEY` and `SUPABASE_SERVICE_ROLE_KEY`, which Supabase provides to every function.
+3. **Limits** (in `prepare_add_owner`): 10 additions per owner and 30 per restaurant per hour; over the limit the function answers 429 `rate_limited`.
+4. **Auth user lookup:** the Auth admin API has no phone filter, so for an already-registered number the function pages through users (1000 a page, at most 50 pages). Revisit if a project grows past 50,000 Auth users.
+5. **Hosted checks** (a staging project, two test phones, never real numbers in the repository):
+   - an owner adds a new number: `{ ok: true }`, a new `auth.users` row with a confirmed phone, an `owner_membership_events` row with `added` and only the last four digits, and the new owner receives a code in the owners' app (this depends on #50 and #64 for live delivery);
+   - adding the same number again answers `already_owner` and changes nothing;
+   - adding a number that already has a customer account re-uses that user (no second `auth.users` row);
+   - a name of 121 characters or with a control character answers `invalid_display_name` and no `auth.users` row appears;
+   - a request without a token answers 401, and a customer token answers `owner_access_required`;
+   - the 11th addition within an hour answers `rate_limited`;
+   - the function logs show fixed words only (no phone, id or name);
+   - the owner removes the new owner: they can no longer sign in to the owners' app, and their customer sign-in still works.
 
 ## Customer account deletion (#51, slice 1: database and services)
 
