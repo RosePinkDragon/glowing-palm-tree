@@ -1,5 +1,6 @@
 import type { OrderAddress } from './address.ts';
 import type { BusinessSlug } from './index.ts';
+import { markDiagnosticError, type DiagnosticCode } from './diagnostics.ts';
 
 export type OrderStatus =
   | 'placed'
@@ -114,11 +115,12 @@ export class DomainValidationError extends Error {
   readonly code: string;
   readonly fields: DomainFieldErrors;
 
-  constructor(code: string, message: string, fields: DomainFieldErrors = {}) {
+  constructor(code: DiagnosticCode, message: string, fields: DomainFieldErrors = {}) {
     super(message);
     this.name = 'DomainValidationError';
     this.code = code;
     this.fields = fields;
+    markDiagnosticError(this, code);
   }
 }
 

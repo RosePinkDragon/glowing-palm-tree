@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createMarketServices, mapMenu, mapOrder, sessionStorageKey, ServiceError } from './index.ts';
+import { diagnosticCode } from '@market/core';
+import { createMarketServices, mapMenu, mapOrder, OfferError, OtpError, sessionStorageKey, ServiceError } from './index.ts';
 
 const slug = 'ammu-sammu' as const;
 test('sessions are separated by business, audience, and backend', () => {
@@ -82,6 +83,24 @@ test('configured backend errors do not fall back to sample data', async () => {
     const service = createMarketServices({ businessSlug: slug, audience: 'customer', config: { url: 'https://example.test', anonKey: 'sb_publishable_test' } });
     await assert.rejects(service.getMenu(), /database unavailable/);
   } finally { globalThis.fetch = original; }
+});
+
+test('diagnostic codes come from app mappings, including when the server supplies its own code', async () => {
+  assert.equal(diagnosticCode(new OfferError('OFFER_NOT_FOUND', 'not_found')), 'OFFER_NOT_FOUND');
+  assert.equal(diagnosticCode(new OtpError('WRONG_OR_EXPIRED_CODE')), 'WRONG_OR_EXPIRED_CODE');
+  const original = globalThis.fetch;
+  const body = { code: 'DELIVERY_UNAVAILABLE', message: 'Database error for Asha at Mango Lane', details: 'Mango Lane', hint: '+919876543210' };
+  globalThis.fetch = async () => Response.json(body, { status: 400 });
+  const service = createMarketServices({ businessSlug: slug, audience: 'customer', config: { url: 'https://example.test', anonKey: 'sb_publishable_test' } });
+  try {
+    await assert.rejects(service.getCategories(), error => {
+      assert.ok(error instanceof ServiceError);
+      assert.equal(error.code, body.code);
+      assert.match(error.message, /Database error for Asha/);
+      assert.equal(diagnosticCode(error), 'BACKEND_ERROR');
+      return true;
+    });
+  } finally { service.dispose(); globalThis.fetch = original; }
 });
 
 test('realtime invalidates on events and reconnect and cleans up', async () => {

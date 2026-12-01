@@ -1,7 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { defaultStackParser, exceptionFromError } from '@sentry/browser';
-import { createAnalytics, createEventOnce, createMessaging, createMonitoring, reportError, scrubBreadcrumb, scrubEvent, scrubText, setErrorReporter, unavailableNativeMessaging, type EventName } from '../src/index.ts';
+import { defaultStackParser, exceptionFromError, makeFetchTransport, SDK_VERSION } from '@sentry/browser';
+import { DomainValidationError, diagnosticCode, errorTemplates, type DiagnosticCode } from '@market/core';
+import { createAnalytics, createEventOnce, createMessaging, createMonitoring, reportError, scrubEvent, scrubText, setErrorReporter, unavailableNativeMessaging, type EventName } from '../src/index.ts';
 import { createWebErrorReporting, webSentryOptions } from '../src/web.ts';
 
 test('analytics waits for explicit consent and only forwards allowlisted context and events', async () => {
@@ -174,37 +175,48 @@ test('scrubText redacts Indian phone numbers, emails and code-like numbers', () 
 
 const bundlePath = '/_expo/static/js/web/index-7397e2f0aa93640fc4746390dcb1941f.js';
 
-test('scrubEvent removes names and addresses from messages, breadcrumbs and arbitrary payloads', () => {
+test('every diagnostic code has reviewed fixed copy and each blank is four stars', () => {
+  const masked = [];
+  for (const [code, message] of Object.entries(errorTemplates)) {
+    const error = new DomainValidationError(code as DiagnosticCode, 'Raw input');
+    assert.equal(diagnosticCode(error), code);
+    const event = scrubEvent({ message: error.message, tags: {} }, error);
+    assert.deepEqual(event, { message, tags: { error_code: code } });
+    assert.match(message, /^[A-Za-z][A-Za-z .*-]+\.$/);
+    const blanks = message.match(/\*+/g) ?? [];
+    if (blanks.length) masked.push(code);
+    assert.ok(blanks.every(blank => blank === '****'));
+  }
+  assert.deepEqual(masked.sort(), ['DELIVERY_UNAVAILABLE', 'INVALID_DELIVERY_DETAILS']);
+});
+
+test('the error message is selected only from the registered code', () => {
+  const privateText = 'Asha Naik and आशा नाईक at Mango Lane, +919876543210';
+  const error = new DomainValidationError('INVALID_DELIVERY_DETAILS', privateText, { address: privateText });
   const event = {
-    message: 'Order for Asha Naik at Mango Lane failed, code 123456',
-    user: { id: 'u1', email: 'a@b.com', ip_address: '1.2.3.4' },
-    request: { url: 'https://shop.example.com/Mango%20Lane?phone=9876543210#x', method: 'POST', data: { phone: '9876543210' }, cookies: { s: 'x' }, headers: { Cookie: 'x' }, query_string: 'phone=9876543210' },
-    logentry: { message: 'आशा नाईक', params: ['Mango Lane'] },
-    exception: { values: [{ type: 'Asha Naik', value: 'bad address Mango Lane and email test@example.com',
-      mechanism: { type: 'generic', handled: true, data: { address: 'Mango Lane' } },
-      stacktrace: { frames: [{ filename: 'https://shop.example.com' + bundlePath + '?v=1', lineno: 12345, vars: { name: 'Asha Naik' } }] } }] },
-    breadcrumbs: [{ category: 'fetch', message: 'Mango Lane', data: { url: 'https://x.supabase.co/a?b=1', status_code: 200, address: 'Mango Lane' } }],
-    tags: { name: 'Asha Naik' },
-    extra: { 'आशा नाईक': 'Mango Lane' },
+    message: privateText,
+    exception: { values: [{ type: 'DomainValidationError', value: privateText, mechanism: { data: { address: privateText } } }] },
+    release: privateText,
+    details: privateText,
+    hint: privateText,
+    request: { url: 'https://private.example', headers: { Cookie: privateText } },
+    breadcrumbs: [{ message: privateText }],
+    tags: { error_code: 'DELIVERY_UNAVAILABLE', name: privateText },
+    user: { name: privateText },
   };
-  const clean = scrubEvent(event);
-  assert.equal(clean.user, undefined);
-  assert.deepEqual(clean.request, { url: 'https://shop.example.com', method: 'POST' });
-  assert.equal(clean.message, 'Error details removed');
-  assert.equal(clean.logentry, undefined);
-  assert.equal(clean.exception.values[0].type, 'Error');
-  assert.equal(clean.exception.values[0].value, 'Error details removed');
-  assert.equal(clean.exception.values[0].mechanism.handled, true);
-  assert.equal(clean.exception.values[0].mechanism.data, undefined);
-  assert.equal(clean.exception.values[0].stacktrace.frames[0].filename, bundlePath);
-  assert.equal(clean.exception.values[0].stacktrace.frames[0].lineno, 12345);
-  assert.equal(clean.exception.values[0].stacktrace.frames[0].vars, undefined);
-  assert.equal(clean.breadcrumbs[0].message, undefined);
-  assert.deepEqual(clean.breadcrumbs[0].data, { url: 'https://x.supabase.co', status_code: 200 });
-  assert.equal(clean.tags, undefined);
-  assert.doesNotMatch(JSON.stringify(clean), /Asha|आशा|Mango|9876543210|123456|test@example|a@b\.com|1\.2\.3\.4|\?/);
-  assert.equal((event.request as { url: string }).url.includes('?'), true, 'the input is not modified');
-  assert.deepEqual(scrubBreadcrumb({ category: 'ui.click', message: 'tap 9876543210' }), { category: 'ui.click' });
+  assert.deepEqual(scrubEvent(event, error, 'release-a'), {
+    release: 'release-a', tags: { error_code: 'INVALID_DELIVERY_DETAILS' },
+    exception: { values: [{ type: 'DomainValidationError', value: 'Delivery details invalid for **** at ****.' }] },
+  });
+  assert.equal(event.message, privateText);
+});
+
+test('unregistered errors and caller-supplied codes receive the fallback', () => {
+  const supplied = { name: 'ServiceError', code: 'DELIVERY_UNAVAILABLE' };
+  const event = { message: 'Database error for Asha at Mango Lane', tags: { error_code: supplied.code } };
+  for (const error of [new Error(event.message), supplied, Object.assign(new Error(event.message), supplied), null]) {
+    assert.deepEqual(scrubEvent(event, error), { message: 'Error details removed' });
+  }
 });
 
 test('actual Sentry parsed stacks keep a deployed bundle location and drop supplied names and paths', () => {
@@ -227,18 +239,49 @@ test('actual Sentry parsed stacks keep a deployed bundle location and drop suppl
   assert.deepEqual(clean.stacktrace?.frames, frames);
 });
 
-test('Sentry options switch off personal data, replay and tracing and scrub in both hooks', () => {
-  const options = webSentryOptions({ dsn: 'https://key@o1.ingest.sentry.io/1', environment: 'production', release: 'abc123' });
+test('Sentry options switch off personal data, client reports, replay and tracing', () => {
+  const options = webSentryOptions({ dsn: 'https://key@o1.ingest.sentry.io/1', environment: 'production', release: 'abc123' }, { makeFetchTransport, SDK_VERSION });
   assert.deepEqual(options.dataCollection, { userInfo: false, cookies: false, httpHeaders: false, httpBodies: [], urlQueryParams: false });
+  assert.equal(options.sendClientReports, false);
+  assert.equal(options.maxBreadcrumbs, 0);
   assert.equal('tracesSampleRate' in options, false);
   assert.equal('tracesSampler' in options, false);
   assert.equal('replaysSessionSampleRate' in options, false);
   assert.equal(options.environment, 'production');
   assert.equal(options.release, 'abc123');
-  const sent = options.beforeSend!({ message: 'Asha Naik at Mango Lane', request: { url: 'https://a.b/c?d=1' } } as never, {} as never) as { message: string; request: { url: string } };
-  assert.equal(sent.message, 'Error details removed');
-  assert.equal(sent.request.url, 'https://a.b');
-  assert.deepEqual(options.beforeBreadcrumb!({ category: 'console', message: 'Asha Naik at Mango Lane' }, undefined), { category: 'console' });
+  assert.deepEqual(options.beforeSend!({ message: 'Asha Naik at Mango Lane', request: { url: 'https://a.b/c?d=1' } }, {}), {
+    message: 'Error details removed', release: 'abc123',
+  });
+});
+
+test('the Sentry transport forwards only the approved event snapshot', async () => {
+  const calls: unknown[] = [];
+  let active = true;
+  const options = webSentryOptions({ release: 'abc123' }, { SDK_VERSION, makeFetchTransport(settings) {
+    assert.deepEqual(settings.fetchOptions, { credentials: 'omit', referrerPolicy: 'no-referrer' });
+    return { async send(envelope) { calls.push(envelope); return {}; }, async flush() { return true; } };
+  } }, () => active);
+  const transport = options.transport!({ url: 'https://sentry.example/envelope' });
+  const eventId = 'b0d967e17e2ab4eb8d1234ae3b45a470';
+  const raw = { event_id: eventId, message: 'Asha Naik at Mango Lane' };
+  const envelope = (event: unknown) => [{ event_id: eventId, sent_at: 'time', trace: { name: 'Asha Naik' } }, [
+    [{ type: 'event' }, event], [{ type: 'attachment' }, 'Mango Lane'],
+  ]] as never;
+  // SDK diagnostics which bypass beforeSend and unsanitized attachments never reach the fetch transport.
+  await transport.send(envelope(raw));
+  const clean = options.beforeSend!(raw, {})!;
+  Object.assign(clean, { sdk: { name: 'added by SDK' }, request: { url: 'https://private.example' } });
+  await transport.send(envelope(clean));
+  assert.equal(calls.length, 1);
+  const sentAt = (calls[0] as [{ sent_at: string }])[0].sent_at;
+  assert.deepEqual(calls[0], [{ event_id: eventId, sent_at: sentAt }, [
+    [{ type: 'event' }, { event_id: eventId, message: 'Error details removed', release: 'abc123',
+      platform: 'javascript', timestamp: Date.parse(sentAt) / 1000, sdk: { name: 'sentry.javascript.browser', version: SDK_VERSION, settings: { infer_ip: 'never' } } }],
+  ]]);
+  const queued = options.beforeSend!(raw, {})!;
+  active = false;
+  await transport.send(envelope(queued));
+  assert.equal(calls.length, 1);
 });
 
 test('error reports load nothing without a DSN and do nothing without an installed reporter', async () => {
@@ -256,49 +299,6 @@ test('error reports load nothing without a DSN and do nothing without an install
   setErrorReporter(undefined);
 });
 
-test('scrubEvent redacts PII but leaves structural fields of a realistic browser event unchanged', () => {
-  const eventId = 'b0d967e17e2ab4eb8d1234ae3b45a470';
-  const traceId = '4769e83a1b2c4d5e8f9012345678abcd';
-  const filename = 'http://127.0.0.1:8081' + bundlePath;
-  const event = {
-    event_id: eventId, release: '4769e83', environment: 'production', dist: '20240501', platform: 'javascript', timestamp: 1763600000.123,
-    sdk: { name: 'sentry.javascript.browser', version: '11.0.0' },
-    debug_meta: { images: [{ type: 'sourcemap', code_file: filename, debug_id: '12345678-1234-1234-1234-123456789012' }] },
-    contexts: { trace: { trace_id: traceId, span_id: '1234567812345678' }, device: { note: 'call 9876543210' } },
-    message: 'Order failed for +91 98765 43210, a@b.co, code 482913',
-    user: { email: 'a@b.co' },
-    request: { url: 'http://127.0.0.1:8081/cart?phone=9876543210#x', method: 'GET', headers: { Cookie: 'x' }, cookies: { s: 'x' }, data: 'phone=9876543210' },
-    exception: { values: [{ type: 'Error', value: 'bad a@b.co', stacktrace: { frames: [{ filename: filename + '?v=1#h', abs_path: filename, lineno: 12345, colno: 67890 }] } }] },
-    breadcrumbs: [{ category: 'fetch', timestamp: 1763600000, message: 'GET /rest/v1/orders?id=eq.abc code 482913', data: { url: 'https://x.supabase.co/a?b=9876543210' } }],
-    tags: { who: 'a@b.co' }, extra: { phone: '9876543210' },
-  };
-  const clean = scrubEvent(event);
-  assert.equal(clean.event_id, eventId);
-  assert.equal(clean.release, '4769e83');
-  assert.equal(clean.environment, 'production');
-  assert.equal(clean.dist, '20240501');
-  assert.equal(clean.platform, 'javascript');
-  assert.equal(clean.timestamp, 1763600000.123);
-  assert.deepEqual(clean.sdk, event.sdk);
-  assert.deepEqual(clean.debug_meta, { images: [{ ...event.debug_meta.images[0], code_file: bundlePath }] });
-  assert.deepEqual(clean.contexts.trace, { trace_id: traceId, span_id: '1234567812345678' });
-  const frame = clean.exception.values[0].stacktrace.frames[0];
-  assert.equal(frame.filename, bundlePath);
-  assert.equal(frame.abs_path, undefined);
-  assert.equal(frame.lineno, 12345);
-  assert.equal(frame.colno, 67890);
-  assert.equal(clean.message, 'Error details removed');
-  assert.equal(clean.exception.values[0].value, 'Error details removed');
-  assert.equal(clean.contexts.device, undefined);
-  assert.equal(clean.breadcrumbs[0].message, undefined);
-  assert.equal(clean.breadcrumbs[0].data.url, 'https://x.supabase.co');
-  assert.equal(clean.breadcrumbs[0].timestamp, 1763600000);
-  assert.equal(clean.tags, undefined);
-  assert.equal(clean.extra, undefined);
-  assert.deepEqual(clean.request, { url: 'http://127.0.0.1:8081', method: 'GET' });
-  assert.equal(clean.user, undefined);
-});
-
 test('scrubbing very long strings stays fast', () => {
   for (const text of ['a'.repeat(200_000), 'a.'.repeat(100_000), '1'.repeat(200_000), 'a://'.repeat(50_000), ' /a'.repeat(66_000), 'a@'.repeat(100_000)]) {
     const started = performance.now();
@@ -310,9 +310,8 @@ test('scrubbing very long strings stays fast', () => {
 
 test('error reporting stops the client without a send window and drops anything captured after withdrawal', async () => {
   let active = true;
-  const options = webSentryOptions({ dsn: 'https://key@o1.ingest.sentry.io/1' }, () => active);
+  const options = webSentryOptions({ dsn: 'https://key@o1.ingest.sentry.io/1' }, { makeFetchTransport, SDK_VERSION }, () => active);
   assert.ok(options.beforeSend!({ message: 'x' } as never, {} as never));
   active = false;
   assert.equal(options.beforeSend!({ message: 'x' } as never, {} as never), null);
-  assert.equal(options.beforeBreadcrumb!({ message: 'x' } as never, undefined), null);
 });
