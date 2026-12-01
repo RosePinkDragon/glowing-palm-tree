@@ -13,13 +13,14 @@ import { OwnerOrderingSwitch } from './OwnerOrderingSwitch';
 import { OwnerSettings } from './OwnerSettings';
 import { OwnerRestaurantDetails } from './OwnerRestaurantDetails';
 import { OwnerOffers } from './OwnerOffers';
+import { OwnerOwners } from './OwnerOwners';
 import type { useMarket } from './useMarket';
 
 const message = (error: unknown) => error instanceof Error ? error.message : 'Please try again.';
 // Tabs render only after the server confirms owner access; the access states keep the account card (and sign out) available.
 /** `ordersSlot` (above the order list) is #58's open/closed switch seam; `onNewOrders` is #54's alert seam. */
 export function AdminArea({ services, market, banner, account, ordersSlot, onNewOrders }: { services: MarketServices; market?: ReturnType<typeof useMarket>; banner?: ReactNode; account?: ReactNode; ordersSlot?: ReactNode; onNewOrders?: (orders: Order[]) => void }) {
-  const { name } = useMarketTheme();
+  const { name, businessId: slug } = useMarketTheme();
   const [access, setAccess] = useState<'loading' | 'allowed' | 'denied' | 'error'>('loading');
   const [accessError, setAccessError] = useState('');
   const [attempt, setAttempt] = useState(0);
@@ -27,6 +28,7 @@ export function AdminArea({ services, market, banner, account, ordersSlot, onNew
   const [addDish, setAddDish] = useState<AdminMenuAddDish | null>(null);
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [offersOpen, setOffersOpen] = useState(false);
+  const [ownersOpen, setOwnersOpen] = useState(false);
   const todayDay = useOwnerTodayDay(tab === 'today');
   // One order list and realtime subscription for every tab, so the Orders badge stays current.
   const queue = useOwnerOrders(services, access === 'allowed', onNewOrders);
@@ -46,6 +48,8 @@ export function AdminArea({ services, market, banner, account, ordersSlot, onNew
   </OwnerScreen>;
   // Restaurant details (#60) is a full screen reached from Settings; Back returns to the Settings tab.
   if (detailsOpen && tab === 'settings') return <OwnerRestaurantDetails services={services} onBack={() => setDetailsOpen(false)} />;
+  // Owners (#59) is a full screen reached from Settings; keyed by the signed-in user so an account switch never shows another owner's list.
+  if (ownersOpen && tab === 'settings') return <OwnerOwners key={market?.session?.user.id ?? 'owners'} services={services} slug={slug} onBack={() => setOwnersOpen(false)} />;
   // Offers (#182) is a full screen reached from Settings or the Today tab; Back returns to where it was opened.
   if (offersOpen && (tab === 'settings' || tab === 'today')) return <OwnerOffers services={services} backLabel={`Back to ${ownerTabLabel(tab)}`} onBack={() => setOffersOpen(false)} />;
   return <View style={{ flex: 1 }}>
@@ -56,7 +60,7 @@ export function AdminArea({ services, market, banner, account, ordersSlot, onNew
       {tab === 'orders' ? <OwnerOrders queue={queue} /> : null}
       {tab === 'menu' ? <AdminMenu services={services} showHeader={false} onAddDishChange={setAddDish} /> : null}
       {tab === 'today' ? <OwnerToday services={services} day={todayDay} onOpenOffers={() => setOffersOpen(true)} /> : null}
-      {tab === 'settings' ? <OwnerSettings market={market} onOpenRestaurantDetails={() => setDetailsOpen(true)} onOpenOffers={() => setOffersOpen(true)} /> : null}
+      {tab === 'settings' ? <OwnerSettings market={market} onOpenRestaurantDetails={() => setDetailsOpen(true)} onOpenOffers={() => setOffersOpen(true)} onOpenOwners={() => setOwnersOpen(true)} /> : null}
     </OwnerScreen>
     <OwnerTabBar selected={tab} onSelect={id => setTab(selectOwnerTab(id))} badges={{ orders: queue.newCount }} />
   </View>;
