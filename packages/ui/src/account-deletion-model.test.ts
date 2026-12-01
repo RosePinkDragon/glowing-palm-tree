@@ -21,7 +21,7 @@ test('the final state never says the deletion is finished', () => {
 });
 
 test('every failure maps to its own friendly copy, never server text', () => {
-  const code = (value: string, cause?: unknown) => new ServiceError(value, 'raw server text private', cause);
+  const code = (value: string, cause?: unknown) => new ServiceError('BACKEND_ERROR', 'raw server text private', cause, value);
   assert.deepEqual([deletionFailure(code('ACCOUNT_HAS_ACTIVE_ORDER')).kind, deletionFailure(code('ACCOUNT_HAS_ACTIVE_ORDER')).retry], ['active-order', false]);
   assert.equal(deletionFailure(code('ONLY_OWNER')).kind, 'only-owner');
   assert.equal(deletionFailure(code('SIGN_IN_REQUIRED')).kind, 'sign-in');

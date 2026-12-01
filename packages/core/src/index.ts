@@ -39,3 +39,4 @@ export const businesses: Record<BusinessSlug, { name: string; locale: string; cu
 };
 export * from './otp.ts';
 export * from './hours.ts';
+export { diagnosticCode, errorTemplates, markDiagnosticError, type DiagnosticCode } from './diagnostics.ts';

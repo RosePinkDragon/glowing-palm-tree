@@ -1,7 +1,7 @@
 import { initializeApp, getApps, type FirebaseOptions } from 'firebase/app';
 import { initializeAnalytics, isSupported as analyticsSupported, logEvent, setAnalyticsCollectionEnabled, type Analytics } from 'firebase/analytics';
 import { getMessaging, getToken, deleteToken, isSupported as messagingSupported, onMessage, type Messaging } from 'firebase/messaging';
-import { scrubBreadcrumb, scrubEvent, setErrorReporter } from './index.ts';
+import { scrubEvent, setErrorReporter } from './index.ts';
 import type { AnalyticsPort, MessagingPort, MonitoringPort, TokenResult } from './index';
 
 export type WebConfig = FirebaseOptions & { apiKey: string; projectId: string; appId: string; messagingSenderId: string; measurementId?: string };
@@ -48,17 +48,46 @@ export function createWebAnalytics(config: Partial<WebConfig>, policy?: { enhanc
 }
 
 type SentryInit = Parameters<typeof import('@sentry/browser').init>[0];
+type SentryTransport = Pick<typeof import('@sentry/browser'), 'makeFetchTransport' | 'SDK_VERSION'>;
 /** Errors only. Sentry 11 replaced `sendDefaultPii` with `dataCollection`; everything personal is switched off here, and nothing for replay or tracing is configured. */
-export function webSentryOptions(options: { dsn?: string; environment?: string; release?: string }, isActive: () => boolean = () => true): NonNullable<SentryInit> {
+export function webSentryOptions(options: { dsn?: string; environment?: string; release?: string }, sdk: SentryTransport, isActive: () => boolean = () => true): NonNullable<SentryInit> {
+  type Event = Parameters<NonNullable<NonNullable<SentryInit>['beforeSend']>>[0];
+  const approved = new WeakMap<object, Event>();
   return {
     dsn: options.dsn,
     environment: options.environment || undefined,
     release: options.release || undefined,
     dataCollection: { userInfo: false, cookies: false, httpHeaders: false, httpBodies: [], urlQueryParams: false },
-    maxBreadcrumbs: 20,
-    integrations: defaults => defaults.filter(integration => integration.name !== 'BrowserSession'),
-    beforeSend: event => isActive() ? scrubEvent(event as never) : null,
-    beforeBreadcrumb: breadcrumb => isActive() ? scrubBreadcrumb(breadcrumb as never) : null,
+    sendClientReports: false,
+    maxBreadcrumbs: 0,
+    integrations: defaults => defaults.filter(integration => ['GlobalHandlers', 'EventFilters'].includes(integration.name)),
+    beforeSend(event, hint) {
+      if (!isActive()) return null;
+      const report = scrubEvent(event as never, hint.originalException, options.release) as Event;
+      // Sentry adds envelope metadata and SDK fields after beforeSend. Keep a separate payload.
+      approved.set(report, { ...report });
+      return report;
+    },
+    transport(transportOptions) {
+      const transport = sdk.makeFetchTransport({ ...transportOptions, fetchOptions: { credentials: 'omit', referrerPolicy: 'no-referrer' } });
+      return {
+        flush: timeout => transport.flush(timeout),
+        async send([, items]) {
+          const item = items.find(([header]) => header.type === 'event');
+          const payload = item?.[1];
+          const report = payload && typeof payload === 'object' ? approved.get(payload) : undefined;
+          if (!isActive() || !report?.event_id) return {};
+          approved.delete(payload as object);
+          // Preserve Sentry's fixed receiver-side privacy directive after dropping SDK-added metadata.
+          const now = new Date();
+          const payloadForIngest = {
+            ...report, timestamp: now.getTime() / 1000, platform: 'javascript',
+            sdk: { name: 'sentry.javascript.browser', version: sdk.SDK_VERSION, settings: { infer_ip: 'never' as const } },
+          };
+          return transport.send([{ event_id: report.event_id, sent_at: now.toISOString() }, [[{ type: 'event' }, payloadForIngest]]]);
+        },
+      };
+    },
   };
 }
 /** Sentry for web, loaded with a dynamic import only after consent and only when a DSN is configured. Withdrawal closes the client. */
@@ -71,7 +100,7 @@ export function createWebErrorReporting(options: { dsn?: string; environment?: s
       sentry ??= await import('@sentry/browser');
       const sdk = sentry;
       active = true;
-      sdk.init(webSentryOptions(options, () => active));
+      sdk.init(webSentryOptions(options, sdk, () => active));
       setErrorReporter(error => { sdk.captureException(error); });
     },
     async disable() {

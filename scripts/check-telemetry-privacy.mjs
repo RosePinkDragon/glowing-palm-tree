@@ -3,6 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { brotliDecompressSync, gunzipSync, inflateSync } from 'node:zlib';
+import { buildSync } from 'esbuild';
 import { chromium } from 'playwright';
 import { serveWeb } from './serve-web.mjs';
 import { offerRpcMock } from '../tests/browser/offer-mocks.mjs';
@@ -12,7 +13,11 @@ const api = 'https://market-fixture.supabase.co';
 const firebaseAppId = '1:247000000001:web:2470000000000000000001';
 const measurementId = 'G-FIXTURE247';
 const sentryHost = 'o1.ingest.sentry.io';
+const release = 'telemetry-fixture-release';
 const tagHost = 'www.googletagmanager.com';
+const brand = process.env.TELEMETRY_BRAND || 'ammu-sammu';
+assert.ok(['ammu-sammu', 'kokani-dine-inn'].includes(brand), 'TELEMETRY_BRAND must be a customer brand');
+const app = `${brand}-customer`;
 const negativeControl = process.argv.includes('--negative-control');
 // Run node scripts/check-telemetry-privacy.mjs to build and test the configured fixture.
 // TELEMETRY_WEB_ROOT=apps/ammu-sammu-customer/dist/web reuses that export on later runs.
@@ -31,7 +36,7 @@ for (const [path, filename] of [['/gtag/js', 'gtag.js'], ['/gtag/destination', '
   tagScripts.set(path, script);
 }
 // Only this browser shard rebuilds with provider fixtures. Other shards use the standard unconfigured artifact.
-if (!existingWebRoot) execFileSync(process.execPath, ['scripts/export-web.mjs', 'ammu-sammu-customer'], {
+if (!existingWebRoot) execFileSync(process.execPath, ['scripts/export-web.mjs', app], {
   stdio: 'inherit',
   env: {
     ...process.env,
@@ -46,12 +51,15 @@ if (!existingWebRoot) execFileSync(process.execPath, ['scripts/export-web.mjs', 
     EXPO_PUBLIC_FIREBASE_ANALYTICS_STREAM_VERIFIED: 'true',
     EXPO_PUBLIC_FIREBASE_VAPID_KEY: '',
     EXPO_PUBLIC_SENTRY_DSN: `https://telemetryfixture@${sentryHost}/1`,
+    EXPO_PUBLIC_SENTRY_RELEASE: release,
   },
 });
 
 const orderId = '24700000-0000-4000-8000-000000000002';
 const canaries = {
   'English name': 'Asha Patil',
+  'lowercase name': 'asha patil',
+  'partial name': 'Patil',
   'Devanagari name': 'आशा पाटील',
   'address': '12 Mango Lane, Fixture East',
   'international phone': '+919865432718',
@@ -65,7 +73,7 @@ const user = { id: '24700000-0000-4000-8000-000000000001', aud: 'authenticated',
 const part = value => Buffer.from(JSON.stringify(value)).toString('base64url');
 const session = { access_token: `${part({ alg: 'HS256' })}.${part({ sub: user.id, aud: 'authenticated', role: 'authenticated',
   session_id: user.id, exp: Math.floor(Date.now() / 1000) + 3600 })}.fixture`, refresh_token: 'fixture', expires_in: 3600, token_type: 'bearer', user };
-const business = { id: '24700000-0000-4000-8000-000000000003', slug: 'ammu-sammu', name: 'Ammu Sammu',
+const business = { id: '24700000-0000-4000-8000-000000000003', slug: brand, name: brand === 'ammu-sammu' ? 'Ammu Sammu' : 'Kokani Dine Inn',
   delivery_fee_paise: 2000, min_order_paise: 0, is_demo: false, ordering_enabled: true, accepting_orders: true };
 const category = { id: '24700000-0000-4000-8000-000000000004', name: 'Meals', sort_order: 0 };
 const item = { id: '24700000-0000-4000-8000-000000000005', name: 'Fixture meal', description: 'Synthetic meal',
@@ -78,10 +86,11 @@ let placed;
 const loggingHosts = new Set(['firebaselogging.googleapis.com', 'firebaselogging-pa.googleapis.com']);
 const firebaseHosts = new Set(['firebase.googleapis.com', 'firebaseinstallations.googleapis.com',
   'firebaseremoteconfig.googleapis.com', 'fcmregistrations.googleapis.com', ...loggingHosts]);
-const isGoogleAnalytics = host => host === 'google-analytics.com' || host.endsWith('.google-analytics.com');
+const isGoogleAnalytics = host => host === 'google-analytics.com' || host.endsWith('.google-analytics.com') ||
+  host === 'analytics.google.com' || host.endsWith('.analytics.google.com');
 const isGoogleTag = host => host === 'googletagmanager.com' || host.endsWith('.googletagmanager.com');
 const isSentryIngest = host => /(?:^|\.)ingest(?:\.[a-z]+)?\.sentry\.io$/.test(host);
-const isGoogleCollect = url => url.pathname === '/g/collect' &&
+const isGoogleCollect = url => /^\/g\/(?:s\/)?collect$/.test(url.pathname) &&
   (isGoogleAnalytics(url.hostname) || url.hostname === 'www.google.com');
 const isProvider = url => firebaseHosts.has(url.hostname) || isGoogleAnalytics(url.hostname) ||
   isGoogleTag(url.hostname) || isGoogleCollect(url) || isSentryIngest(url.hostname);
@@ -124,7 +133,8 @@ function inspectEnvelope(host, bytes) {
     offset = Math.min(end + 1, bytes.length);
     return value;
   }
-  inspect(host, 'envelope header', JSON.stringify(JSON.parse(readLine())));
+  const envelope = JSON.parse(readLine());
+  inspect(host, 'envelope header', JSON.stringify(envelope));
   while (offset < bytes.length) {
     const item = JSON.parse(readLine());
     inspect(host, 'envelope item header', JSON.stringify(item));
@@ -139,19 +149,24 @@ function inspectEnvelope(host, bytes) {
     }
     const parsed = JSON.parse(payload);
     inspect(host, `envelope ${item.type}`, JSON.stringify(parsed));
-    if (item.type === 'event') sentryEvents.push(parsed);
+    sentryEvents.push({ envelope, item, event: parsed });
   }
 }
 
 async function inspectProviderRequest(request, url) {
   const host = url.hostname;
   const headers = await request.allHeaders();
+  const priorLeaks = leaks.length;
   inspect(host, 'URL', request.url());
   for (const [name, value] of url.searchParams) {
     inspect(host, 'decoded URL parameter name', name);
     inspect(host, 'decoded URL parameter value', value);
   }
-  for (const [name, value] of Object.entries(headers)) inspect(host, `header ${name}`, value);
+  if (leaks.length > priorLeaks && isGoogleTag(host)) console.error('Google tag request endpoint and parameter names', url.pathname, [...url.searchParams.keys()]);
+  for (const [name, value] of Object.entries(headers)) {
+    inspect(host, 'header name', name);
+    inspect(host, `header ${name}`, value);
+  }
   const bytes = decodeBody(request, headers);
   const body = bytes.toString('utf8');
   inspect(host, 'body', body);
@@ -179,13 +194,17 @@ async function inspectProviderRequest(request, url) {
 function assertNoLeaks() {
   assert.deepEqual(leaks, [], 'telemetry canary leaked to a provider');
 }
-const server = await serveWeb(existingWebRoot || 'apps/ammu-sammu-customer/dist/web');
+// Load a real application error class in the test context without adding a fixture hook to the app.
+const fixtureErrors = buildSync({ entryPoints: ['packages/core/src/domain.ts'], bundle: true,
+  format: 'iife', globalName: 'telemetryFixtureErrors', write: false }).outputFiles[0].text;
+const server = await serveWeb(existingWebRoot || `apps/${app}/dist/web`);
 let browser;
 try {
   browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH || undefined,
     headless: true, args: ['--no-sandbox', '--disable-dev-shm-usage'] });
   const context = await browser.newContext({ serviceWorkers: 'block', viewport: { width: 390, height: 844 },
     permissions: ['geolocation'], geolocation: { ...home, accuracy: 10 } });
+  await context.addInitScript({ content: `${fixtureErrors}\nglobalThis.telemetryFixtureErrors = telemetryFixtureErrors;` });
   await context.routeWebSocket(/.*/, socket => {
     if (new URL(socket.url()).origin !== api.replace('https:', 'wss:')) {
       unexpected.push(socket.url());
@@ -236,7 +255,12 @@ try {
     if (isProvider(url)) {
       providerRequests.push(url.hostname);
       if (loggingHosts.has(url.hostname)) loggingRequests.push(`${url.hostname}${url.pathname}`);
-      await inspectProviderRequest(request, url);
+      try {
+        await inspectProviderRequest(request, url);
+      } catch (error) {
+        await route.abort();
+        throw new Error(`Could not inspect ${request.method()} telemetry request to ${url.hostname} (${error.name})`);
+      }
       if (request.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: {
         'access-control-allow-origin': '*', 'access-control-allow-methods': 'GET, POST, OPTIONS',
         'access-control-allow-headers': request.headers()['access-control-request-headers'] ?? '',
@@ -260,6 +284,7 @@ try {
   });
 
   const page = await context.newPage();
+  await page.clock.install();
   const visible = locator => locator.filter({ visible: true });
   const button = name => visible(page.getByRole('button', { name, exact: true }));
   const message = value => visible(page.getByText(value, { exact: true }));
@@ -268,14 +293,16 @@ try {
     if (await button('Account settings').count()) await button('Account settings').click();
   };
   const hasEvent = name => page.waitForFunction(eventName => window.dataLayer?.some(entry => entry[0] === 'event' && entry[1] === eventName), name);
-  const sendFixtureError = phase => page.evaluate(fixture => {
-    const error = new Error(fixture);
+  const sendFixtureError = (phase, coded = false) => page.evaluate(({ text, coded }) => {
+    const error = coded
+      ? new window.telemetryFixtureErrors.DomainValidationError('INVALID_DELIVERY_DETAILS', text, { address: text })
+      : Object.assign(new Error(text), { code: 'INVALID_DELIVERY_DETAILS' });
     window.dispatchEvent(new ErrorEvent('error', { error, message: error.message }));
-  }, `Synthetic ${phase} error: ${Object.values(canaries).join(' | ')}`);
-  const expectSentryEvent = async phase => {
+  }, { text: `Synthetic ${phase} error: ${Object.values(canaries).join(' | ')}`, coded });
+  const expectSentryEvent = async (phase, coded) => {
     await Promise.all([
       page.waitForResponse(response => isSentryIngest(new URL(response.url()).hostname) && response.request().method() === 'POST'),
-      sendFixtureError(phase),
+      sendFixtureError(phase, coded),
     ]);
   };
   await page.goto(server.url);
@@ -285,7 +312,6 @@ try {
   await page.goto(server.url);
   await button('Add to cart').waitFor();
   await page.waitForLoadState('networkidle');
-  await page.clock.install();
   await page.clock.runFor(25_000);
   assert.deepEqual(providerRequests, [], 'signed-in browsing before opt-in makes zero telemetry requests');
   await openAccount();
@@ -323,13 +349,29 @@ try {
   ]);
   await hasEvent('app_open');
   assert.equal(page.url(), orderUrl.href, 'the error runs on the exact order URL with the canary query');
-  await expectSentryEvent('on the order page');
+  await expectSentryEvent('on the order page', true);
   // Firebase Performance used periodic dispatch. Advance more than two dispatch intervals after a completed checkout.
   await page.clock.runFor(25_000);
   assertNoLeaks();
   assert.deepEqual(loggingRequests, [], 'checkout with consent on must send zero Firebase Performance logging requests');
   assert.equal(sentryEvents.length, 2, 'both fixture errors reached Sentry');
-  for (const event of sentryEvents) assert.match(JSON.stringify(event), /Error details removed/);
+  const [unknown, coded] = sentryEvents;
+  for (const { envelope, item, event } of sentryEvents) {
+    assert.deepEqual(Object.keys(envelope).sort(), ['event_id', 'sent_at']);
+    assert.equal(envelope.event_id, event.event_id);
+    assert.ok(Number.isFinite(Date.parse(envelope.sent_at)));
+    assert.deepEqual(item, { type: 'event' });
+    assert.equal(event.release, release);
+    assert.equal(event.platform, 'javascript');
+    assert.equal(event.timestamp, Date.parse(envelope.sent_at) / 1000);
+    assert.deepEqual(event.sdk, { name: 'sentry.javascript.browser', version: '11.14.0', settings: { infer_ip: 'never' } });
+    assert.deepEqual(Object.keys(event).sort(), event.tags
+      ? ['event_id', 'exception', 'platform', 'release', 'sdk', 'tags', 'timestamp']
+      : ['event_id', 'exception', 'platform', 'release', 'sdk', 'timestamp']);
+  }
+  assert.deepEqual(unknown.event.exception.values[0], { type: 'Error', value: 'Error details removed' });
+  assert.deepEqual(coded.event.tags, { error_code: 'INVALID_DELIVERY_DETAILS' });
+  assert.deepEqual(coded.event.exception.values[0], { type: 'DomainValidationError', value: 'Delivery details invalid for **** at ****.' });
 
   await openAccount();
   await button('Turn analytics off').click();
@@ -340,20 +382,26 @@ try {
   await page.clock.runFor(25_000);
   assert.equal(providerRequests.length, providerCount, 'no new provider requests after withdrawal');
   assertNoLeaks();
+  console.log(`PASS: ${brand} real GA and Sentry requests include the fixed error template without fixture canaries, respect consent and never send Firebase Performance`);
   if (negativeControl) {
-    await page.evaluate(async ({ host, label }) => {
+    await page.evaluate(async ({ host, label, pathCanary, headerCanary }) => {
       const response = await fetch(`https://${host}/api/1/envelope/`, {
         method: 'POST',
         body: ['{}', '{"type":"event"}', JSON.stringify({ message: label })].join('\n'),
       });
       if (!response.ok) throw new Error('Local Sentry fixture rejected the negative control');
-    }, { host: sentryHost, label: Buffer.from(canaries['Devanagari name']).toString('base64') });
+      const collect = await fetch(`https://region1.analytics.google.com/g/collect?fixture=${encodeURIComponent(pathCanary)}`,
+        { headers: { 'content-language': headerCanary } });
+      if (!collect.ok) throw new Error('Local Google Analytics fixture rejected the negative control');
+    }, { host: sentryHost, label: Buffer.from(canaries['Devanagari name']).toString('base64'),
+      pathCanary: canaries['query canary'], headerCanary: canaries['lowercase name'] });
     assert.throws(assertNoLeaks, /telemetry canary leaked to a provider/);
     assert.ok(leaks.some(leak => leak.host === sentryHost && leak.field === 'envelope event' && leak.label === 'Devanagari name'));
-    console.log('PASS: negative control detected a base64 canary in a synthetic Sentry envelope');
+    assert.ok(leaks.some(leak => leak.host === 'region1.analytics.google.com' && leak.field === 'URL' && leak.label === 'query canary'));
+    assert.ok(leaks.some(leak => leak.host === 'region1.analytics.google.com' && leak.field === 'header content-language' && leak.label === 'lowercase name'));
+    console.log('PASS: negative control detected canaries in a Sentry envelope and Google Analytics URL and header');
   }
   assert.deepEqual(unexpected, []);
-  console.log('PASS: real GA and Sentry payloads are free of fixture canaries, Firebase Performance stays off, and withdrawal clears analytics cookies and stops new reports');
 } finally {
   await browser?.close();
   await server.close();

@@ -131,7 +131,7 @@ try {
       await eventually(async () => await page.evaluate(() => document.activeElement?.tagName === 'H1')); // the panel has finished opening and moved focus to its heading
       await targets(); await noOverflow(); await shot('form-new-390');
       await input('Offer name').fill('ab'); await input('Discount percent').fill('95'); await input('Maximum discount (optional)').fill('5000'); await input('Minimum order (optional)').fill('20000');
-      await input('Uses per customer (optional)').fill('0'); await input('Total uses (optional)').fill('100001'); await input('Starts (optional)').fill('2026-12-02T10:00'); await input('Ends (optional)').fill('2026-12-01T10:00');
+      await input('Uses per customer (optional)').fill('0'); await input('Total uses (optional)').fill('100001'); await input('Starts (optional)').fill('2099-12-02T10:00'); await input('Ends (optional)').fill('2099-12-01T10:00');
       await button('Create offer').click();
       for (const message of ['Enter a name of 3 to 40 characters.', 'Enter a whole percent from 1 to 90.', 'Enter an amount from ₹1 to ₹1,000, or leave it empty.', 'Enter an amount from ₹0 to ₹10,000, or leave it empty.', 'Enter a number from 1 to 99, or leave it empty.', 'Enter a number from 1 to 100,000, or leave it empty.']) await text(message).waitFor();
       await text('The end must be after the start.').waitFor(); await text('Check the highlighted fields above.').waitFor();
@@ -163,7 +163,7 @@ try {
       await input('Offer code').fill('save50');
       await visible(page.getByRole('switch', { name: 'First order only', exact: true })).click();
       await input('Uses per customer (optional)').fill('1'); await input('Total uses (optional)').fill('100');
-      await input('Starts (optional)').fill('2026-12-01T18:00'); await input('Ends (optional)').fill('2027-01-31T23:59');
+      await input('Starts (optional)').fill('2099-12-01T18:00'); await input('Ends (optional)').fill('2100-01-31T23:59');
       await visible(page.getByRole('switch', { name: 'Happy hour window', exact: true })).click();
       await visible(page.getByRole('button', { name: 'Saturday', exact: true })).click(); await visible(page.getByRole('button', { name: 'Sunday', exact: true })).click();
       await targets(); await shot('form-code-390');
@@ -174,7 +174,7 @@ try {
       await shot('form-duplicate-code-390');
       await input('Offer code').fill('dinner50'); await button('Create offer').click(); await text('Offer created.').waitFor();
       assert.deepEqual(log.posts[2], { business_id: businessId, name: 'Dinner code', kind: 'flat', value: 5000, max_discount_paise: null, min_order_paise: 0, apply_mode: 'code', code: 'DINNER50', first_order_only: true, per_customer_limit: 1, total_limit: 100,
-        starts_at: '2026-12-01T12:30:00.000Z', ends_at: '2027-01-31T18:29:00.000Z', window_from: '15:00', window_to: '18:00', window_days: [1, 2, 3, 4, 5], paused: false });
+        starts_at: '2099-12-01T12:30:00.000Z', ends_at: '2100-01-31T18:29:00.000Z', window_from: '15:00', window_to: '18:00', window_days: [1, 2, 3, 4, 5], paused: false });
       await row(/^Dinner code, Scheduled, ₹50 off, Code DINNER50, 0 uses · ₹0 given$/).waitFor(); await row(/^Future fest, Scheduled, Free delivery, Automatic/).waitFor();
       await text('Active and scheduled').waitFor();
 
@@ -218,9 +218,9 @@ try {
       assert.equal(await visible(page.getByRole('textbox')).count(), 2, 'only the name and the end date are editable');
       await input('Offer name').waitFor(); await input('Ends (optional)').waitFor(); await button('Pause offer').waitFor(); await targets(); await shot('form-locked-390');
       const patchesBeforePast = log.patches.length; await input('Ends (optional)').fill('2020-01-01T00:00'); await button('Save changes').click(); await text('End must be in the future.').waitFor(); assert.equal(log.patches.length, patchesBeforePast, 'ending is the End action\'s job');
-      await input('Offer name').fill('Used deal 2'); await input('Ends (optional)').fill('2027-01-01T00:00'); await button('Save changes').click(); await text('Offer saved.').waitFor();
+      await input('Offer name').fill('Used deal 2'); await input('Ends (optional)').fill('2100-01-01T00:00'); await button('Save changes').click(); await text('Offer saved.').waitFor();
       const lockedPatch = log.patches.at(-1);
-      assert.deepEqual(lockedPatch.body, { name: 'Used deal 2', ends_at: '2026-12-31T18:30:00.000Z' }, 'only the name and end date are sent'); assert.deepEqual(Object.keys(lockedPatch.body).filter(key => termColumns.includes(key)), []);
+      assert.deepEqual(lockedPatch.body, { name: 'Used deal 2', ends_at: '2099-12-31T18:30:00.000Z' }, 'only the name and end date are sent'); assert.deepEqual(Object.keys(lockedPatch.body).filter(key => termColumns.includes(key)), []);
 
       // ---- Another owner changed it first: stale, nothing overwritten, Reload shows the latest ----
       await row(/^Used deal 2, Active/).click(); await visible(page.getByRole('heading', { name: 'Edit offer' })).waitFor();
@@ -315,7 +315,7 @@ try {
       assert.ok(column <= 1280, 'the list stays inside the page');
       await row(/^Dinner code, Scheduled/).click(); await visible(page.getByRole('heading', { name: 'Edit offer' })).waitFor();
       await input('Offer name').waitFor(); await input('Offer code').waitFor(); await targets(); await noOverflow(); await shot('form-edit-1280');
-      assert.equal(await input('Offer code').inputValue(), 'DINNER50'); assert.equal(await input('Starts (optional)').inputValue(), '2026-12-01T18:00'); assert.equal(await input('From').inputValue(), '15:00');
+      assert.equal(await input('Offer code').inputValue(), 'DINNER50'); assert.equal(await input('Starts (optional)').inputValue(), '2099-12-01T18:00'); assert.equal(await input('From').inputValue(), '15:00');
       assert.equal(await visible(page.getByRole('button', { name: 'Saturday', exact: true })).getAttribute('aria-pressed'), 'false'); assert.equal(await visible(page.getByRole('button', { name: 'Friday', exact: true })).getAttribute('aria-pressed'), 'true');
       await button('Back').click();
       console.log(`PASS: ${slug} Offers (#182 B): error and empty states, percent offer with validation then valid, code offer with duplicate-code error, pause/resume/end with confirmation, locked terms on a used offer, stale version and lock race, 390px and 1280px layouts`);
