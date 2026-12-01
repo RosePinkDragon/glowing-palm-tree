@@ -13,7 +13,7 @@ const draft = (restaurant: string): SupportConfig => ({
     { id: 'unavailable', question: 'What if a dish is unavailable?', answer: 'Unavailable dishes cannot be ordered. Remove them from your cart and choose another dish. Reorder skips dishes that are no longer available and shows what was skipped before you place a new order.' },
     { id: 'code', question: 'Why have I not received a login code?', answer: 'Sign in with your mobile number; we send a 6-digit code on WhatsApp that works for 10 minutes.' },
     { id: 'coupon', question: 'How do I use a coupon?', answer: 'Enter coupon codes in the cart.' },
-    { id: 'delete', question: 'How do I delete my account?', answer: 'Account deletion is not yet available in the app. When verified restaurant contact details are available here, contact the restaurant to ask about your account and personal information. Signing out does not delete your account.' },
+    { id: 'delete', question: 'How do I delete my account?', answer: 'In the app, open your account, tap the three dots, then choose Edit profile and Delete my account. Without the app, open the Delete your account page at /delete-account on this website and confirm with a one-time code. Deleting removes your account from both the Ammu Sammu and Kokani Dine Inn apps and cannot be undone. Orders that are not yet delivered or cancelled must finish first. Signing out does not delete your account.' },
   ],
   privacy: [
     { heading: 'Draft privacy policy', text: `This is placeholder privacy text for ${restaurant}, pending owner and legal review before deployment. It is not a final privacy policy.` },

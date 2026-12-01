@@ -32,6 +32,15 @@ test('FAQ matches the shipped login, address, payment and coupon behavior', () =
   assert.match(text('coupon'), /cart/);
   for (const config of Object.values(supportConfig)) assert.doesNotMatch(JSON.stringify(config.questions), /email and password|Forgot password|current location/i);
 });
+test('the delete-account FAQ says how to delete in the app and on the web page, and is no longer "not yet available"', () => {
+  for (const config of Object.values(supportConfig)) {
+    const answer = config.questions.find(q => q.id === 'delete')!.answer;
+    assert.doesNotMatch(answer, /not yet available|contact the restaurant/i);
+    assert.match(answer, /Edit profile and Delete my account/);
+    assert.match(answer, /\/delete-account/);
+    assert.match(answer, /both the Ammu Sammu and Kokani Dine Inn apps/);
+  }
+});
 test('selection remains on an active order and falls back to newest when it becomes terminal', () => {
   const rows = [{ id: 'new', status: 'placed' }, { id: 'old', status: 'preparing' }] as Order[];
   assert.equal(selectedSupportOrder(rows, null)?.id, 'new');

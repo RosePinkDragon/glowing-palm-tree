@@ -104,7 +104,7 @@ async function supportScenarios({ page, context, server, slug, rows, fixture, qu
     ['What if a dish is unavailable?', 'Reorder skips dishes'],
     ['Why have I not received a login code?', 'Sign in with your mobile number; we send a 6-digit code on WhatsApp that works for 10 minutes.'],
     ['How do I use a coupon?', 'Enter coupon codes in the cart.'],
-    ['How do I delete my account?', 'Account deletion is not yet available'],
+    ['How do I delete my account?', 'choose Edit profile and Delete my account. Without the app, open the Delete your account page at /delete-account'],
   ];
   const faqText = await page.locator('#support-faq').innerText();
   assert.doesNotMatch(faqText, /Where do you deliver|email and password|Forgot password/i, 'obsolete FAQ claims are gone');

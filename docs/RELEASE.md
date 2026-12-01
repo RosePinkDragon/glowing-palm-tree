@@ -139,7 +139,7 @@ The baseline has exactly two purge functions, both callable only by `service_rol
 
 `public.purge_customer_notifications(...)` is internal to the leave-restaurant flow; do not schedule it.
 
-Account deletion (#51) adds a third trusted purge: `public.purge_deleted_customer_order_snapshots()` blanks customer details on orders of deleted accounts once the retention period (a setting, default 365 days) has passed. Its schedule and setting are in [Customer account deletion](#customer-account-deletion-51-slice-1-database-and-services).
+Account deletion (#51) adds a third trusted purge: `public.purge_deleted_customer_order_snapshots()` blanks customer details on orders of deleted accounts once the retention period (a setting, default 365 days) has passed. It also replaces the order's stored checkout request data (`idempotency_key` = the order id, `request_hash` = `purged:<order id>`; both columns are NOT NULL), per migration `20261201160000_purge_order_request_data.sql`. Its schedule and setting are in [Customer account deletion](#customer-account-deletion-51-slice-1-database-and-services).
 
 Optional, pg_cron (enable it in Database → Extensions or Integrations; **confirm in dashboard** that jobs run as `postgres`):
 
