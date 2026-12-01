@@ -72,6 +72,52 @@ test('customer code request errors map to exactly the five screen outcomes', asy
   } finally { service.dispose(); }
 });
 
+test('createAccount:false asks Auth not to create a user and hides whether the number has an account (#51)', async () => {
+  const service = make('customer');
+  try {
+    await withFetch(() => Response.json({ message_id: 'm1' }), async (seen) => {
+      await service.auth.requestCode('9876543210', 't');
+      await service.auth.requestCode('9876543210', 't', {});
+      await service.auth.requestCode('9876543210', 't', { createAccount: true });
+      await service.auth.requestCode('9876543210', 't', { createAccount: false });
+      assert.deepEqual(seen.map(r => r.body.create_user), [true, true, true, false]);
+      assert.equal(seen[3].body.phone, '+919876543210'); assert.equal(seen[3].body.gotrue_meta_security.captcha_token, 't');
+    });
+    // GoTrue's answer for an unknown number when create_user is false, and the variants of it, resolve like a sent code.
+    const refusals: [string, () => Response][] = [
+      ['otp_disabled', () => authError(422, 'otp_disabled', 'Signups not allowed for otp')],
+      ['no code, 422 wording', () => authError(422, undefined, 'Signups not allowed for otp')],
+      ['signup_disabled', () => authError(422, 'signup_disabled', 'Signups not allowed for this instance')],
+      ['user_not_found', () => authError(404, 'user_not_found', 'User not found')],
+    ];
+    for (const [name, reply] of refusals) {
+      await withFetch(reply, async (seen) => {
+        assert.equal(await service.auth.requestCode('9876543210', 't', { createAccount: false }), undefined, name);
+        assert.equal(seen.length, 1);
+      });
+      // The default path still reports it as a failure: nothing changes for login and checkout.
+      await withFetch(reply, async () => { await assert.rejects(service.auth.requestCode('9876543210', 't'), code('GENERIC'), name); });
+    }
+    // Everything else keeps its normal mapping with createAccount:false.
+    const others: [string, () => Response | Promise<Response>, OtpErrorCode][] = [
+      ['hook: not on WhatsApp', () => authError(422, undefined, 'NOT_ON_WHATSAPP'), 'NOT_ON_WHATSAPP'],
+      ['resend cooldown', () => authError(429, 'over_sms_send_rate_limit', 'For security purposes, you can only request this after 42 seconds.'), 'RESEND_COOLDOWN'],
+      ['project sms limit', () => authError(429, 'over_sms_send_rate_limit', 'SMS rate limit exceeded'), 'RATE_LIMITED'],
+      ['captcha', () => authError(400, 'captcha_failed', 'captcha protection: request disallowed'), 'GENERIC'],
+      ['other 422', () => authError(422, 'validation_failed', 'Invalid phone'), 'GENERIC'],
+      ['server error', () => authError(500, 'unexpected_failure', 'boom'), 'GENERIC'],
+      ['network failure', () => { throw new TypeError('offline'); }, 'GENERIC'],
+    ];
+    for (const [name, reply, expected] of others) await withFetch(reply, async () => { await assert.rejects(service.auth.requestCode('9876543210', 't', { createAccount: false }), code(expected), name); });
+    await withFetch(() => Response.json({}), async (seen) => {
+      await assert.rejects(service.auth.requestCode('12345', 't', { createAccount: false }), code('GENERIC'));
+      assert.equal(seen.length, 0);
+    });
+    // Verifying a code for a number without an account fails like any wrong code.
+    await withFetch(() => authError(403, 'otp_expired', 'Token has expired or is invalid'), async () => { await assert.rejects(service.auth.verifyCode('9876543210', '123456'), code('WRONG_OR_EXPIRED_CODE')); });
+  } finally { service.dispose(); }
+});
+
 test('code verification sends the six digits as an sms token and maps failures', async () => {
   const service = make('customer');
   try {

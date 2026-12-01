@@ -97,7 +97,7 @@ is included. Keep #53 open for its remaining screen and native-device acceptance
 
 ## Phone-code login (#50)
 
-`auth.requestCode(phone, captchaToken?)` (customers) and `auth.requestOwnerCode(phone, captchaToken?)` (owners, through the
+`auth.requestCode(phone, captchaToken?, { createAccount? })` (customers; `createAccount: false` never creates a user and resolves like a sent code when Auth refuses an unknown number with `otp_disabled`/"Signups not allowed for otp", #51) and `auth.requestOwnerCode(phone, captchaToken?)` (owners, through the
 `request-owner-code` Edge Function) send a code; `auth.verifyCode(phone, code)` verifies it (`verifyOtp`, type `sms`). Failures are
 `OtpError` (a `ServiceError`) with a fixed message and `code` exactly one of `WRONG_OR_EXPIRED_CODE`, `RESEND_COOLDOWN` (the wait
 Auth states is `error.cause.retryAfterSeconds`), `NOT_ON_WHATSAPP` (customers only), `RATE_LIMITED` and `GENERIC` (which also covers a

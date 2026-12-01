@@ -471,6 +471,13 @@ function otpFailure(error: unknown, flow: 'request' | 'verify'): OtpError {
   return new OtpError('GENERIC', error);
 }
 
+/** Auth's answer to a code request with shouldCreateUser: false for a number that has no account (GoTrue: 422 otp_disabled, "Signups not allowed for otp"; signup_disabled when the project disables sign-ups). */
+function isSignupRefusal(error: unknown): boolean {
+  const e = (error && typeof error === 'object' ? error : {}) as { status?: unknown; code?: unknown; message?: unknown };
+  const code = typeof e.code === 'string' ? e.code : '', message = typeof e.message === 'string' ? e.message : '';
+  return code === 'otp_disabled' || code === 'signup_disabled' || code === 'user_not_found' || (e.status === 422 && /signups? not allowed/i.test(message));
+}
+
 const orderIdPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 function validOrderCursor(value: unknown): value is OrderCursor {
   if (!value || typeof value !== 'object') return false;
@@ -1011,11 +1018,15 @@ export function createMarketServices(options: ServiceOptions) {
     async setSession(accessToken: string, refreshToken: string) { const { data, error } = await requireClient().auth.setSession({ access_token: accessToken, refresh_token: refreshToken }); fail(error, 'Could not complete the email link'); return data.session; },
     // Phone-code login (#50). Customers ask Supabase Auth directly; the Send SMS hook delivers the code on WhatsApp
     // whatever channel is named, so none is. Owners never call Auth to request a code (see requestOwnerCode).
-    async requestCode(phone: string, captchaToken?: string) {
+    // `createAccount: false` (the delete-account page, #51) never creates a user. Auth then refuses an unknown number with
+    // 422 otp_disabled "Signups not allowed for otp"; that is reported as success, exactly like a sent code, so the caller
+    // cannot tell whether the number has an account. Every other failure keeps its normal mapping.
+    async requestCode(phone: string, captchaToken?: string, options?: { createAccount?: boolean }) {
       if (audience !== 'customer') throw new ServiceError('CUSTOMER_REQUIRED', 'Owners request their code with requestOwnerCode.');
       const db = requireClient(); const e164 = settingsPhone(phone, true); if (!e164) throw new OtpError('GENERIC');
-      const { error } = await db.auth.signInWithOtp({ phone: e164, options: { shouldCreateUser: true, ...(captchaToken ? { captchaToken } : {}) } });
-      if (error) throw otpFailure(error, 'request');
+      const createAccount = options?.createAccount !== false;
+      const { error } = await db.auth.signInWithOtp({ phone: e164, options: { shouldCreateUser: createAccount, ...(captchaToken ? { captchaToken } : {}) } });
+      if (error && !(!createAccount && isSignupRefusal(error))) throw otpFailure(error, 'request');
     },
     // The server answers the same whether or not a code was sent (request-owner-code), so this resolves for every
     // number that passes the CAPTCHA, and the screen must look the same afterwards. It never reports NOT_ON_WHATSAPP.
