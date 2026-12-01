@@ -555,6 +555,17 @@ select public.manage_order_budget('ammu-sammu', '<customer-uuid>'::uuid, true);
 
 The 20-order rolling window counts cancelled orders. A reset starts a fresh budget for that customer and restaurant and preserves orders and replay keys. Resetting an account while deletion is pending returns SQLSTATE `PT409` with detail `ACCOUNT_LIFECYCLE_PENDING`. Create live orders through checkout so the order time is recorded under the same account lock as the reset. The budget uses the recorded order time for privileged imports. New checkout snapshots store the recipient phone as `+91` plus ten digits. Existing order snapshots keep their original format.
 
+## Owner management (#59, slice C1: database only)
+
+Added by the forward-only migration `20261201143000_owner_membership.sql`. No Edge Function, services or screens yet (slices C2 and C3).
+
+- **Names:** `business_memberships.display_name` and `order_status_actors.actor_name` now allow 1-120 characters (the snapshot must match, because status changes copy the owner's name). The UI and services still enforce 60 until C2/C3.
+- **Audit:** `owner_membership_events` (RLS on, no grants) records each add or remove with actor, target name and only the last four digits of the target's phone. Owners read it through `list_owner_events(slug, limit)`. Account deletion (`redact_owner_history_names`) replaces the deleted account's names with "Former owner", clears its ids and last four digits.
+- **Functions** (private SECURITY DEFINER, `search_path=''`, behind public invoker wrappers): `list_owners`, `list_owner_events`, `remove_owner`, `prepare_add_owner` (authenticated) and `complete_add_owner` (service_role only). Removal revokes owner access, admin device tokens and unsent push jobs for that restaurant only; customer sign-in, other restaurants and sessions stay.
+- **Lock order:** `remove_owner` takes users, sessions, the business row FOR NO KEY UPDATE, then the restaurant's admin memberships. `complete_add_owner` takes the target's `accounts` row FOR SHARE (so a pending deletion cannot slip in) before the business row. `request_account_deletion` is unchanged and compatible.
+- **Error codes** (`detail`): `OWNER_ACCESS_REQUIRED`, `INVALID_SESSION`, `INVALID_TARGET`, `INVALID_PHONE`, `INVALID_DISPLAY_NAME`, `INVALID_REQUEST`, `CANNOT_REMOVE_SELF`, `LAST_USABLE_OWNER`, `ALREADY_OWNER`, `TARGET_PENDING_DELETION`, `TARGET_NOT_OWNER`, `TARGET_NOT_FOUND`, `RATE_LIMITED`.
+- **Orphan Auth users:** if the Edge Function (C2) creates an Auth user and `complete_add_owner` then fails, the user is left for manual cleanup.
+
 ## Customer account deletion (#51, slice 1: database and services)
 
 Added by the forward-only migration `20261126210000_account_deletion.sql` (it must sort after every migration on `main`, including `20261126200000_opening_hours.sql`). Database and services only: no screens, no web page (slice 2); the Edge Function that removes Auth users is described below. Nothing here touches a remote project.
