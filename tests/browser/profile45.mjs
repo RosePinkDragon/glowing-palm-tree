@@ -196,6 +196,74 @@ async function run(slug, brand) {
   } catch (error) { await shot('profile-failure').catch(() => {}); throw error; }
   finally { await context.close(); await server.close(); }
 }
+
+// One account, two apps, one browser (#45 amendment): signing in to one customer app never signs the customer in to the other, because each app keeps its own
+// session under its own storage key (market:<supabase url>:<slug>:customer). Both exports are served at ONE origin (as in cart.mjs), so a shared key would show here;
+// a separate origin per app would prove nothing. Run in both orders, so each direction is asserted. The name saved in the first app is the same server record the
+// second app reads (the fixture shares the name store between the pages), so the second app does not ask for it again: once per account, not once per app.
+async function isolation(first, second) {
+  const slugs = ['ammu-sammu', 'kokani-dine-inn'], servers = await Promise.all(slugs.map(slug => serveWeb(`apps/${slug}-customer/dist/web`)));
+  const context = await browser.newContext({ viewport: { width: 390, height: 844 }, serviceWorkers: 'block' }), brandOf = new Map(), errors = [];
+  const businesses = slugs.map((slug, brand) => ({ id: `45300000-0000-4000-8000-00000000000${brand + 1}`, slug, name: brand ? 'Kokani Dine Inn' : 'Ammu Sammu', delivery_fee_paise: 2000, min_order_paise: 0, is_demo: false, ordering_enabled: true, accepting_orders: true }));
+  const items = businesses.map((business, brand) => ({ id: `45400000-0000-4000-8000-00000000000${brand + 1}`, name: 'Profile fixture meal', description: 'Synthetic fixture', category_id: `45500000-0000-4000-8000-00000000000${brand + 1}`, menu_categories: { name: 'Meals', sort_order: 0 }, price_paise: 10000, available: true, is_demo: false, is_featured: false, sort_order: 0, image_url: null }));
+  await context.routeWebSocket(/.*/, socket => socket.onMessage(message => {
+    const data = JSON.parse(String(message)), array = Array.isArray(data);
+    const [join, ref, topic, event, payload] = array ? data : [data.join_ref, data.ref, data.topic, data.event, data.payload];
+    const changes = (payload?.config?.postgres_changes ?? []).map((change, index) => ({ ...change, id: index + 1 }));
+    if (['phx_join', 'heartbeat', 'phx_leave'].includes(event)) { const response = { status: 'ok', response: { postgres_changes: changes } }; socket.send(JSON.stringify(array ? [join, ref, topic, 'phx_reply', response] : { join_ref: join, ref, topic, event: 'phx_reply', payload: response })); }
+  }));
+  await context.route('**/*', async route => {
+    const request = route.request(), url = new URL(request.url()), brand = brandOf.get(request.frame().page()) ?? 0;
+    if (url.origin === servers[0].url) return route.fulfill({ response: await context.request.get(servers[brand].url + url.pathname + url.search) }); // one origin, the page's own export
+    assert.equal(url.origin, api, 'no third-party requests');
+    const json = (value, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(value) });
+    const bearer = request.headers().authorization?.replace('Bearer ', '');
+    const who = bearer?.includes('.') ? JSON.parse(Buffer.from(bearer.split('.')[1], 'base64url').toString()).sub : null;
+    if (url.pathname === '/auth/v1/token') { const input = request.postDataJSON(); return json(sessionFor(users.find(u => u.email === input.email || u.id === input.refresh_token) ?? users[0])); }
+    if (url.pathname === '/auth/v1/user') return json(users.find(u => u.id === who) ?? users[0]);
+    if (url.pathname === '/auth/v1/logout') return route.fulfill({ status: 204, body: '' });
+    if (url.pathname === '/rest/v1/businesses') return json(businesses[brand]);
+    if (url.pathname === '/rest/v1/menu_items') return json([items[brand]]);
+    if (url.pathname === '/rest/v1/menu_categories') return json([{ id: items[brand].category_id, name: 'Meals', sort_order: 0 }]);
+    if (url.pathname === '/rest/v1/orders') return json([]);
+    if (url.pathname === '/rest/v1/rpc/customer_notification_unread_count') return json(0);
+    if (url.pathname === '/rest/v1/customer_businesses') return json([]);
+    const offerMock = offerRpcMock(url, json); if (offerMock) return offerMock;
+    throw new Error(`Unexpected request ${request.method()} ${url.pathname}`);
+  });
+  const open = async brand => { const page = await context.newPage(); page.setDefaultTimeout(15000); page.on('pageerror', error => errors.push(error.message)); brandOf.set(page, brand); await page.goto(servers[0].url, { waitUntil: 'networkidle' }); return page; };
+  const visible = locator => locator.filter({ visible: true });
+  const tools = page => ({ button: name => visible(page.getByRole('button', { name, exact: true })), field: label => visible(page.getByLabel(label, { exact: true })) });
+  /** The user id held by the app's own stored session, or null when that app holds none. Also fails if a key is missing its slug or audience. */
+  const stored = async (page, slug) => page.evaluate(suffix => { const keys = Object.keys(localStorage).filter(key => key.startsWith('market:') && key.endsWith(suffix)); if (keys.length > 1) throw new Error('two session keys for one app'); return keys.length ? JSON.parse(localStorage.getItem(keys[0])).user?.id ?? null : null; }, `:${slug}:customer`);
+  const signedOut = async (page, slug) => { const { button } = tools(page); await button('Account').click(); await button('Get code').waitFor(); assert.equal(await button('Log out').count(), 0, `${slug} shows no signed-in account`); assert.equal(await stored(page, slug), null, `${slug} holds no session`); await button('Close').click().catch(() => {}); };
+  try {
+    const [a, b] = [first, second].map(brand => slugs[brand]);
+    const pageA = await open(first), { button, field } = tools(pageA);
+    const nameA = profileFixture(pageA); nameA.mode = 'live';
+    await button('Account').click(); await otpSignIn(pageA, { email: users[0].email });
+    await visible(pageA.getByRole('heading', { name: "Welcome! What's your name?", exact: true })).waitFor(); await field('Full name').fill('Asha Patil'); await button('Continue').click();
+    await visible(pageA.getByRole('heading', { name: "Welcome! What's your name?", exact: true })).waitFor({ state: 'hidden' });
+    assert.equal(await stored(pageA, a), users[0].id, `${a} holds the new session`);
+    // The other app, in the same browser context and origin: signed out, with no session of its own.
+    const pageB = await open(second); const nameB = profileFixture(pageB); nameB.mode = 'live'; nameB.names = nameA.names;
+    assert.equal(await stored(pageB, b), null, `${b} has no session just because ${a} has`); await signedOut(pageB, b);
+    assert.equal(await stored(pageA, a), users[0].id, `${a} keeps its session while ${b} is opened`);
+    // Signing in to the second app is a separate sign-in; the name saved in the first is not asked for again.
+    const other = tools(pageB); await other.button('Account').click(); await otpSignIn(pageB, { email: users[0].email });
+    await pageB.waitForTimeout(1000); await other.button('Account').click(); await other.button('Log out').first().waitFor();
+    assert.equal(await visible(pageB.getByRole('heading', { name: "Welcome! What's your name?", exact: true })).count(), 0, 'the name is asked once per account, not once per app');
+    assert.equal(await stored(pageB, b), users[0].id); assert.equal(await stored(pageA, a), users[0].id);
+    // The reverse: signing out of the second app leaves the first signed in (after a reload), and the other way round.
+    await other.button('Log out').first().click(); await other.button('Get code').waitFor(); await pageA.reload({ waitUntil: 'networkidle' });
+    assert.equal(await stored(pageA, a), users[0].id, `signing out of ${b} does not sign out ${a}`); assert.equal(await stored(pageB, b), null);
+    await tools(pageA).button('Account').click(); await tools(pageA).button('Log out').first().waitFor(); await tools(pageA).button('Close').click();
+    await pageB.reload({ waitUntil: 'networkidle' }); await signedOut(pageB, b);
+    assert.deepEqual(errors, []);
+    console.log(`PASS: ${a} and ${b} keep separate sessions in one browser (one origin): signing in to one never signs in to the other, either way round`);
+  } finally { await context.close(); await Promise.all(servers.map(server => server.close())); }
+}
 try {
   for (const [brand, slug] of ['ammu-sammu', 'kokani-dine-inn'].entries()) await run(slug, brand);
+  for (const order of [[0, 1], [1, 0]]) await isolation(...order);
 } finally { await browser.close(); }
