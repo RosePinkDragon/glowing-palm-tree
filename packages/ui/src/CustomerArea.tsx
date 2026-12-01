@@ -352,7 +352,7 @@ export function CustomerArea({ businessId }: { businessId: BusinessSlug }) {
     {page === 'Order' ? <CustomerOrderDetail market={market} id={orderId ?? ''} receipt={receipt} onReorder={startReorder} onHelp={() => navigation.current?.go(`/help?id=${orderId}`)} /> : null}
     {page === 'Help' ? <CustomerSupport businessId={businessId} market={market} go={path => navigation.current?.go(path)} orderReference={orderId} /> : null}
     {page === 'Privacy' || page === 'Terms' ? <CustomerLegal businessId={businessId} kind={page === 'Privacy' ? 'privacy' : 'terms'} go={path => navigation.current?.go(path)} /> : null}
-    {page === 'DeleteAccount' ? <DeleteAccountPage market={market} signOut={async () => { draft.clearForSignOut(); await market.preferences.signOut(); }} go={path => navigation.current?.go(path)} /> : null}
+    {page === 'DeleteAccount' ? <DeleteAccountPage demo={demo} market={market} signOut={async () => { draft.clearForSignOut(); await market.preferences.signOut(); }} go={path => navigation.current?.go(path)} /> : null}
     {page === 'Addresses' ? <CustomerAddresses market={market} /> : null}
     {page === 'Notifications' ? <CustomerNotifications market={market} go={path => navigation.current?.go(path)} /> : null}
     {page === 'Profile' ? <CustomerProfile market={market} onDone={() => navigation.current?.go('/')} deletion={demo ? undefined : { signOut: async () => { draft.clearForSignOut(); await market.preferences.signOut(); }, onDeleted: setDeleted, go: path => navigation.current?.go(path), login: next => navigation.current?.login(next) }} /> : null}

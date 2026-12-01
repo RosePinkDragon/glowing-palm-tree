@@ -644,7 +644,7 @@ Each customer site serves a public page at `/delete-account` (no login wall; bot
 
    ```sql
    create extension if not exists pg_cron;
-   select cron.schedule('purge-deleted-customer-order-snapshots', '37 3 * * *', $select public.purge_deleted_customer_order_snapshots()$);
+   select cron.schedule('purge-deleted-customer-order-snapshots', '37 3 * * *', $$select public.purge_deleted_customer_order_snapshots()$$);
    ```
 
 3. **Daily check** (record the date and result in the release evidence; the latest run of each job must be `succeeded`):

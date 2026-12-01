@@ -30,6 +30,8 @@ test('the public page names the restaurant, reuses the in-app points, and never 
   assert.doesNotMatch(Object.values(pageDeletedNotice).join(' '), /has been deleted|is deleted|fully deleted|permanently deleted|instantly|immediately/i);
   // The code screen must read the same for a number with no account, so it never states that a code was sent to an account.
   assert.match(deleteAccountPage.signIn.sent, /^If this number has an account/);
+  assert.equal(deleteAccountPage.signIn.noCode, 'No code? Check the number is the one you use on WhatsApp, or contact the restaurant.');
+  assert.match(deleteAccountPage.demo, /demo restaurant/);
   assert.doesNotMatch(Object.values(deleteAccountPage.signIn).join(' '), /new here|sign up|creates your account/i);
 });
 

@@ -166,6 +166,7 @@ async function run(slug, brand) {
     assert.equal(cooledDown, unknownScreen, 'a known number inside the resend cooldown looks exactly like an unknown number');
     assert.equal(firstKnown, unknownScreen, 'and so does its first request');
     assert.equal(cooledDown.includes('Please wait a moment'), false); assert.equal(cooledDown.includes('Too many attempts'), false);
+    await text('No code? Check the number is the one you use on WhatsApp, or contact the restaurant.').waitFor();
     await shot('delete-page-code-390');
     // The same for the unknown number asking twice (the control for the comparison above).
     await open(); await getCode(unknownNumber); assert.equal(await codeScreen(), unknownScreen);
@@ -236,6 +237,12 @@ async function run(slug, brand) {
     await open(); await signIn();
     rpc.mode = 'pending'; rpc.delay = 0; await button('Delete my account').click();
     await title.waitFor(); await text('This completes within about a day.').waitFor();
+
+    // 8b. A demo restaurant has no real accounts: no sign-in and no delete button, only a neutral message.
+    business.is_demo = true; await open();
+    await text("Account deletion isn't available for this demo restaurant.").waitFor();
+    assert.equal(await phoneField().count(), 0, 'no sign-in on a demo restaurant'); assert.equal(await button('Delete my account').count(), 0);
+    business.is_demo = false;
 
     // 9. No third-party request, no unexpected request, no page error in the whole journey.
     assert.deepEqual(foreign, [], 'only the project\'s own Supabase origin is contacted');

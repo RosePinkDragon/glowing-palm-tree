@@ -47,7 +47,8 @@ export const deleteAccountPage = {
   signedOutStep: (name: string) => `To delete it, first confirm it's you: enter the WhatsApp number you use with ${name}, then the one-time code we send to it.`,
   signedInStep: 'You are signed in. Check what will happen, then confirm below.',
   /** The sign-in card on this page (AuthPanel with createAccount:false). The code screen says "if" because a number with no account gets the same screen. */
-  signIn: { heading: 'Delete your account', hint: "Enter the WhatsApp number of the account you want to delete. We'll send a one-time code to it to confirm it's you.", sent: "If this number has an account, we've sent a 6-digit code on WhatsApp to " },
+  signIn: { heading: 'Delete your account', hint: "Enter the WhatsApp number of the account you want to delete. We'll send a one-time code to it to confirm it's you.", sent: "If this number has an account, we've sent a 6-digit code on WhatsApp to ", noCode: 'No code? Check the number is the one you use on WhatsApp, or contact the restaurant.' },
+  demo: "Account deletion isn't available for this demo restaurant.",
 };
 /** The last screen on the page. Like deletedNotice it never says the deletion is finished; the finisher runs daily, so it says how long it takes. */
 export const pageDeletedNotice = {

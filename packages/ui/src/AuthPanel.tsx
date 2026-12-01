@@ -153,6 +153,7 @@ function PhoneLogin({ market, onLegal, createAccount }: { market: Market; onLega
     </> : <>
       <MarketText variant="heading">Enter the code</MarketText>
       <Text style={{ color: colors.muted, fontSize: 15, lineHeight: 23 }}>{owner ? 'If this number belongs to a restaurant owner, we\'ve sent a code on WhatsApp to ' : removal ? deleteAccountPage.signIn.sent : 'We sent a 6-digit code on WhatsApp to '}<Text style={{ color: colors.ink, ...bold }}>{formatPhone(phone)}</Text>.</Text>
+      {removal ? <Text style={{ color: colors.muted, fontSize: 15, lineHeight: 23 }}>{deleteAccountPage.signIn.noCode}</Text> : null}
       <Pressable accessibilityRole="button" accessibilityLabel={`Change number, currently ${formatPhone(phone)}`} onPress={changeNumber} style={{ minHeight: 44, justifyContent: 'center', alignSelf: 'flex-start' }}><Text style={{ color: colors.primary, fontSize: 15, textDecorationLine: 'underline', ...bold }}>Change number</Text></Pressable>
       <View style={{ gap: 8 }}>
         <Text nativeID="otp-code-label" style={{ color: colors.ink, fontSize: 15, ...bold }}>6-digit code</Text>

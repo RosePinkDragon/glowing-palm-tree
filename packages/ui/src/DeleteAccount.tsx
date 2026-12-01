@@ -136,7 +136,7 @@ export function DeleteAccount({ market, signOut, onDeleted, go, login }: { marke
  * and never says whether a number has one (AuthPanel createAccount={false}). Signed in, it is the same confirm flow as the app (useAccountDeletion),
  * ending in "being deleted… completes within about a day" (the finisher runs daily; there is no status lookup).
  */
-export function DeleteAccountPage({ market, signOut, go }: { market: Market; signOut: () => Promise<void>; go: (path: string) => void }) {
+export function DeleteAccountPage({ market, signOut, go, demo = false }: { demo?: boolean; market: Market; signOut: () => Promise<void>; go: (path: string) => void }) {
   const { colors, name } = useMarketTheme(); const fonts = useMarketFonts();
   const other = Object.values(businesses).map(business => business.name).find(value => value !== name) ?? name;
   const copy = deleteAccountCopy(name, other);
@@ -158,6 +158,8 @@ export function DeleteAccountPage({ market, signOut, go }: { market: Market; sig
   </View>;
   const blocked = failure && !failure.retry ? failure : null, retryable = failure?.retry ? failure : null;
   const signedIn = market.authReady && !!market.session;
+  // A demo restaurant has no real accounts (the Profile row is hidden the same way): no sign-in, no delete button.
+  if (demo) return <View style={shell}>{eyebrow}{heading(deleteAccountPage.title)}<Text style={{ color: colors.ink, fontSize: 16, lineHeight: 24 }}>{deleteAccountPage.demo}</Text><MarketButton label={pageDeletedNotice.close} variant="secondary" onPress={() => go('/')} /></View>;
   return <View style={shell}>
     {eyebrow}
     {heading(deleteAccountPage.title)}
