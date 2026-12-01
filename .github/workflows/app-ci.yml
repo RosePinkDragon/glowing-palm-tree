@@ -184,6 +184,7 @@ jobs:
               npm run test:browser
               node tests/browser/quick-checkout187.mjs
               node tests/browser/delete-account51.mjs
+              node tests/browser/delete-account-web51.mjs
           - shard: telemetry
             commands: |
               TELEMETRY_BRAND=ammu-sammu node scripts/check-telemetry-privacy.mjs --negative-control

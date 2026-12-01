@@ -6,6 +6,7 @@ import { MarketButton, MarketCard, MarketField, MarketText } from './components'
 import { messageOf, useMarket } from './useMarket';
 import { useMarketFonts, useMarketTheme } from './theme';
 import { sameIdentity } from './checkout-state';
+import { deleteAccountPage } from './account-deletion-model';
 
 type Market = ReturnType<typeof useMarket>;
 /** `onLegal` opens the terms or privacy page; apps without those pages (the owners' apps) omit it and the notice stays plain text. */
@@ -59,6 +60,8 @@ function PhoneLogin({ market, onLegal, createAccount }: { market: Market; onLega
   const { colors } = useMarketTheme(); const fonts = useMarketFonts(); const { services } = market;
   // Owners use the same screens with a server that answers identically for owners and everyone else, so nothing here may reveal which a number is.
   const owner = services.audience === 'admin';
+  // The delete-account page (#51): no account is created, and the screens never say whether the number has one.
+  const removal = !owner && !createAccount;
   const [stage, setStage] = useState<Stage>('phone');
   const [field, setField] = useState(''); const [fieldError, setFieldError] = useState('');
   const [phone, setPhone] = useState(''); const [code, setCode] = useState('');
@@ -86,7 +89,7 @@ function PhoneLogin({ market, onLegal, createAccount }: { market: Market; onLega
     try {
       await (owner ? services.auth.requestOwnerCode(target, useCaptcha ? captcha : undefined) : services.auth.requestCode(target, useCaptcha ? captcha : undefined, createAccount ? undefined : { createAccount: false }));
       if (!alive.current || !sameIdentity(started, market.identity.current)) return;
-      const t = Date.now(); setNow(t); setCooldown({ phone: target, until: cooldownDeadline(t) }); setAnnounce(owner ? `If this number belongs to a restaurant owner, a code is on its way on WhatsApp. You can ask for another in ${RESEND_COOLDOWN_SECONDS} seconds.` : `Code sent on WhatsApp. You can ask for another in ${RESEND_COOLDOWN_SECONDS} seconds.`);
+      const t = Date.now(); setNow(t); setCooldown({ phone: target, until: cooldownDeadline(t) }); setAnnounce(owner ? `If this number belongs to a restaurant owner, a code is on its way on WhatsApp. You can ask for another in ${RESEND_COOLDOWN_SECONDS} seconds.` : removal ? `If this number has an account, a code is on its way on WhatsApp. You can ask for another in ${RESEND_COOLDOWN_SECONDS} seconds.` : `Code sent on WhatsApp. You can ask for another in ${RESEND_COOLDOWN_SECONDS} seconds.`);
       setPhone(target); setCode(''); if (moveOn) setStage('code');
     } catch (e) {
       if (!alive.current || !sameIdentity(started, market.identity.current)) return;
@@ -129,8 +132,8 @@ function PhoneLogin({ market, onLegal, createAccount }: { market: Market; onLega
   </View>;
   return <MarketCard>
     {stage === 'phone' ? <>
-      <MarketText variant="heading">{owner ? 'Sign in' : 'Log in or sign up'}</MarketText>
-      <MarketText variant="muted">{owner ? 'Enter the WhatsApp number of your owner account. We\'ll send a one-time code to it.' : 'We\'ll send a one-time code to this number on WhatsApp.'}</MarketText>
+      <MarketText variant="heading">{owner ? 'Sign in' : removal ? deleteAccountPage.signIn.heading : 'Log in or sign up'}</MarketText>
+      <MarketText variant="muted">{owner ? 'Enter the WhatsApp number of your owner account. We\'ll send a one-time code to it.' : removal ? deleteAccountPage.signIn.hint : 'We\'ll send a one-time code to this number on WhatsApp.'}</MarketText>
       <View style={{ gap: 8 }}>
         <Text nativeID="otp-phone-label" style={{ color: colors.ink, fontSize: 15, ...bold }}>Mobile number</Text>
         <View style={{ flexDirection: 'row', gap: 8 }}>
@@ -146,10 +149,11 @@ function PhoneLogin({ market, onLegal, createAccount }: { market: Market; onLega
       {useCaptcha ? <Captcha onToken={token => { setCaptcha(token); if (token) setCaptchaFailed(false); }} onFailed={() => setCaptchaFailed(true)} resetKey={captchaReset} /> : null}
       {useCaptcha && (waitingForCaptcha || captchaFailed) ? <MarketText variant="muted">{captchaFailed ? 'The security check could not load. Check your connection, reload the page and try again.' : 'Checking that you are not a robot…'}</MarketText> : null}
       <MarketButton label={busy ? 'Sending…' : remaining > 0 ? `Get code in ${formatCountdown(remaining)}` : 'Get code'} disabled={blocked} onPress={getCode} />
-      {owner ? null : <View style={{ backgroundColor: colors.tint, borderRadius: 14, padding: 14 }}><Text style={{ color: colors.ink, fontSize: 14, lineHeight: 21 }}>New here? Your number creates your account; there&apos;s no password to remember.</Text></View>}
+      {owner || removal ? null : <View style={{ backgroundColor: colors.tint, borderRadius: 14, padding: 14 }}><Text style={{ color: colors.ink, fontSize: 14, lineHeight: 21 }}>New here? Your number creates your account; there&apos;s no password to remember.</Text></View>}
     </> : <>
       <MarketText variant="heading">Enter the code</MarketText>
-      <Text style={{ color: colors.muted, fontSize: 15, lineHeight: 23 }}>{owner ? 'If this number belongs to a restaurant owner, we\'ve sent a code on WhatsApp to ' : 'We sent a 6-digit code on WhatsApp to '}<Text style={{ color: colors.ink, ...bold }}>{formatPhone(phone)}</Text>.</Text>
+      <Text style={{ color: colors.muted, fontSize: 15, lineHeight: 23 }}>{owner ? 'If this number belongs to a restaurant owner, we\'ve sent a code on WhatsApp to ' : removal ? deleteAccountPage.signIn.sent : 'We sent a 6-digit code on WhatsApp to '}<Text style={{ color: colors.ink, ...bold }}>{formatPhone(phone)}</Text>.</Text>
+      {removal ? <Text style={{ color: colors.muted, fontSize: 15, lineHeight: 23 }}>{deleteAccountPage.signIn.noCode}</Text> : null}
       <Pressable accessibilityRole="button" accessibilityLabel={`Change number, currently ${formatPhone(phone)}`} onPress={changeNumber} style={{ minHeight: 44, justifyContent: 'center', alignSelf: 'flex-start' }}><Text style={{ color: colors.primary, fontSize: 15, textDecorationLine: 'underline', ...bold }}>Change number</Text></Pressable>
       <View style={{ gap: 8 }}>
         <Text nativeID="otp-code-label" style={{ color: colors.ink, fontSize: 15, ...bold }}>6-digit code</Text>

@@ -35,6 +35,29 @@ export const deletedNotice = {
   signOutFailed: "We couldn't sign you out on this phone. Open the account menu and choose Log out.",
   close: 'Back to menu',
 };
+/**
+ * The public /delete-account page (#51, slice A2), for people without the app (the Google Play account-deletion URL). It names the restaurant and the
+ * same points as the in-app warning (deleteAccountCopy, ORDER_RECORD_RETENTION_COPY) before anything is asked. Signed out it only asks for a one-time
+ * code; it never says whether a number has an account.
+ */
+export const deleteAccountPage = {
+  title: 'Delete your account',
+  eyebrow: (name: string) => `${name} · account deletion`,
+  lead: (name: string) => `You can delete your ${name} account on this page, without the app.`,
+  signedOutStep: (name: string) => `To delete it, first confirm it's you: enter the WhatsApp number you use with ${name}, then the one-time code we send to it.`,
+  signedInStep: 'You are signed in. Check what will happen, then confirm below.',
+  /** The sign-in card on this page (AuthPanel with createAccount:false). The code screen says "if" because a number with no account gets the same screen. */
+  signIn: { heading: 'Delete your account', hint: "Enter the WhatsApp number of the account you want to delete. We'll send a one-time code to it to confirm it's you.", sent: "If this number has an account, we've sent a 6-digit code on WhatsApp to ", noCode: 'No code? Check the number is the one you use on WhatsApp, or contact the restaurant.' },
+  demo: "Account deletion isn't available for this demo restaurant.",
+};
+/** The last screen on the page. Like deletedNotice it never says the deletion is finished; the finisher runs daily, so it says how long it takes. */
+export const pageDeletedNotice = {
+  title: 'Your account is being deleted…',
+  completes: 'This completes within about a day.',
+  message: "We've closed your account and removed your name, saved addresses and notification settings. Your sign-in is being removed, and you have been signed out on this device. You don't need to do anything else.",
+  signOutFailed: "We couldn't sign you out on this device. Open the account menu and choose Log out.",
+  close: 'Back to menu',
+};
 /** Shown instead of a generic error when a signed-in account is already being deleted (ACCOUNT_LIFECYCLE_PENDING from any call). */
 export const accountPendingCopy = 'This account is being deleted, so it can no longer be changed.';
 

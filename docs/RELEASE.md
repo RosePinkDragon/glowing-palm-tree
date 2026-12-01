@@ -647,8 +647,37 @@ Migration `20261126220000_finish_account_deletions.sql` adds two service_role-on
 **Retention (placeholder pending the lawyer, #195; DPDP Rule 8(3)).** When the link is cut (by the RPC or by the foreign key action) a trigger stamps `orders.customer_deleted_at`; the retention clock runs from that stamp, per order. `public.purge_deleted_customer_order_snapshots()` (service_role and the SQL editor only; returns the number purged) blanks the name, phone, address line and parts, saved-address reference, latitude, longitude and both distances of orders that are delivered or cancelled and whose stamp is older than the period, once (an order still in progress is never purged, however old, so a customer removed by a direct Auth delete cannot lose details the owner still needs; the owner can finish such an order, and `record_customer_notification` skips the feed row when there is no customer), and stamps `customer_pii_purged_at`. Amounts, items, status, order number and times stay. CHECK constraints keep those fields required for every order that is not purged, and require them blank on a purged one.
 
 - The period is one row: `customer_lifecycle_private.retention_settings.order_snapshot_retention`, default `365 days`, read at purge time, so changing it needs no code or migration. Change it in the SQL editor: `update customer_lifecycle_private.retention_settings set order_snapshot_retention = interval '540 days';` (it must be at least 1 day). A longer period holds orders back; a shorter one makes older ones due on the next run.
-- Schedule it like the other purges in section 8 (nothing is scheduled by this change, so retention is not live until you do): `select cron.schedule('purge-deleted-customer-order-snapshots', '37 3 * * *', $$select public.purge_deleted_customer_order_snapshots()$$);` or run `select public.purge_deleted_customer_order_snapshots();` in the SQL editor now and then.
+- Schedule it like the other purges in section 8 (see "Delete-account page, purge schedule and Play Console" below; nothing is scheduled by this change, so retention is not live until you do): `select cron.schedule('purge-deleted-customer-order-snapshots', '37 3 * * *', $$select public.purge_deleted_customer_order_snapshots()$$);` or run `select public.purge_deleted_customer_order_snapshots();` in the SQL editor now and then.
 - The issue's "scrub immediately and keep permanently" plan was replaced by the owner's 26 Nov decision. The lawyer must still confirm which fields fall under rule 8(3), and what GST and income-tax record keeping needs; both the period and the field list live in one place each (the setting and the function).
+
+### Delete-account page, purge schedule and Play Console (#51 slices A2 and A4)
+
+Each customer site serves a public page at `/delete-account` (no login wall; both `vercel.json` files rewrite it to the app). Signed out it names the restaurant, what is deleted and what is kept, and asks for a WhatsApp code with `create_user:false`, so it never creates an account and shows the same "code sent" screen for an unknown number and for a known number inside Auth's resend cooldown. Signed in it runs the same confirm flow as the app and ends with "Your account is being deleted…" and "This completes within about a day" (the finisher runs daily; there is no status lookup).
+
+1. **Play Console, Data safety, account deletion URL**, one per app:
+   - Ammu Sammu: `https://<ammu-sammu-customer-domain>/delete-account`
+   - Kokani Dine Inn: `https://<kokani-dine-inn-customer-domain>/delete-account`
+
+   Replace the placeholders with each brand's production customer domain and open both URLs in a private window first.
+2. **Schedule the purge** (retention is not live until this is done), after the sections above are in place:
+
+   ```sql
+   create extension if not exists pg_cron;
+   select cron.schedule('purge-deleted-customer-order-snapshots', '37 3 * * *', $$select public.purge_deleted_customer_order_snapshots()$$);
+   ```
+
+3. **Daily check** (record the date and result in the release evidence; the latest run of each job must be `succeeded`):
+
+   ```sql
+   select distinct on (job.jobname) job.jobname, job.active, run.status, run.return_message, run.end_time
+   from cron.job job
+   left join cron.job_run_details run on run.jobid = job.jobid
+   where job.jobname in ('purge-deleted-customer-order-snapshots', 'finish-account-deletions')
+   order by job.jobname, run.start_time desc nulls last;
+   ```
+
+   For `finish-account-deletions` this only shows that the request was queued; also use the pending-list check in step 5 above.
+4. **Launch check, the hosted answer for an unknown number.** The page relies on Auth refusing an unknown number with `create_user:false`. On the hosted project, with a number that has no account (and a valid CAPTCHA token if CAPTCHA is on), run `curl -si -X POST 'https://<project-ref>.supabase.co/auth/v1/otp' -H 'apikey: <publishable key>' -H 'Content-Type: application/json' -d '{"phone":"+91<unregistered number>","create_user":false,"gotrue_meta_security":{"captcha_token":"<token>"}}'`. Confirm it is **HTTP 422** with an `error_code` of `otp_disabled` and message "Signups not allowed for otp" (the app also accepts `signup_disabled` and 404 `user_not_found`). Record the exact body in the release evidence. If it differs, the page would show an error for unknown numbers: fix `isSignupRefusal` before launch. Then confirm no user was created (`select count(*) from auth.users where phone = '91<number>';` is 0), and that the page shows the normal code screen for that number. The raw API still tells 200 from 422 to anyone with the public key; that is inherent to Supabase phone auth and belongs in the privacy notes (#195), as does the small response-time difference (an unknown number sends no WhatsApp message).
 
 **Services:** `requestAccountDeletion()` returns `{ customerId, state: 'deletion_pending', requestedAtISO }`. Errors: `ACCOUNT_HAS_ACTIVE_ORDER`, `ONLY_OWNER`, `SIGN_IN_REQUIRED`, `SESSION_CHANGED`, `CUSTOMER_REQUIRED`, `INVALID_RESPONSE`, `ACCOUNT_DELETION_FAILED`. A success only means the server finished: the screen must then sign out and clear device-local data (cart, preferences) itself. Retrying after a lost response is safe. Because the whole deletion is one transaction there are no half-finished stages to resume; the only later stage (removing the Auth user) is retried by listing what is still pending.
 
