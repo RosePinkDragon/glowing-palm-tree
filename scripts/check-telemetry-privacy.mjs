@@ -104,6 +104,8 @@ const canaryForms = Object.entries(canaries).map(([label, value]) => {
 });
 const loggingRequests = [], sentryEvents = [], providerRequests = [], unexpected = [], leaks = [];
 const analyticsEvents = new Set();
+let analyticsReports = 0;
+let tagGate;
 
 function inspect(host, field, value) {
   const normalized = normalizeEscapes(value);
@@ -254,6 +256,7 @@ try {
     }
     if (isProvider(url)) {
       providerRequests.push(url.hostname);
+      if (isGoogleCollect(url)) analyticsReports++;
       if (loggingHosts.has(url.hostname)) loggingRequests.push(`${url.hostname}${url.pathname}`);
       try {
         await inspectProviderRequest(request, url);
@@ -275,6 +278,10 @@ try {
         return json({ entries: { fpr_enabled: 'true', fpr_vc_trace_sampling_rate: '1', fpr_vc_network_request_sampling_rate: '1' } });
       }
       if (isGoogleTag(url.hostname) && tagScripts.has(url.pathname) && url.searchParams.get('id') === measurementId) {
+        if (tagGate && url.pathname === '/gtag/js') {
+          tagGate.requested.resolve();
+          await tagGate.resume.promise;
+        }
         return route.fulfill({ contentType: 'application/javascript', body: tagScripts.get(url.pathname) });
       }
       return json({});
@@ -287,6 +294,7 @@ try {
   await page.clock.install();
   const visible = locator => locator.filter({ visible: true });
   const button = name => visible(page.getByRole('button', { name, exact: true }));
+  const choice = name => visible(page.getByRole('switch', { name, exact: true }));
   const message = value => visible(page.getByText(value, { exact: true }));
   const openAccount = async () => {
     await button('Account').click();
@@ -315,10 +323,22 @@ try {
   await page.clock.runFor(25_000);
   assert.deepEqual(providerRequests, [], 'signed-in browsing before opt-in makes zero telemetry requests');
   await openAccount();
-  await button('Turn analytics on').click();
-  await message('Analytics is on.').waitFor();
+  await choice('Usage analytics').waitFor();
+  assert.equal(await choice('Usage analytics').isChecked(), false);
+  assert.equal(await choice('Crash reports').isChecked(), false);
+  await Promise.all([
+    page.waitForResponse(response => isGoogleCollect(new URL(response.url())) && analyticsEvents.has('app_open')),
+    choice('Usage analytics').click(),
+  ]);
+  await message('Usage analytics is on.').waitFor();
   await hasEvent('app_open');
   await page.waitForFunction(() => document.cookie.includes('_ga_FIXTURE247='));
+  await sendFixtureError('with usage analytics only');
+  await page.clock.runFor(5_000);
+  assert.equal(providerRequests.some(isSentryIngest), false, 'analytics-only consent makes zero Sentry requests');
+  assert.equal(await choice('Crash reports').isChecked(), false);
+  await choice('Crash reports').click();
+  await message('Crash report preference saved.').waitFor();
 
   await page.goto(server.url, { waitUntil: 'domcontentloaded' });
   await hasEvent('app_open');
@@ -374,15 +394,59 @@ try {
   assert.deepEqual(coded.event.exception.values[0], { type: 'DomainValidationError', value: 'Delivery details invalid for **** at ****.' });
 
   await openAccount();
-  await button('Turn analytics off').click();
-  await message('Analytics is off.').waitFor();
+  await choice('Crash reports').click();
+  await message('Crash reports are off.').waitFor();
+  assert.equal(await choice('Usage analytics').isChecked(), true, 'withdrawing crash reports leaves analytics enabled');
+  await sendFixtureError('after withdrawing crash reports only');
+  await page.clock.runFor(5_000);
+  assert.equal(sentryEvents.length, 2, 'withdrawing crash reports stops later Sentry events');
+  await choice('Crash reports').click();
+  await message('Crash report preference saved.').waitFor();
+  await choice('Usage analytics').click();
+  await message('Usage analytics is off.').waitFor();
   assert.equal((await context.cookies(server.url)).some(cookie => /^_ga(?:_|$)/.test(cookie.name)), false, 'withdrawal clears analytics cookies');
+  assert.equal(await choice('Crash reports').isChecked(), true, 'withdrawing analytics leaves crash reporting enabled');
+  const crashOnlyStart = providerRequests.length;
+  await page.goto(server.url, { waitUntil: 'networkidle' });
+  await button('Add to cart').waitFor();
+  await page.clock.runFor(5_000);
+  await expectSentryEvent('with crash reports only');
+  await page.clock.runFor(25_000);
+  assert.ok(providerRequests.length > crashOnlyStart);
+  assert.ok(providerRequests.slice(crashOnlyStart).every(isSentryIngest), 'crash-only consent makes zero analytics requests');
+  assertNoLeaks();
+  await openAccount();
+  await choice('Crash reports').click();
+  await message('Crash reports are off.').waitFor();
+  assert.equal(await choice('Usage analytics').isChecked(), false);
+  assert.equal(await choice('Crash reports').isChecked(), false);
   const providerCount = providerRequests.length;
   await sendFixtureError('after withdrawal');
   await page.clock.runFor(25_000);
   assert.equal(providerRequests.length, providerCount, 'no new provider requests after withdrawal');
   assertNoLeaks();
-  console.log(`PASS: ${brand} real GA and Sentry requests include the fixed error template without fixture canaries, respect consent and never send Firebase Performance`);
+
+  // Withdraw while the real tag is still loading and check that the queued app_open does not send.
+  await page.goto(server.url, { waitUntil: 'networkidle' });
+  await openAccount();
+  const seen = analyticsReports;
+  tagGate = { requested: Promise.withResolvers(), resume: Promise.withResolvers() };
+  try {
+    await Promise.all([
+      page.waitForRequest(request => new URL(request.url()).hostname === tagHost && new URL(request.url()).pathname === '/gtag/js'),
+      choice('Usage analytics').click(),
+    ]);
+    await tagGate.requested.promise;
+    await choice('Usage analytics').click();
+    await message('Usage analytics is off.').waitFor();
+  } finally {
+    tagGate.resume.resolve();
+    tagGate = undefined;
+  }
+  await page.clock.runFor(25_000);
+  assert.equal(analyticsReports, seen, 'an analytics event queued during tag startup stays unsent after withdrawal');
+  assertNoLeaks();
+  console.log(`PASS: ${brand} analytics-only, crash-reports-only and both-off modes isolate providers, retain the fixed error template and never send Firebase Performance`);
   if (negativeControl) {
     await page.evaluate(async ({ host, label, pathCanary, headerCanary }) => {
       const response = await fetch(`https://${host}/api/1/envelope/`, {
