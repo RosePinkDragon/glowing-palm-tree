@@ -3,7 +3,7 @@ import { mkdir } from 'node:fs/promises';
 import { chromium } from 'playwright';
 import { serveWeb } from '../../scripts/serve-web.mjs';
 import { offerRpcMock } from './offer-mocks.mjs';
-import { otpSignIn, profileFixture } from './otp-login.mjs';
+import { answerProfile, otpSignIn, profileFixture } from './otp-login.mjs';
 
 // #45 customer profile, both brands: the required "What's your name?" step after sign-in (once per account, shared by both apps because it
 // is stored on the server), Edit profile (validation, save, retry and error states, focus) and the verified phone shown read-only.
@@ -59,7 +59,13 @@ async function run(slug, brand) {
   const shot = async name => { await page.waitForTimeout(500); await page.screenshot({ path: `${shots}/${slug}-${name}.png`, fullPage: true }); };
   const focused = () => page.evaluate(() => document.activeElement?.getAttribute('aria-label') ?? document.activeElement?.textContent ?? '');
   const signIn = async user => { await button('Account').click(); await otpSignIn(page, { email: user.email }); };
-  const signOut = async () => { await button('Account').click(); await button('Log out').first().click(); await button('Account').waitFor(); };
+  const signOut = async () => {
+    await button('Account').click();
+    const dialog = visible(page.getByRole('dialog')); await dialog.waitFor();
+    await dialog.getByRole('button', { name: 'Account options', exact: true }).click();
+    await dialog.getByRole('button', { name: 'Log out', exact: true }).first().click();
+    await button('Account').waitFor();
+  };
   const openEditProfile = async () => { await button('Account').click(); await button('Account options').click(); await button('Edit profile').click(); };
   const writes = () => profiles.writes.map(write => write.body);
   // Profile requests in flight, so a test can wait for the reads to finish instead of sleeping (#265 review).
@@ -170,10 +176,36 @@ async function run(slug, brand) {
     // 5b. Same page, no reload: sign out A, sign in B whose profile is unavailable, then delayed. A's name is never on screen, drawer open or not.
     await signOut(); await watchFor('Meera'); profiles.mode = 'unavailable'; await signIn(users[2]); // watching starts once A is signed out (the drawer shows A's name while A signs out)
     await drawer('Your account', '', '+91 90000 11111'); await closeDrawer(); await readsSettled(); assert.equal(await seen(), false, 'unavailable profile: the previous account\'s name never showed');
-    await signOut(); profiles.mode = 'live'; profiles.delay = 1500; profiles.names[users[2].id] = 'Neha Rao'; await watchFor('Meera'); await signIn(users[2]);
-    await button('Account').click(); await page.getByRole('dialog').getByRole('heading', { name: 'Neha Rao', exact: true }).waitFor(); // the drawer is neutral until the slow read lands
-    assert.equal(await seen(), false, 'delayed profile: the previous account\'s name never showed'); await closeDrawer();
-    profiles.delay = 0; delete profiles.names[users[2].id]; await signOut(); await signIn(users[1]); await readsSettled();
+    await signOut(); profiles.mode = 'live'; profiles.names[users[2].id] = 'Neha Rao'; await watchFor('Meera');
+    let releaseRead;
+    const heldRead = new Promise(resolve => { releaseRead = resolve; });
+    const profilePath = url => url.pathname === '/rest/v1/profiles';
+    const isNextRead = request => {
+      if (!isProfile(request)) return false;
+      const token = request.headers().authorization?.replace('Bearer ', '');
+      return !!token?.includes('.') && JSON.parse(Buffer.from(token.split('.')[1], 'base64url').toString()).sub === users[2].id;
+    };
+    const holdNextRead = async route => {
+      if (!isNextRead(route.request())) return route.fallback();
+      await heldRead; return answerProfile(profiles, route);
+    };
+    await page.route(profilePath, holdNextRead);
+    try {
+      const started = page.waitForRequest(isNextRead);
+      const answered = page.waitForResponse(response => isNextRead(response.request()));
+      void started.catch(() => {}); void answered.catch(() => {}); // preserve failure on await without leaking rejections during cleanup
+      await signIn(users[2]); await started;
+      await page.waitForURL(url => !/\/login\/?$/.test(url.pathname));
+      await button('Account').click();
+      const dialog = visible(page.getByRole('dialog')); await dialog.waitFor();
+      await dialog.getByRole('heading', { name: 'Your account', exact: true }).waitFor();
+      await dialog.getByText('+91 90000 11111', { exact: true }).waitFor();
+      assert.equal(await seen(), false, 'the previous account is not shown while the new profile read is held');
+      releaseRead(); assert.equal((await answered).status(), 200);
+      await dialog.getByRole('heading', { name: 'Neha Rao', exact: true }).waitFor();
+      assert.equal(await seen(), false, 'delayed profile: the previous account\'s name never showed'); await closeDrawer();
+    } finally { releaseRead(); await page.unroute(profilePath, holdNextRead); }
+    delete profiles.names[users[2].id]; await signOut(); await signIn(users[1]); await readsSettled();
 
     // 6. A restored session (a cold start) is never interrupted by the step, and Edit profile offers the empty field to fill.
     delete profiles.names[users[1].id]; await page.goto(server.url, { waitUntil: 'networkidle' }); await page.waitForTimeout(800);

@@ -293,16 +293,16 @@ try {
         await lbutton('Settings').click(); await lbutton('Offers').click(); await lbutton('New offer').click(); await visible(lp.getByRole('heading', { name: 'New offer' })).waitFor();
         assert.equal(await linput('Starts (optional)').getAttribute('type'), 'datetime-local'); assert.equal(await linput('From').count(), 0);
         await linput('Offer name').fill('Zone check'); await linput('Discount percent').fill('10');
-        await linput('Starts (optional)').fill('2027-07-01T18:00'); await linput('Ends (optional)').fill('2027-07-02T09:30'); // July: London is on BST, an hour off UTC
+        await linput('Starts (optional)').fill('2099-07-01T18:00'); await linput('Ends (optional)').fill('2099-07-02T09:30'); // July: London is on BST, an hour off UTC
         assert.equal(await lbutton('Clear starts').count(), 1); await visible(lp.getByRole('switch', { name: 'Happy hour window', exact: true })).click();
         assert.equal(await linput('From').getAttribute('type'), 'time'); await linput('From').fill('22:00'); await linput('To').fill('02:00');
         await lbutton('Create offer').click(); await visible(lp.getByText('Offer created.', { exact: true })).waitFor();
         const zone = log.posts.at(-1);
-        assert.equal(zone.starts_at, '2027-07-01T12:30:00.000Z', '18:00 India time, not 18:00 London'); assert.equal(zone.ends_at, '2027-07-02T04:00:00.000Z');
+        assert.equal(zone.starts_at, '2099-07-01T12:30:00.000Z', '18:00 India time, not 18:00 London'); assert.equal(zone.ends_at, '2099-07-02T04:00:00.000Z');
         assert.deepEqual([zone.window_from, zone.window_to], ['22:00', '02:00']);
         await visible(lp.getByRole('button', { name: /^Zone check, Scheduled/ })).click(); await visible(lp.getByRole('heading', { name: 'Edit offer' })).waitFor();
-        assert.equal(await linput('Starts (optional)').inputValue(), '2027-07-01T18:00', 'the chosen wall time round-trips'); assert.equal(await linput('Ends (optional)').inputValue(), '2027-07-02T09:30');
-        assert.equal(await linput('Ends (optional)').getAttribute('min'), '2027-07-01T18:00', 'Ends cannot be before Starts');
+        assert.equal(await linput('Starts (optional)').inputValue(), '2099-07-01T18:00', 'the chosen wall time round-trips'); assert.equal(await linput('Ends (optional)').inputValue(), '2099-07-02T09:30');
+        assert.equal(await linput('Ends (optional)').getAttribute('min'), '2099-07-01T18:00', 'Ends cannot be before Starts');
         await lbutton('Clear starts').click(); assert.equal(await linput('Starts (optional)').inputValue(), '');
       } finally { await london.context.close(); }
 
