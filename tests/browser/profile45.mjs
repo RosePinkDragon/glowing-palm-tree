@@ -59,7 +59,13 @@ async function run(slug, brand) {
   const shot = async name => { await page.waitForTimeout(500); await page.screenshot({ path: `${shots}/${slug}-${name}.png`, fullPage: true }); };
   const focused = () => page.evaluate(() => document.activeElement?.getAttribute('aria-label') ?? document.activeElement?.textContent ?? '');
   const signIn = async user => { await button('Account').click(); await otpSignIn(page, { email: user.email }); };
-  const signOut = async () => { await button('Account').click(); await button('Log out').first().click(); await button('Account').waitFor(); };
+  const signOut = async () => {
+    await button('Account').click();
+    const dialog = visible(page.getByRole('dialog')); await dialog.waitFor();
+    await dialog.getByRole('button', { name: 'Account options', exact: true }).click();
+    await dialog.getByRole('button', { name: 'Log out', exact: true }).first().click();
+    await button('Account').waitFor();
+  };
   const openEditProfile = async () => { await button('Account').click(); await button('Account options').click(); await button('Edit profile').click(); };
   const writes = () => profiles.writes.map(write => write.body);
   // Profile requests in flight, so a test can wait for the reads to finish instead of sleeping (#265 review).
