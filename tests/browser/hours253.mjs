@@ -175,10 +175,15 @@ try {
       {
         state.outside = true; state.quotes = 0;
         const { context, page } = await open('12:00:00', { signedIn: true }), u = ui(page);
+        const refusedQuote = page.waitForResponse(response => new URL(response.url()).pathname === '/rest/v1/rpc/quote_order' && response.status() === 409);
+        void refusedQuote.catch(() => {}); // a preceding failure still cleans up without a dangling rejection
         await u.add().first().click(); await u.cart().click();
+        await page.waitForURL(/\/cart\/?$/); // the closed notice must belong to the checkout, not the outgoing menu
+        await refusedQuote;
         await u.notice().waitFor(); assert.ok(state.quotes >= 1, 'the cart asked for a quote');
         assert.equal(await visible(page.getByText(/Couldn.t check your offer/)).count(), 0);
         await visible(page.getByText('₹100', { exact: false })).first().waitFor();
+        await eventually(async () => await u.button('Place order').isDisabled());
         assert.equal(await u.button('Place order').isDisabled(), true);
         await context.close(); state.outside = false;
       }
