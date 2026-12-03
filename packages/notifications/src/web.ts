@@ -1,6 +1,6 @@
-import { initializeApp, getApps, type FirebaseOptions } from 'firebase/app';
-import { initializeAnalytics, isSupported as analyticsSupported, logEvent, setAnalyticsCollectionEnabled, type Analytics } from 'firebase/analytics';
-import { getMessaging, getToken, deleteToken, isSupported as messagingSupported, onMessage, type Messaging } from 'firebase/messaging';
+import { initializeApp, getApps, type FirebaseOptions } from '@firebase/app';
+import { initializeAnalytics, isSupported as analyticsSupported, logEvent, setAnalyticsCollectionEnabled, type Analytics } from '@firebase/analytics';
+import { getMessaging, getToken, deleteToken, isSupported as messagingSupported, onMessage, type Messaging } from '@firebase/messaging';
 import { scrubEvent, setErrorReporter } from './index.ts';
 import type { AnalyticsPort, MessagingPort, MonitoringPort, TokenResult } from './index';
 
