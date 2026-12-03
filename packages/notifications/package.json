@@ -10,9 +10,11 @@
     "./web": "./src/web.ts"
   },
   "dependencies": {
+    "@firebase/analytics": "0.10.25",
+    "@firebase/app": "0.16.6",
+    "@firebase/messaging": "0.13.3",
     "@market/core": "0.1.0",
-    "@sentry/browser": "11.14.0",
-    "firebase": "13.3.0"
+    "@sentry/browser": "11.14.0"
   },
   "devDependencies": {
     "esbuild": "^0.28.2"
