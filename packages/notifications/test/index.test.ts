@@ -38,6 +38,7 @@ test('withdrawal during initialization prevents a queued event', async () => {
   await new Promise<void>(resolve => setImmediate(resolve));
   const tracking = analytics.track('app_open');
   const withdrawing = analytics.setConsent(false);
+  assert.ok(calls.includes('disable'), 'withdrawal stops the adapter before stalled initialization finishes');
   finish();
   await Promise.all([enabling, withdrawing]);
   assert.equal(await tracking, false);
@@ -122,6 +123,7 @@ test('error reporting withdrawal during start disables it and a failing port nev
   const starting = monitoring.setConsent(true);
   await new Promise<void>(resolve => setImmediate(resolve));
   const withdrawing = monitoring.setConsent(false);
+  assert.deepEqual(calls, ['disable', 'disable-failed'], 'all ports are stopped before stalled initialization finishes');
   finish();
   await Promise.all([starting, withdrawing]);
   // Disabling twice is harmless; what matters is that both ports end disabled and a throwing port never rejects.
