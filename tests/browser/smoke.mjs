@@ -27,7 +27,7 @@ async function checkConsentSwitches(page, useEnter = false) {
   await waitReady('Crash reports', true);
   await page.getByText('Crash report preference saved.', { exact: true }).filter({ visible: true }).waitFor();
   const preferenceKey = await page.evaluate(async () => {
-    const key = Object.keys(localStorage).find(name => name.startsWith('market:preferences:'));
+    const key = Object.keys(localStorage).find(name => name.startsWith('market:preferences:v2:'));
     if (!key) throw new Error('Missing preferences fixture');
     await new Promise(resolve => {
       void navigator.locks.request(key, () => new Promise(release => {
@@ -51,6 +51,16 @@ async function checkConsentSwitches(page, useEnter = false) {
   await page.evaluate(key => window.dispatchEvent(new StorageEvent('storage', {
     key, newValue: '{"analytics":true,"push":false}',
   })), preferenceKey);
+  await waitReady('Usage analytics', false);
+  await waitReady('Crash reports', false);
+  // A tab still running the old app writes {analytics, push} to the old key, without crashReports. After migration that key is ignored.
+  await page.evaluate(v2Key => {
+    const legacyKey = v2Key.replace(':v2:', ':');
+    const value = '{"analytics":true,"push":true}';
+    localStorage.setItem(legacyKey, value);
+    window.dispatchEvent(new StorageEvent('storage', { key: legacyKey, newValue: value }));
+  }, preferenceKey);
+  await page.waitForTimeout(500);
   await waitReady('Usage analytics', false);
   await waitReady('Crash reports', false);
 }

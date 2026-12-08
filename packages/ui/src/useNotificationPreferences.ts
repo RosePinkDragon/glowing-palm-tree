@@ -5,11 +5,11 @@ import { createAnalytics, createEventOnce, createMessaging, createMonitoring, ty
 import type { AppAudience, BusinessSlug } from '@market/core';
 import type { MarketServices } from '@market/services';
 import { preferenceAdapters } from './preferences-platform';
-import { preferencesOff, readPreferences, storePreferences, type Preferences } from './preferences-model';
+import { legacyPreferenceKey, preferenceKey, preferencesOff, readPreferences, storePreferences, type Preferences } from './preferences-model';
 
 type Session = Awaited<ReturnType<MarketServices['auth']['session']>>;
 type Consent = 'analytics' | 'crashReports';
-export function preferenceKey(business: BusinessSlug, audience: AppAudience, userId: string) { return `market:preferences:${business}:${audience}:${encodeURIComponent(userId)}`; }
+export { preferenceKey, preferenceKeys } from './preferences-model';
 function explain(result: Availability): string {
   if (result.status === 'ready') return 'Notifications are on.';
   if (result.status === 'denied') return 'Notifications are blocked or not yet allowed in your device settings.';
@@ -60,13 +60,14 @@ export function useNotificationPreferences(business: BusinessSlug, audience: App
   }, [business, audience, services]);
   const userId = session?.user.id;
   const key = userId ? preferenceKey(business, audience, userId) : '';
+  const legacyKey = userId ? legacyPreferenceKey(business, audience, userId) : '';
   const save = useCallback((changes?: Partial<Preferences>, canWrite?: () => boolean) => {
-    const store = () => storePreferences(AsyncStorage, key, changes, canWrite);
+    const store = () => storePreferences(AsyncStorage, key, changes, canWrite, legacyKey);
     if (Platform.OS === 'web' && typeof navigator !== 'undefined' && navigator.locks) {
       return navigator.locks.request(key, store);
     }
     return store();
-  }, [key]);
+  }, [key, legacyKey]);
   const latestPreferences = useCallback((fallback: Preferences = preferencesOff) => {
     let value = fallback;
     if (Platform.OS === 'web' && typeof window !== 'undefined') {

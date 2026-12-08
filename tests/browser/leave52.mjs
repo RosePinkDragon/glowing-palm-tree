@@ -31,7 +31,7 @@ try {
     const link = (s, state = 'active') => ({ business_id: ids[s], generation: generations[s], state, businesses: { slug: s, name: names[s] } });
     // The fixture owns the "server": links, leave behaviour, and every call it saw.
     const fixture = { links: [link(slug)], leave: [], leaveMode: 'ok', leaveDelay: 0, joins: 0, orders: 0, keys: [], created: 0, placeMode: 'ok', logouts: [], authed: true, errors: [] };
-    const requestKey = `market:leave:${slug}:${encodeURIComponent(userId)}`, cartStorageKey = `market:cart:${slug}`, prefKey = `market:preferences:${slug}:customer:${encodeURIComponent(userId)}`, sessionKey = `market:${encodeURIComponent(api)}:${slug}:customer`;
+    const requestKey = `market:leave:${slug}:${encodeURIComponent(userId)}`, cartStorageKey = `market:cart:${slug}`, prefKey = `market:preferences:${slug}:customer:${encodeURIComponent(userId)}`, prefV2Key = `market:preferences:v2:${slug}:customer:${encodeURIComponent(userId)}`, sessionKey = `market:${encodeURIComponent(api)}:${slug}:customer`;
     const item = { id: '52900000-0000-4000-8000-000000000001', name: 'Leave fixture meal', description: 'Synthetic fixture', category_id: '52900000-0000-4000-8000-000000000002', menu_categories: { name: 'Meals', sort_order: 0 }, price_paise: 10000, available: true, is_demo: false, is_featured: false, sort_order: 0, image_url: null };
     const cartItem = { id: item.id, businessId: slug, name: item.name, categoryId: item.category_id, categorySortOrder: 0, description: '', category: 'Meals', pricePaise: 10000, isAvailable: true, isDemo: false };
     await context.addInitScript(({ key, value, cart, cartKey, pKey }) => {
@@ -170,6 +170,7 @@ try {
       assert.deepEqual(fixture.leave.at(-1), { p_business_slug: slug, p_request_id: pendingId, p_generation: generations[slug] });
       assert.equal(JSON.parse(await stored(cartStorageKey)).lines.length, 0, 'this restaurant\'s saved cart is cleared');
       assert.equal(await stored(prefKey), null, 'this restaurant\'s preferences are cleared');
+      assert.equal(await stored(prefV2Key), null, 'the split preferences (migrated from the seeded old record) are cleared too');
       assert.equal(await stored(requestKey), null, 'the request record is dropped once local cleanup is done');
       assert.equal(await stored(sessionKey), null, 'this app\'s session is gone');
       assert.deepEqual(fixture.logouts, ['local'], 'signed out of this app only (scope local)');

@@ -9,7 +9,7 @@ import { AccessiblePanel, capturePanelFocus, restorePanelFocus } from './Accessi
 import { sameIdentity } from './checkout-state';
 import { clearLeaveRequest, cleanupDecision, ensureLeaveRequest, leaveEffects, leaveFailure, leaveRequestIsFinal, leaveTarget, type LeaveFailure } from './leave-model';
 import { useMarketTheme } from './theme';
-import { preferenceKey } from './useNotificationPreferences';
+import { preferenceKeys } from './preferences-model';
 import type { useMarket } from './useMarket';
 
 type Market = ReturnType<typeof useMarket>;
@@ -53,7 +53,7 @@ export function LeaveRestaurant({ market, businessId, resetCart, signOut, onLeft
       if (decision !== 'clean') throw new Error('Leave could not be confirmed');
       // Only now is anything removed from this phone; a failure here leaves the request ID so Retry replays the same receipt.
       await resetCart();
-      await storage.removeItem(preferenceKey(businessId, 'customer', userId));
+      for (const key of preferenceKeys(businessId, 'customer', userId)) await storage.removeItem(key);
       await signOut();
       await clearLeaveRequest(storage, businessId, userId).catch(() => {});
       setOpen(false);
