@@ -1,7 +1,7 @@
 // Bundle this module as a same-origin service worker; never put private data in pushes.
 import { notificationPath, openNotification } from './worker-routing';
-import { initializeApp } from 'firebase/app';
-import { getMessaging, onBackgroundMessage } from 'firebase/messaging/sw';
+import { initializeApp } from '@firebase/app';
+import { getMessaging, onBackgroundMessage } from '@firebase/messaging/sw';
 type Worker = { registration: { scope: string; showNotification(title: string, options: { body: string; data?: unknown }): Promise<void> }; clients: Parameters<typeof openNotification>[2]; addEventListener(type: string, listener: (event: { notification: { data: unknown; close(): void }; waitUntil(value: Promise<unknown>): void }) => void): void };
 const worker = self as unknown as Worker;
 // Register before Firebase so only our fixed same-origin destination handles taps.
