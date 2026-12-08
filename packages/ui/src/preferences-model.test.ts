@@ -106,4 +106,12 @@ test('a failed consent request is forgotten so asking again retries, and a repea
   const sync = () => { throw new Error('sync failure'); };
   await assert.rejects(requestConsent(requested, 'crashReports', true, sync as never), /sync failure/);
   assert.equal(requested.crashReports, false);
+  // A failed grant may leave the provider half-started: the following withdrawal must still reach it, every time.
+  const withdrawals: boolean[] = [];
+  const failing = async (value: boolean) => { withdrawals.push(value); if (value) throw new Error('init failed'); };
+  const state = { analytics: false, crashReports: false };
+  await assert.rejects(requestConsent(state, 'analytics', true, failing), /init failed/);
+  await requestConsent(state, 'analytics', false, failing);
+  await requestConsent(state, 'analytics', false, failing);
+  assert.deepEqual(withdrawals, [true, false, false]);
 });

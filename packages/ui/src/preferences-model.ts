@@ -64,9 +64,12 @@ export function storePreferences(storage: PreferenceStorage, key: string, change
   return write;
 }
 
-/** Sends a consent change once per value. If the provider call fails, the request is forgotten so a later identical request retries. */
+/**
+ * Sends a consent grant once per value; a withdrawal is always sent (it is idempotent and must never be skipped,
+ * e.g. after a failed grant left the provider half-started). If a grant fails, it is forgotten so a later grant retries.
+ */
 export function requestConsent<K extends string>(requested: Record<K, boolean>, kind: K, enabled: boolean, apply: (enabled: boolean) => Promise<void>): Promise<void> {
-  if (requested[kind] === enabled) return Promise.resolve();
+  if (enabled && requested[kind]) return Promise.resolve();
   const previous = requested[kind];
   requested[kind] = enabled;
   const forget = () => { if (requested[kind] === enabled) requested[kind] = previous; };
