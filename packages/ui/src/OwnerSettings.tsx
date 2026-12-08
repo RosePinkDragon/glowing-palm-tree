@@ -75,7 +75,7 @@ function OwnerNameSection({ services, saved, onSaved }: { services: Market['serv
 
 // Owners' Settings (owners' screen p. 10). Restaurant details (#60), Offers and Owners (#59) open their screens; the
 // ring and test-alert controls (#54) are announced as coming soon and are not interactive.
-export function OwnerSettings({ market, onOpenRestaurantDetails, onOpenOffers, onOpenOwners }: { market?: Market; onOpenRestaurantDetails?: () => void; onOpenOffers?: () => void; onOpenOwners?: () => void }) {
+export function OwnerSettings({ market, onOpenRestaurantDetails, onOpenOffers, onOpenOwners, onOpenOrderBudget }: { market?: Market; onOpenRestaurantDetails?: () => void; onOpenOffers?: () => void; onOpenOwners?: () => void; onOpenOrderBudget?: () => void }) {
   const { colors, name } = useMarketTheme();
   const fonts = useMarketFonts();
   // undefined while loading, so the card never flashes the contact before the name arrives.
@@ -136,6 +136,9 @@ export function OwnerSettings({ market, onOpenRestaurantDetails, onOpenOffers, o
           <MarketRow roomy title="Owners" detail={`Who can manage ${name}`} end={<MarketIcon name="chevronRight" color={colors.muted} />} />
         </Pressable>
         : <MarketRow roomy title="Owners" detail={`Who can manage ${name}`} end={soon} />}
+      {onOpenOrderBudget ? <Pressable accessibilityRole="button" accessibilityLabel="Customer order limit" accessibilityHint="Check or reset a customer's hourly order limit" onPress={onOpenOrderBudget} style={({ pressed }) => ({ backgroundColor: pressed ? colors.tint : 'transparent' })}>
+          <MarketRow roomy title="Customer order limit" detail="Check or reset a customer's hourly order limit" end={<MarketIcon name="chevronRight" color={colors.muted} />} />
+        </Pressable> : null}
     </MarketGroup>
     <MarketGroup inset title="New order alerts on this phone">
       {switchRow('Notifications', 'Even when the app is closed', settings.prefs.push, next => settings.setPush(next))}
