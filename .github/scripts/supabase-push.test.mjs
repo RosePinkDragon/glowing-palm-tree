@@ -60,3 +60,15 @@ test('config promotion refuses absent or blank dashboard secrets before calling 
     }
   }
 });
+
+test('config promotion rejects project dotenv overrides before invoking the CLI', async () => {
+  for (const override of ['SUPABASE_AUTH_CAPTCHA_ENABLED=false', 'export SUPABASE_AUTH_CAPTCHA_ENABLED: false']) {
+    const problems = await push({
+      args, env,
+      live: async () => [],
+      readEnv: path => path.endsWith('/supabase/.env.production.local') ? override : '',
+      spawn: () => assert.fail('dotenv overrides must stop promotion'),
+    });
+    assert.match(problems.join(' '), /Auth overrides/);
+  }
+});

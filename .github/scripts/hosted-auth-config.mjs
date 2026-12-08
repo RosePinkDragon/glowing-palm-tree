@@ -66,7 +66,13 @@ export function parseToml(text) {
 
 // Parse the committed file, then apply the shared policy.
 export function checkHostedAuthConfig(text, { projectRef } = {}) {
-  try { return checkAuthRules(parseToml(text).auth ?? {}, { projectRef }); }
+  try {
+    const config = parseToml(text);
+    if (Object.values(config.remotes ?? {}).some(remote => remote?.auth !== undefined)) {
+      return ['Remote-specific Auth overrides cannot be checked for promotion.'];
+    }
+    return checkAuthRules(config.auth ?? {}, { projectRef });
+  }
   catch (error) { return [error.message]; }
 }
 

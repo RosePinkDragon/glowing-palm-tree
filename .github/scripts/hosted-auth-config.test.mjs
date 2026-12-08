@@ -89,6 +89,10 @@ test('generateLocalWorkdir writes the merged config and always links .env.local'
   assert.deepEqual(checkHostedAuthConfig(readFileSync(join(root, 'supabase/config.toml'), 'utf8')), []);
 });
 
+test('rejects a remote-specific Auth override', () => {
+  rejected(committed + '\n[remotes.staging.auth.captcha]\nenabled = false\n', /Remote-specific Auth overrides/);
+});
+
 test('the CLI exits 1 on an unsafe file and 0 on the committed one, from any cwd', () => {
   const script = join(REPO_ROOT, '.github/scripts/hosted-auth-config.mjs');
   const dir = mkdtempSync(join(tmpdir(), 'cli-'));

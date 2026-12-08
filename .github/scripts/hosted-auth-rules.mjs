@@ -50,4 +50,3 @@ export function checkAuthRules(auth, { live = false, projectRef } = {}) {
   }
   return problems;
 }
-
