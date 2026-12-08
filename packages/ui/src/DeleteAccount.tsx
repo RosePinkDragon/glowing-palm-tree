@@ -13,7 +13,7 @@ import { leaveInsteadHint, leaveRequestKey, type LeaveLink } from './leave-model
 import { ownNameKey } from './recipient-model';
 import { MarketIcon } from './MarketIcons';
 import { useMarketFonts, useMarketTheme } from './theme';
-import { preferenceKey } from './useNotificationPreferences';
+import { preferenceKeys } from './preferences-model';
 import type { useMarket } from './useMarket';
 
 type Market = ReturnType<typeof useMarket>;
@@ -22,7 +22,7 @@ const keepId = 'delete-account-keep';
 /** Everything this phone saved for the account, in both restaurants' namespaces (guarded storage: a blocked key never stops the sign-out). */
 const slugs = Object.keys(businesses) as BusinessSlug[];
 const deviceWideKeys = () => slugs.flatMap(slug => [cartKey(slug), attemptKey(slug)]);
-const accountKeys = (userId: string) => [...slugs.flatMap(slug => [preferenceKey(slug, 'customer', userId), leaveRequestKey(slug, userId)]), ownNameKey(userId)];
+const accountKeys = (userId: string) => [...slugs.flatMap(slug => [...preferenceKeys(slug, 'customer', userId), leaveRequestKey(slug, userId)]), ownNameKey(userId)];
 
 /**
  * The one confirm flow (#51), shared by the Edit profile sheet and the public /delete-account page, so both send the same single call, map every

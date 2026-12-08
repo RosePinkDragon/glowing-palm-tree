@@ -7,6 +7,7 @@ import { MarketGroup, MarketRow } from './MarketList';
 import { messageOf, type useMarket } from './useMarket';
 import { useMarketFonts, useMarketTheme } from './theme';
 import { ownerInitials } from './owner-navigation';
+import { crashReportsCopy, usageAnalyticsCopy } from './preferences-model';
 import { checkOwnerName, ownerNameChanged, isSaveLock, ownerNameProblem, OWNER_NAME_MAX, type SaveProblem } from './owner-name-model';
 
 type Market = ReturnType<typeof useMarket>;
@@ -106,8 +107,8 @@ export function OwnerSettings({ market, onOpenRestaurantDetails, onOpenOffers, o
   const contact = formatAccountPhone(session.user.phone) ?? session.user.email ?? 'Signed in';
   const displayName = ownerName ?? contact;
   const loadingName = ownerName === undefined;
-  const switchRow = (title: string, detail: string, value: boolean, onChange: (next: boolean) => void) =>
-    <MarketRow roomy title={title} detail={detail} end={<MarketSwitch label={title} hint={detail} value={value} disabled={!settings.ready} busy={settings.busy} onValueChange={onChange} />} />;
+  const switchRow = (title: string, detail: string, value: boolean, onChange: (next: boolean) => void, busy = false) =>
+    <MarketRow roomy title={title} detail={detail} end={<MarketSwitch label={title} hint={detail} value={value} disabled={!settings.ready} busy={busy} onValueChange={onChange} />} />;
 
   return <View style={{ gap: 24 }}>
     <View style={{ flexDirection: 'row', alignItems: 'center', gap: 16, padding: 20, backgroundColor: colors.surface, borderRadius: 20, borderWidth: 1, borderColor: colors.border }}>
@@ -138,13 +139,17 @@ export function OwnerSettings({ market, onOpenRestaurantDetails, onOpenOffers, o
         : <MarketRow roomy title="Owners" detail={`Who can manage ${name}`} end={soon} />}
     </MarketGroup>
     <MarketGroup inset title="New order alerts on this phone">
-      {switchRow('Notifications', 'Even when the app is closed', settings.prefs.push, next => settings.setPush(next))}
+      {switchRow('Notifications', 'Even when the app is closed', settings.prefs.push, next => settings.setPush(next), settings.busy)}
       <MarketRow roomy title="Ring for new orders" detail="Loud sound until someone opens it" end={soon} />
       <MarketRow roomy title="Play a test alert" end={soon} />
     </MarketGroup>
     {status(settings.pushMessage)}
-    <MarketGroup inset title="Privacy">{switchRow('Share app usage', 'Usage analytics and error reports that help us improve the app', settings.prefs.analytics, next => void settings.setAnalytics(next))}</MarketGroup>
+    <MarketGroup inset title="Privacy">
+      {switchRow('Usage analytics', usageAnalyticsCopy, settings.prefs.analytics, next => void settings.setAnalytics(next))}
+      {switchRow('Crash reports', crashReportsCopy, settings.prefs.crashReports, next => void settings.setCrashReports(next))}
+    </MarketGroup>
     {status(settings.analyticsMessage)}
+    {status(settings.crashReportsMessage)}
     <Pressable accessibilityRole="button" disabled={settings.busy} onPress={() => { setSignOutError(''); void settings.signOut().catch(e => setSignOutError(messageOf(e))); }}
       style={({ pressed }) => ({ flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, minHeight: 56, borderRadius: 20, borderWidth: 1, borderColor: colors.border, backgroundColor: pressed ? colors.tint : colors.surface, opacity: settings.busy ? 0.6 : 1 })}>
       <MarketIcon name="logout" color={colors.ink} />

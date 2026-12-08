@@ -13,6 +13,72 @@ const standaloneJourneys = !categoriesOnly && !withoutStandaloneJourneys;
 const dishHeadingsFor = slug => ({ level: slug === 'ammu-sammu' ? 3 : 4 });
 const trackingOnly = process.argv.includes('--tracking');
 const selectedBrand = process.argv.find(arg => arg.startsWith('--brand='))?.slice(8);
+const consentSwitch = (page, name, checked) => page.getByRole('switch', { name, exact: true, checked });
+async function checkConsentSwitches(page, useEnter = false) {
+  const waitReady = (name, checked) => consentSwitch(page, name, checked)
+    .and(page.locator('[aria-busy="false"]:not([aria-disabled="true"])')).waitFor();
+  await waitReady('Usage analytics', false);
+  await waitReady('Crash reports', false);
+  // One key press should change only the focused switch.
+  const usageOff = consentSwitch(page, 'Usage analytics', false);
+  if (useEnter) await usageOff.press('Enter');
+  else await usageOff.click();
+  await waitReady('Usage analytics', true);
+  await waitReady('Crash reports', false);
+  await consentSwitch(page, 'Crash reports', false).click();
+  await waitReady('Usage analytics', true);
+  await waitReady('Crash reports', true);
+  await page.getByText('Crash report preference saved.', { exact: true }).filter({ visible: true }).waitFor();
+  const preferenceKey = await page.evaluate(async () => {
+    const key = Object.keys(localStorage).find(name => name.startsWith('market:preferences:v2:'));
+    if (!key) throw new Error('Missing preferences fixture');
+    await new Promise(resolve => {
+      void navigator.locks.request(key, () => new Promise(release => {
+        window.releasePrivacyFixtureLock = release;
+        resolve();
+      }));
+    });
+    return key;
+  });
+  try {
+    await consentSwitch(page, 'Usage analytics', true).press('Space');
+    await waitReady('Usage analytics', false);
+    await waitReady('Crash reports', true);
+    await consentSwitch(page, 'Crash reports', true).click();
+    await waitReady('Crash reports', false);
+  } finally {
+    await page.evaluate(() => window.releasePrivacyFixtureLock());
+  }
+  await page.getByText('Usage analytics is off.', { exact: true }).filter({ visible: true }).waitFor();
+  await page.getByText('Crash reports are off.', { exact: true }).filter({ visible: true }).waitFor();
+  await page.evaluate(key => window.dispatchEvent(new StorageEvent('storage', {
+    key, newValue: '{"analytics":true,"push":false}',
+  })), preferenceKey);
+  await waitReady('Usage analytics', false);
+  await waitReady('Crash reports', false);
+  // A tab still running the old app writes {analytics, push} to the old key, without crashReports. After migration that key is ignored.
+  await page.evaluate(v2Key => {
+    const legacyKey = v2Key.replace(':v2:', ':');
+    const value = '{"analytics":true,"push":true}';
+    localStorage.setItem(legacyKey, value);
+    window.dispatchEvent(new StorageEvent('storage', { key: legacyKey, newValue: value }));
+  }, preferenceKey);
+  await page.waitForTimeout(500);
+  await waitReady('Usage analytics', false);
+  await waitReady('Crash reports', false);
+  if (useEnter) return; // the owner app reaches Settings another way; the customer app covers the migration read
+  // With no v2 record, a seeded old {analytics:true} record is migrated once on load: both switches come up on.
+  await page.evaluate(v2Key => {
+    localStorage.removeItem(v2Key);
+    localStorage.setItem(v2Key.replace(':v2:', ':'), '{"analytics":true}');
+  }, preferenceKey);
+  await page.reload({ waitUntil: 'networkidle' });
+  await page.getByRole('button', { name: 'Account', exact: true }).click();
+  const settings = page.getByRole('button', { name: 'Account settings', exact: true });
+  if (await settings.count()) await settings.click();
+  await waitReady('Usage analytics', true);
+  await waitReady('Crash reports', true);
+}
 if (!trackingOnly) {
 let customerServer, adminServer, browser, context;
 try {
@@ -126,21 +192,11 @@ const prepareCart = async (page, add = true) => {
   await first.getByRole('button', { name: 'Remove one Fixture meal', exact: true }).click();
   await account(first);
   console.log('PASS: guest checkout returns to cart after login with form draft retained');
-  await first.getByRole('button', { name: 'Turn analytics on', exact: true }).waitFor();
   await first.getByRole('button', { name: 'Turn notifications on', exact: true }).waitFor();
   assert.deepEqual(externalRequests, []);
-  // #180: with no Firebase or Sentry configuration, even switching the consent control on loads and requests nothing from them, and the orders placed later in this suite still work (they run with the same empty configuration).
-  const monitoringRequests = () => externalRequests.filter(href => /firebase|sentry|googletagmanager|google-analytics|googleapis\.com|gstatic\.com/i.test(href));
-  assert.deepEqual(monitoringRequests(), []);
-  await first.getByRole('button', { name: 'Turn analytics on', exact: true }).click();
-  await first.getByRole('button', { name: 'Turn analytics off', exact: true }).waitFor();
-  await first.getByText('Could not update analytics. Please try again.', { exact: true }).filter({ visible: true }).waitFor();
-  assert.deepEqual(monitoringRequests(), [], 'consent on without configuration makes no Firebase, Sentry or Google request');
-  assert.deepEqual(externalRequests, []);
-  await first.getByRole('button', { name: 'Turn analytics off', exact: true }).click();
-  await first.getByText('Analytics is off.', { exact: true }).filter({ visible: true }).waitFor();
-  assert.deepEqual(monitoringRequests(), []);
-  console.log('PASS: no Firebase, Sentry or Google request without configuration, with consent off or on');
+  await checkConsentSwitches(first);
+  assert.deepEqual(externalRequests, [], 'consent without provider configuration sends nothing');
+  console.log('PASS: both consent switches work independently and send nothing without provider configuration');
   assert.equal(await first.evaluate(() => window.__permissionRequests || 0), 0);
   await first.getByRole('button', { name: 'Turn notifications on', exact: true }).click();
   await first.getByText('Notifications are not available yet.', { exact: true }).filter({ visible: true }).waitFor();
@@ -349,18 +405,7 @@ const prepareCart = async (page, add = true) => {
   for (const heading of ['Restaurant', 'New order alerts on this phone', 'Privacy']) await admin.getByRole('heading', { name: heading, exact: true }).waitFor();
   const notifications = admin.getByRole('switch', { name: 'Notifications', exact: true });
   await notifications.waitFor(); assert.equal(await notifications.isChecked(), false);
-  assert.equal(await admin.getByRole('switch', { name: 'Share app usage', exact: true }).isChecked(), false);
-  // One key press is one toggle on a switch that stays enabled while it saves (Enter comes from
-  // react-native-web's press handling, Space from MarketSwitch), so a double toggle would show here.
-  const usage = admin.getByRole('switch', { name: 'Share app usage', exact: true });
-  await usage.focus(); await admin.keyboard.press('Enter');
-  await admin.waitForFunction(() => document.querySelector('[role="switch"][aria-label="Share app usage"]')?.getAttribute('aria-checked') === 'true');
-  await admin.waitForFunction(() => document.querySelector('[role="switch"][aria-label="Share app usage"]')?.getAttribute('aria-busy') !== 'true');
-  assert.equal(await usage.isChecked(), true, 'Enter toggles once');
-  await admin.keyboard.press('Space');
-  await admin.waitForFunction(() => document.querySelector('[role="switch"][aria-label="Share app usage"]')?.getAttribute('aria-checked') === 'false');
-  await admin.waitForFunction(() => document.querySelector('[role="switch"][aria-label="Share app usage"]')?.getAttribute('aria-busy') !== 'true');
-  assert.equal(await usage.isChecked(), false, 'Space toggles once');
+  await checkConsentSwitches(admin, true);
   await admin.getByText('Phone numbers, delivery fee, minimum order', { exact: true }).filter({ visible: true }).waitFor();
   await admin.getByText('Who can manage Ammu Sammu', { exact: true }).filter({ visible: true }).waitFor();
   assert.equal(await admin.getByText('Coming soon', { exact: true }).filter({ visible: true }).count(), 2, 'ring and test alert are announced');
@@ -469,6 +514,7 @@ const prepareCart = async (page, add = true) => {
           return json(joined(dishes.find(dish => dish.id === id)));
         }
         if (url.pathname === '/rest/v1/rpc/list_addresses') return json([]); // signed-in carts read saved addresses (#48)
+        if (url.pathname === '/rest/v1/rpc/customer_notification_unread_count') return json(0);
         if (url.pathname === '/rest/v1/customer_businesses') return json([]);
         if (url.pathname === '/rest/v1/profiles') return profilesUnavailable(route); // checkout reads the profile (#45): unavailable here
         throw new Error('Unhandled diet fixture: ' + request.method() + ' ' + url.pathname);
@@ -482,6 +528,10 @@ const prepareCart = async (page, add = true) => {
         assert.equal(await marks(page).count(), 3, 'the unclassified fourth dish has no mark');
       };
       if (!categoriesOnly) {
+      await page.goto(customer.url, { waitUntil: 'networkidle' });
+      await page.getByRole('button', { name: 'Add to cart', exact: true }).first().waitFor();
+      await account(page);
+      await checkConsentSwitches(page);
       await page.goto(customer.url, { waitUntil: 'networkidle' });
       await page.getByRole('button', { name: 'Add to cart', exact: true }).first().waitFor();
       await assertMarks(page);
@@ -545,6 +595,10 @@ const prepareCart = async (page, add = true) => {
       }
       await adminPage.setViewportSize({ width: 390, height: 844 });
       console.log(`PASS: ${slug} owner shell brand logo/fonts isolation and responsive bottom tabs`);
+      await sections.getByRole('button', { name: 'Settings', exact: true }).click();
+      await checkConsentSwitches(adminPage, true);
+      await sections.getByRole('button', { name: /^Orders(?:,|$)/ }).click();
+      console.log(`PASS: ${slug} customer and owner analytics and crash-report switches work independently`);
       await adminPage.getByRole('button', { name: `Details for ${historical.order_number}`, exact: true }).click();
       await assertMarks(adminPage);
       await adminPage.getByRole('button', { name: 'Back', exact: true }).click();
