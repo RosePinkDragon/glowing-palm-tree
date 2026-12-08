@@ -41,7 +41,21 @@ The static inventory's lexical method reports zero test declarations in this bro
 
 ## Profile message mutation
 
-In temporary copies of `profile-model.ts` and its test, replacing the `SESSION_CHANGED` message with the generic network-error message caused `failures give fixed friendly copy and never echo server text` to fail with the wrong and expected strings; one selected test ran and failed. Both copies were removed afterwards. This is a targeted copy mutation of user-facing error mapping, not a mutation score for the application. The unchanged source passes the test. The four changed test files have the following lexical declaration and recognized assertion call-site counts, comparing main `5b0cabd08d9389c03534e40b3cd3e600ed3263bf` with this change using the inventory script's patterns; loops and browser journeys mean these are not executed-case totals:
+In temporary copies of `profile-model.ts` and its test, replacing the `SESSION_CHANGED` message with the generic network-error message caused `failures give fixed friendly copy and never echo server text` to fail with the wrong and expected strings; one selected test ran and failed. Both copies were removed afterwards.
+
+Reproduce from the repository root (the mutation is made in the real file and always reverted; never commit it):
+
+```sh
+cd packages/ui
+trap 'git checkout -- src/profile-model.ts' EXIT
+sed -i "s|message: 'Your account changed. Check your details and try again.'|message: 'Could not reach your profile. Check your connection and try again.'|" src/profile-model.ts
+git diff --stat src/profile-model.ts # exactly one changed line
+node --import ../services/src/test-loader.mjs --test --test-isolation=none --test-name-pattern='failures give fixed friendly copy' src/profile-model.test.ts # expected failure
+```
+
+Observed with Node 22.23.4: `✖ failures give fixed friendly copy and never echo server text`, with `actual: 'Could not reach your profile. Check your connection and try again.'` and `expected: 'Your account changed. Check your details and try again.'` (1 test, 0 pass, 1 fail). The same command on the unmodified file passes (1 test, 1 pass).
+
+This is a targeted copy mutation of user-facing error mapping, not a mutation score for the application. The unchanged source passes the test. The four changed test files have the following lexical declaration and recognized assertion call-site counts, comparing main `5b0cabd08d9389c03534e40b3cd3e600ed3263bf` with this change using the inventory script's patterns; loops and browser journeys mean these are not executed-case totals:
 
 | File | Declarations before → after | Assertion call sites before → after | App CI participation |
 | --- | ---: | ---: | --- |
