@@ -8,13 +8,13 @@ This is the one ordered checklist for a web-only launch on your own Supabase pro
 
 Before you start: the customer and owners' WhatsApp sign-in screens (#50 slices B and C) are on `main`; deploy from a `main` commit that includes them, because the apps cannot sign in without them.
 
-Configure hosted Auth in the dashboard first. Before promotion set `SUPABASE_PROJECT_REF` and `SUPABASE_ACCESS_TOKEN` in the environment. The wrapper checks both configurations; the existing policy rejects enabled hooks, while the committed config disables the SMS hook needed for launch. Resolve that policy conflict before promotion; pushing config would disable the hook. Since #212 the committed `supabase/config.toml` is production-safe by default (no test OTP numbers, CAPTCHA on, the send_sms hook disabled) and the check `npm run check:hosted-auth` runs in App CI (it becomes a required gate once #215, branch protection, is configured), but the dashboard remains the source of truth for hosted Auth: the live check inspects the target project. Local fixtures are in the [appendix](#appendix-local-development-fixtures-212).
+Bootstrap hosted Auth in the dashboard before running either promotion command. Set `SUPABASE_PROJECT_REF` and `SUPABASE_ACCESS_TOKEN` in the environment on a trusted machine. For config promotion, also set `SUPABASE_AUTH_CAPTCHA_SECRET` and `SUPABASE_AUTH_HOOK_SEND_SMS_SECRET` to the real dashboard secrets. The wrapper derives the Send SMS URL from the checked project ref. App CI checks the committed configuration without credentials. Local fixtures are in the [appendix](#appendix-local-development-fixtures-212).
 
 ### 1. Create the Supabase project and push the database
 
 1. In the Supabase dashboard create a new, empty project. Note the project ref, the Project URL (**Connect**) and the publishable (or legacy `anon`) key (**Project Settings → API Keys**). Never use or expose the service-role key in Vercel.
 2. From a trusted machine: `supabase login`, then `supabase link --project-ref <project-ref>`. Check the printed ref is the new project and not another one (the two `dukan-dar` projects are unrelated Prisma databases and must never be linked).
-3. Run `npm run supabase:config-push -- --db --project-ref <project-ref>`. On an empty project this applies only `supabase/migrations/20261117000000_baseline.sql` (schema, no data). Do not use `supabase/seed.sql`; it is demonstration data. Unverified CLI behavior: the CLI may complain that `SUPABASE_AUTH_CAPTCHA_SECRET` (or another `env()` value in `supabase/config.toml`) is not set; if so, export a placeholder value for that one command only. `db push` and `functions deploy` do not push Auth config.
+3. Set up the hosted Auth settings in step 4 before the migration preflight. Deploy the Send SMS function in step 2 before enabling its hook. Then run `npm run supabase:config-push -- --db --project-ref <project-ref>`. On an empty project this applies only `supabase/migrations/20261117000000_baseline.sql` (schema, no data). Do not use `supabase/seed.sql`; it is demonstration data. Unverified CLI behavior: the CLI may complain that `SUPABASE_AUTH_CAPTCHA_SECRET` (or another `env()` value in `supabase/config.toml`) is not set; if so, export a placeholder value for that one command only. `db push` and `functions deploy` do not push Auth config.
 4. Create the two businesses and set kitchen points and the 12 km delivery radius with the SQL in [Supabase and launch data](#supabase-and-launch-data), step 5. `order_prefix` cannot be changed afterwards. Leave `ordering_enabled` false until the staging checks in step 9 pass, then enable ordering per business (**confirm in dashboard** or SQL editor; this is the existing owner setting).
 5. Migrations are now forward-only: see [Migration policy](#migration-policy-frozen). Any later schema change is a new timestamped file.
 
@@ -52,7 +52,7 @@ Not part of the web launch (native push is tracked in #54): the Firebase secrets
 
 ### 4. Hosted Auth settings (dashboard only)
 
-1. Authentication → Hooks → **Send SMS**: HTTPS, the URL of `send-sms-hook`, generate the secret and store it as `SEND_SMS_HOOK_SECRET` immediately; enable the hook in that same sitting.
+1. Authentication → Hooks → **Send SMS**: use `https://<project-ref>.supabase.co/functions/v1/send-sms-hook`, generate the secret and store it as `SEND_SMS_HOOK_SECRET` immediately; enable the hook in that same sitting.
 2. Authentication → Providers → **Phone**: enable; SMS OTP expiry **600** seconds, length 6, resend interval (`max_frequency`) **30** seconds. Keep the project SMS rate limit modest.
 3. Authentication → Bot and Abuse Protection: enable CAPTCHA with **Turnstile** and the secret, at the same time as setting `EXPO_PUBLIC_TURNSTILE_SITE_KEY` in all four Vercel projects (step 7). If only one side is set, every login-code request fails.
 4. Authentication → URL Configuration: Site URL and the four exact production domain roots as Redirect URLs, no broad wildcards.
@@ -177,7 +177,10 @@ Do these on the deployed domains before enabling ordering for real customers. Us
 3. An owner's number receives a code in the owners' app; a non-owner number sees the identical screen and no message appears in the MSG91 log.
 4. A number that is not on WhatsApp gets the "could not deliver" error (customer only).
 5. CAPTCHA works: with it on, a request without a valid token is refused and a normal one succeeds.
-5a. One-time manual verification of the hosted project's Auth settings (#212; evidence goes to #64 hosted provider setup and the #15 release gate; not done yet because no hosted project exists): in the dashboard confirm there are **no test OTP numbers** (Authentication → Providers → Phone), **CAPTCHA is on** with the real Turnstile secret, the send_sms hook points at the project's own `send-sms-hook` function, and the Site URL and redirect URLs are the intended production domains only (https, no localhost). Record who checked, when and the project ref. For any config promotion use `npm run supabase:config-push -- --project-ref <project-ref>` after resolving the hook policy conflict above; use the `--db` variant for migrations.
+5a. Verify hosted Auth once on the authorized project in [#295](https://github.com/RosePinkDragon/glowing-palm-tree/issues/295). In the dashboard confirm that there are **no test OTP numbers**, **CAPTCHA is on** with the real Turnstile secret, and the Site URL and redirect URLs are the intended HTTPS production domains. Confirm that **Send SMS** is the only enabled Auth hook, points to `https://<project-ref>.supabase.co/functions/v1/send-sms-hook`, and has a secret matching the function's `SEND_SMS_HOOK_SECRET`. Use `npm run check:hosted-auth:live` for the read-only check and `npm run supabase:config-push -- --project-ref <project-ref>` for config promotion. Use the wrapper's `--db` variant for migrations. Record who checked, when, and the project ref in the owner evidence for #295, #64 and #15. Record secret presence only.
+
+   The Management API must return `sms_test_otp`, `security_captcha_enabled`, `security_captcha_provider`, `security_captcha_secret`, `site_url`, `uri_allow_list`, `hook_send_sms_uri`, and `hook_send_sms_secrets`. It must also return `hook_<name>_enabled` for `send_sms`, `custom_access_token`, `mfa_verification_attempt`, `password_verification_attempt`, `send_email`, `before_user_created`, and `after_user_created`. Missing fields, wrong types, and unrecognized `hook_` fields block promotion. Null means unset. An unset test OTP setting is safe, and unset hook flags count as disabled. The Site URL must be HTTPS, and CAPTCHA and Send SMS must be enabled and have their required settings present. Secret checks accept a nonempty redacted value. Confirm in #295 whether the API returns redacted or absent secret values for the authorized project, and verify the configured secrets match in the dashboard and function settings. Record field names and presence only.
+
 6. Place an order end to end on each brand (Ammu Sammu and Kokani Dine Inn): sign in, add to cart, checkout inside the delivery area, see it in that brand's admin app, move it through the order statuses. Confirm an address outside 12 km is refused.
 7. Inspect `/firebase-messaging-worker.js` on each domain for the revalidating `Cache-Control` header.
 8. For each brand, an owner uploads a dish photo in the owners' app and it appears on the customer menu.
@@ -369,7 +372,7 @@ Set these as Supabase Edge Function secrets from a trusted machine (`supabase se
 1. Deploy: `supabase functions deploy send-sms-hook` and `supabase functions deploy request-owner-code` (both have JWT verification
    off in `supabase/config.toml`; each authenticates itself). If the CLI complains that `SUPABASE_AUTH_CAPTCHA_SECRET` or another
    `env()` value is missing, export a placeholder for that command only (unverified CLI behavior; this command does not push Auth config).
-2. Authentication → **Hooks** → Send SMS: HTTPS, the URL of `send-sms-hook`, generate the secret, and store it as `SEND_SMS_HOOK_SECRET`.
+2. Authentication → **Hooks** → Send SMS: use `https://<project-ref>.supabase.co/functions/v1/send-sms-hook`, generate the secret, and store it as `SEND_SMS_HOOK_SECRET`.
    **Enable the hook and store the secret in the same sitting**: a hook that is enabled before the function has its secret (or a secret
    that no longer matches) makes every code request fail. Auth signs every call (Standard Webhooks) and the function rejects anything unsigned or older than five minutes.
 3. Authentication → Providers → **Phone**: enable it. No SMS provider is needed with the hook. Set **SMS OTP expiry to 600**
@@ -379,8 +382,8 @@ Set these as Supabase Edge Function secrets from a trusted machine (`supabase se
    `EXPO_PUBLIC_TURNSTILE_SITE_KEY`, see provider setup step 4). The customer screens send a token with each code request. Auth skips its own CAPTCHA check for the service-role call that `request-owner-code`
    makes, because that function has already verified the token itself.
 5. `supabase/config.toml` carries the same settings in a production-safe form (OTP expiry 600, resend interval 30 seconds, CAPTCHA on with
-   `env(SUPABASE_AUTH_CAPTCHA_SECRET)`, no test numbers, the send_sms hook disabled). The local-only values (two fictional test numbers that skip the hook
-   and accept `123456`, CAPTCHA off, the local hook address) are in `supabase/config.local.toml` and reach only a generated, git-ignored local
+   `env(SUPABASE_AUTH_CAPTCHA_SECRET)`, no test numbers, and only the Send SMS hook enabled with an environment-provided URL and secret). The local-only values (two fictional test numbers that skip the hook
+   and accept `123456`, CAPTCHA off, Send SMS disabled) are in `supabase/config.local.toml` and reach only a generated, git-ignored local
    workdir. Configure hosted Auth in the dashboard and use the checked wrapper for promotion. For local functions, put
    `OWNER_CODE_CAPTCHA=off` (or a Turnstile test secret) in the untracked env file.
 6. Verify on staging before launch: a customer code arrives and logs in a new number; a number that is not on WhatsApp gets the
@@ -771,15 +774,15 @@ No screens in this slice; one migration (`20261126200000_opening_hours.sql`), se
 
 The committed `supabase/config.toml` is what any tool reading this repository sees, so it carries only production-safe values. Local fixtures
 live in `supabase/config.local.toml`: test numbers `919999900001` and `919999900002` that accept `123456` and skip the hook, CAPTCHA off, and the
-send_sms hook enabled at `host.docker.internal`. To run the local stack with them:
+Send SMS disabled. To run the local stack with them:
 
 1. Put `SUPABASE_AUTH_HOOK_SEND_SMS_SECRET=v1,whsec_<base64>` in `supabase/.env.local` (git-ignored). Pass the same value as `SEND_SMS_HOOK_SECRET` to `supabase functions serve --env-file`.
 2. `npm run supabase:local-config` merges the overlay over the committed file into `.supabase-local/supabase/config.toml` (git-ignored, with a "GENERATED, LOCAL ONLY" header) and links `migrations`, `functions`, `seed.sql` and `.env.local` beside it.
 3. `supabase start --workdir .supabase-local` (confirm your CLI supports `--workdir` with `supabase start --help`; unverified here, and CI does not run the CLI).
 
 Never link or push the generated workdir. `npm run check:hosted-auth` runs in App CI and fails if the committed config: has entries in
-`[auth.sms.test_otp]`; does not enable CAPTCHA with `env(SUPABASE_AUTH_CAPTCHA_SECRET)`; enables any `[auth.hook.*]` (the send_sms hook must be
-`enabled = false`); sets `site_url` or `additional_redirect_urls` to a non-https, localhost, 127.x or `host.docker.internal` value; or uses TOML
+`[auth.sms.test_otp]`; does not enable CAPTCHA with `env(SUPABASE_AUTH_CAPTCHA_SECRET)`; enables any hook other than Send SMS, or omits the enabled Send SMS hook with its target-specific
+URI and secret references; sets `site_url` or `additional_redirect_urls` to a non-https, localhost, 127.x or `host.docker.internal` value; or uses TOML
 this strict checker does not understand (multi-line or single-quoted strings, inline tables, dotted keys, `[[arrays]]`, duplicates, reserved names).
 The committed check inspects the file only; the live check inspects the target Auth settings. Manual verification is covered by launch
 step 5a. It is a required merge gate only once branch protection (#215) is configured.

@@ -26,8 +26,8 @@ test('rejects a literal CAPTCHA secret without echoing it', () => {
   const problems = rejected(committed.replace('env(SUPABASE_AUTH_CAPTCHA_SECRET)', 'literal-secret-value'), /secret must be/);
   assert.ok(!problems.join(' ').includes('literal-secret-value'));
 });
-test('rejects an enabled send_sms hook', () => rejected(committed.replace('[auth.hook.send_sms]\nenabled = false', '[auth.hook.send_sms]\nenabled = true'), /must be disabled/));
-test('rejects any other enabled auth hook', () => rejected(committed + '\n[auth.hook.custom_access_token]\nenabled = true\nuri = "https://x.example.com/h"\n', /must be disabled/));
+test('rejects a disabled send_sms hook', () => rejected(committed.replace('[auth.hook.send_sms]\nenabled = true', '[auth.hook.send_sms]\nenabled = false'), /must be enabled/));
+test('rejects any other enabled auth hook', () => rejected(committed + '\n[auth.hook.custom_access_token]\nenabled = true\nuri = "https://x.example.com/h"\n', /custom_access_token/));
 test('rejects a trailing text after a value', () => rejected(committed.replace('"env(SUPABASE_AUTH_CAPTCHA_SECRET)"', '"env(SUPABASE_AUTH_CAPTCHA_SECRET)" garbage'), /strict parser/));
 
 test('rejects a multi-line """ string decoy that re-opens [auth.captcha]', () => {
@@ -70,7 +70,7 @@ test('local overlay yields the fixtures, hook and CAPTCHA off, and fails the hos
   assert.deepEqual({ ...merged.auth.sms.test_otp }, { 919999900001: '123456', 919999900002: '123456' });
   assert.equal(merged.auth.captcha.enabled, false);
   assert.equal(merged.auth.captcha.secret, 'env(SUPABASE_AUTH_CAPTCHA_SECRET)');
-  assert.equal(merged.auth.hook.send_sms.enabled, true);
+  assert.equal(merged.auth.hook.send_sms.enabled, false);
   assert.match(merged.auth.hook.send_sms.uri, /^http:\/\/host\.docker\.internal:54321\//);
   assert.equal(merged.auth.sms.otp_expiry, 600);
   assert.ok(text.startsWith('# GENERATED, LOCAL ONLY. Do not link or push this workdir.\n'));

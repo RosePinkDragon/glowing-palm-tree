@@ -59,14 +59,14 @@ export function parseToml(text) {
     if (!pair) fail();
     const key = name(pair[1]);
     if (key in table) fail();
-    table[key] = value(pair[2]);
+    try { table[key] = value(pair[2]); } catch { fail(); }
   });
   return root;
 }
 
 // Parse the committed file, then apply the shared policy.
-export function checkHostedAuthConfig(text) {
-  try { return checkAuthRules(parseToml(text).auth ?? {}); }
+export function checkHostedAuthConfig(text, { projectRef } = {}) {
+  try { return checkAuthRules(parseToml(text).auth ?? {}, { projectRef }); }
   catch (error) { return [error.message]; }
 }
 
@@ -116,7 +116,7 @@ if (invoked) {
   if (mode === 'check') {
     const problems = checkHostedAuthConfig(readFileSync(file ? resolve(file) : join(REPO_ROOT, 'supabase/config.toml'), 'utf8'));
     if (problems.length) { console.error(`Unsafe committed supabase/config.toml:\n- ${problems.join('\n- ')}`); process.exit(1); }
-    console.log('Committed supabase/config.toml is production-safe (no test OTPs, CAPTCHA on, hooks disabled).');
+    console.log('Committed supabase/config.toml is production-safe (no test OTPs, CAPTCHA on, only Send SMS enabled).');
   } else if (mode === 'local') {
     console.log(`Generated ${generateLocalWorkdir()}\nRun: supabase start --workdir .supabase-local`);
   } else { console.error('Usage: hosted-auth-config.mjs check [file] | local'); process.exit(2); }
