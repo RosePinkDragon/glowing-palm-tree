@@ -1,0 +1,61 @@
+{
+  "$comment": "Single source of truth for which browser journey runs in which Browser QA shard (#206). Every executable file in tests/browser must appear here exactly once as a shard journey, a helper or a documented manual-only script, or `npm run check:browser-journeys` fails. To add a journey, add one line to the shard it should run in. `scripts/browser-journeys.mjs run <shard>` runs a shard in CI.",
+  "shards": {
+    "smoke": [
+      { "script": "tests/browser/smoke.mjs", "args": ["--without-standalone-journeys"] },
+      "tests/browser/quick-checkout187.mjs",
+      "tests/browser/delete-account51.mjs",
+      "tests/browser/delete-account-web51.mjs"
+    ],
+    "account-owner": [
+      "tests/browser/account.mjs",
+      "tests/browser/addresses48.mjs",
+      "tests/browser/closed58.mjs",
+      "tests/browser/owner-menu.mjs",
+      "tests/browser/owner48.mjs",
+      "tests/browser/owner53name.mjs",
+      "tests/browser/owner58.mjs",
+      "tests/browser/owner60.mjs"
+    ],
+    "telemetry": [
+      { "script": "scripts/check-telemetry-privacy.mjs", "args": ["--negative-control"], "env": { "TELEMETRY_BRAND": "ammu-sammu" } },
+      { "script": "scripts/check-telemetry-privacy.mjs", "args": ["--negative-control"], "env": { "TELEMETRY_BRAND": "kokani-dine-inn" } }
+    ],
+    "cart-photos": [
+      "tests/browser/cart.mjs",
+      "tests/browser/photos.mjs",
+      "tests/browser/customer-offers182.mjs",
+      "tests/browser/states57.mjs",
+      "tests/browser/hours253.mjs"
+    ],
+    "brand-menu-kokani-checkout": [
+      "tests/browser/brand39.mjs",
+      "tests/browser/menu39.mjs",
+      "tests/browser/kokani39.mjs",
+      "tests/browser/checkout48.mjs",
+      "tests/browser/sample-dish201.mjs",
+      "tests/browser/checkout-signin213.mjs",
+      "tests/browser/checkout-me45.mjs",
+      "tests/browser/stale-identity207.mjs"
+    ],
+    "inbox-leave": [
+      "tests/browser/cart-undo204.mjs",
+      "tests/browser/inbox55.mjs",
+      "tests/browser/profile45.mjs",
+      "tests/browser/leave52.mjs",
+      "tests/browser/otp50.mjs",
+      "tests/browser/owner-otp50.mjs",
+      "tests/browser/owner-offers182.mjs",
+      "tests/browser/dish-title203.mjs",
+      "tests/browser/discard-confirm200.mjs",
+      "tests/browser/owner-hours253.mjs",
+      "tests/browser/owner-members59.mjs"
+    ]
+  },
+  "helpers": {
+    "tests/browser/dish-sheet.mjs": "Shared dish-sheet assertions imported by dish-title203, kokani39, menu39 and photos; no entry point of its own.",
+    "tests/browser/offer-mocks.mjs": "Shared offer RPC fixture imported by several journeys; no entry point of its own.",
+    "tests/browser/otp-login.mjs": "Shared OTP sign-in fixtures imported by several journeys; no entry point of its own."
+  },
+  "manual": {}
+}
