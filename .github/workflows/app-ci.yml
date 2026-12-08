@@ -115,6 +115,9 @@ jobs:
       # Every Node test suite (packages, config, scripts and .github/scripts) runs once, with coverage. Report only.
       - name: Node tests with coverage
         run: npm run coverage
+      # Fails when a tests/browser journey exists that no Browser QA shard runs, or the manifest and matrix disagree (#206).
+      - name: Every browser journey is assigned to a shard
+        run: npm run check:browser-journeys
       - name: Committed Supabase config is production-safe (#212)
         run: npm run check:hosted-auth
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -178,47 +181,15 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        # Which journeys each shard runs lives in tests/browser/journeys.json (#206), not here. Add a shard by naming it
+        # here and in the manifest; `npm run check:browser-journeys` fails if the two lists differ or a journey file is unlisted.
         include:
           - shard: smoke
-            commands: |
-              npm run test:browser
-              node tests/browser/quick-checkout187.mjs
-              node tests/browser/delete-account51.mjs
-              node tests/browser/delete-account-web51.mjs
+          - shard: account-owner
           - shard: telemetry
-            commands: |
-              TELEMETRY_BRAND=ammu-sammu node scripts/check-telemetry-privacy.mjs --negative-control
-              TELEMETRY_BRAND=kokani-dine-inn node scripts/check-telemetry-privacy.mjs --negative-control
           - shard: cart-photos
-            commands: |
-              node tests/browser/cart.mjs
-              node tests/browser/photos.mjs
-              node tests/browser/customer-offers182.mjs
-              node tests/browser/states57.mjs
-              node tests/browser/hours253.mjs
           - shard: brand-menu-kokani-checkout
-            commands: |
-              node tests/browser/brand39.mjs
-              node tests/browser/menu39.mjs
-              node tests/browser/kokani39.mjs
-              node tests/browser/checkout48.mjs
-              node tests/browser/sample-dish201.mjs
-              node tests/browser/checkout-signin213.mjs
-              node tests/browser/checkout-me45.mjs
-              node tests/browser/stale-identity207.mjs
           - shard: inbox-leave
-            commands: |
-              node tests/browser/cart-undo204.mjs
-              node tests/browser/inbox55.mjs
-              node tests/browser/profile45.mjs
-              node tests/browser/leave52.mjs
-              node tests/browser/otp50.mjs
-              node tests/browser/owner-otp50.mjs
-              node tests/browser/owner-offers182.mjs
-              node tests/browser/dish-title203.mjs
-              node tests/browser/discard-confirm200.mjs
-              node tests/browser/owner-hours253.mjs
-              node tests/browser/owner-members59.mjs
     env:
       EXPO_PUBLIC_SUPABASE_URL: https://market-fixture.supabase.co
       EXPO_PUBLIC_SUPABASE_ANON_KEY: sb_publishable_fixture_only
@@ -234,7 +205,7 @@ jobs:
           name: web-builds
           path: apps
       - name: Run ${{ matrix.shard }} suites
-        run: ${{ matrix.commands }}
+        run: node scripts/browser-journeys.mjs run ${{ matrix.shard }}
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:

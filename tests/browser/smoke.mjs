@@ -6,6 +6,9 @@ import { offerRpcMock } from './offer-mocks.mjs';
 import { otpSignIn, ownerOtpSignIn, profilesUnavailable } from './otp-login.mjs';
 
 const categoriesOnly = process.argv.includes('--categories');
+// Browser QA runs these standalone journeys as their own shard (tests/browser/journeys.json, #206); the flag stops smoke repeating them.
+const withoutStandaloneJourneys = process.argv.includes('--without-standalone-journeys');
+const standaloneJourneys = !categoriesOnly && !withoutStandaloneJourneys;
 // Ammu Sammu's photo grid (#39) adds category headings (level 2) around the dish headings (level 3); Kokani's a la carte list has category headings at level 3 and dishes at level 4.
 const dishHeadingsFor = slug => ({ level: slug === 'ammu-sammu' ? 3 : 4 });
 const trackingOnly = process.argv.includes('--tracking');
@@ -1093,11 +1096,9 @@ const prepareCart = async (page, add = true) => {
   }
 } finally { await context?.close(); await browser?.close(); await customerServer?.close(); await adminServer?.close(); }
 
-if (!categoriesOnly) await import('./account.mjs');
-if (!categoriesOnly) await import('./addresses48.mjs');
-if (!categoriesOnly) await import('./closed58.mjs');
-if (!categoriesOnly) await import('./owner-menu.mjs');
-if (!categoriesOnly) { await import('./owner58.mjs'); await import('./owner48.mjs'); await import('./owner60.mjs'); await import('./owner53name.mjs'); }
+if (standaloneJourneys) {
+  for (const journey of ['account', 'addresses48', 'closed58', 'owner-menu', 'owner58', 'owner48', 'owner60', 'owner53name']) await import(`./${journey}.mjs`);
+}
 
 }
 if (!categoriesOnly) await tracking47();
