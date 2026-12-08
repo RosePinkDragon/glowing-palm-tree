@@ -165,7 +165,6 @@ try {
         let settled = -1; for (let i = 0; i < 40 && settled !== state.businesses; i++) { settled = state.businesses; await new Promise(resolve => setTimeout(resolve, 600)); } // the reload that follows a refusal finishes
         await new Promise(resolve => setTimeout(resolve, 1500));
         assert.equal(state.businesses, settled, `the restaurant is not re-read over and over (${settled - loads} reads after the refusal, then none)`);
-        assert.equal(state.businesses, settled, `the restaurant is not re-read over and over (${settled - loads} reads after the refusal, then none)`);
         await u.notice().waitFor(); assert.equal(await u.button('Place order').isDisabled(), true);
         assert.equal(state.placed.length, 1, 'nothing is resent'); assert.equal((await u.saved()).lines.length, 1, 'the cart is kept');
         assert.equal(await visible(page.getByText(/Please check your details and try again/)).count(), 0);
@@ -176,10 +175,15 @@ try {
       {
         state.outside = true; state.quotes = 0;
         const { context, page } = await open('12:00:00', { signedIn: true }), u = ui(page);
+        const refusedQuote = page.waitForResponse(response => new URL(response.url()).pathname === '/rest/v1/rpc/quote_order' && response.status() === 409);
+        void refusedQuote.catch(() => {}); // a preceding failure still cleans up without a dangling rejection
         await u.add().first().click(); await u.cart().click();
+        await page.waitForURL(/\/cart\/?$/); // the closed notice must belong to the checkout, not the outgoing menu
+        await refusedQuote;
         await u.notice().waitFor(); assert.ok(state.quotes >= 1, 'the cart asked for a quote');
         assert.equal(await visible(page.getByText(/Couldn.t check your offer/)).count(), 0);
         await visible(page.getByText('₹100', { exact: false })).first().waitFor();
+        await eventually(async () => await u.button('Place order').isDisabled());
         assert.equal(await u.button('Place order').isDisabled(), true);
         await context.close(); state.outside = false;
       }

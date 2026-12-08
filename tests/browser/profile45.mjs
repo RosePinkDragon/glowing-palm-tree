@@ -3,7 +3,7 @@ import { mkdir } from 'node:fs/promises';
 import { chromium } from 'playwright';
 import { serveWeb } from '../../scripts/serve-web.mjs';
 import { offerRpcMock } from './offer-mocks.mjs';
-import { otpSignIn, profileFixture } from './otp-login.mjs';
+import { answerProfile, otpSignIn, profileFixture } from './otp-login.mjs';
 
 // #45 customer profile, both brands: the required "What's your name?" step after sign-in (once per account, shared by both apps because it
 // is stored on the server), Edit profile (validation, save, retry and error states, focus) and the verified phone shown read-only.
@@ -59,7 +59,13 @@ async function run(slug, brand) {
   const shot = async name => { await page.waitForTimeout(500); await page.screenshot({ path: `${shots}/${slug}-${name}.png`, fullPage: true }); };
   const focused = () => page.evaluate(() => document.activeElement?.getAttribute('aria-label') ?? document.activeElement?.textContent ?? '');
   const signIn = async user => { await button('Account').click(); await otpSignIn(page, { email: user.email }); };
-  const signOut = async () => { await button('Account').click(); await button('Log out').first().click(); await button('Account').waitFor(); };
+  const signOut = async () => {
+    await button('Account').click();
+    const dialog = visible(page.getByRole('dialog')); await dialog.waitFor();
+    await dialog.getByRole('button', { name: 'Account options', exact: true }).click();
+    await dialog.getByRole('button', { name: 'Log out', exact: true }).first().click();
+    await button('Account').waitFor();
+  };
   const openEditProfile = async () => { await button('Account').click(); await button('Account options').click(); await button('Edit profile').click(); };
   const writes = () => profiles.writes.map(write => write.body);
   // Profile requests in flight, so a test can wait for the reads to finish instead of sleeping (#265 review).
@@ -68,11 +74,24 @@ async function run(slug, brand) {
   // Settled: nothing in flight and the count unchanged over several frames.
   const readsSettled = async () => { let last = -1, steady = 0; while (steady < 4) { await page.evaluate(() => new Promise(frame => requestAnimationFrame(() => requestAnimationFrame(frame)))); if (inFlight === 0 && profileReads === last) steady++; else steady = 0; last = profileReads; } return profileReads; };
   // Samples the screen (text and field values) for a name, so a flash of it between renders is caught too.
+  // Opens the account drawer by re-clicking Account until the named heading is really showing (the button does nothing until the stored session is restored), capped (#276).
+  const openDrawer = async title => {
+    for (let attempt = 0; attempt < 12; attempt++) {
+      await button('Account').click();
+      if (await page.getByRole('dialog').getByRole('heading', { name: title, exact: true }).waitFor({ timeout: 1500 }).then(() => true, () => false)) return;
+    }
+    throw new Error(`The account drawer did not open (${title})`);
+  };
+  // Runs `action`, then waits for the profile read it triggers to be answered and for the reads to settle, so a "nothing appears" check has a real window tied to the network.
+  const afterProfileRead = async action => {
+    const answered = page.waitForResponse(response => new URL(response.url()).pathname === '/rest/v1/profiles' && response.request().method() === 'GET'); void answered.catch(() => {});
+    await action(); await answered; await page.waitForLoadState('networkidle'); await readsSettled();
+  };
   const watchFor = name => page.evaluate(secret => { window.__seen = false; clearInterval(window.__watch); window.__watch = setInterval(() => { if ((document.body.innerText + Array.from(document.querySelectorAll('input')).map(input => input.value).join(' ')).includes(secret)) window.__seen = true; }, 10); }, name);
   const seen = () => page.evaluate(() => window.__seen);
   // The account drawer's header (#45 slice 2b): the canonical profile name (never user_metadata), the formatted verified phone and the initials.
   const drawer = async (title, initials, phone = '+91 98765 43210') => {
-    await button('Account').click(); await page.getByRole('dialog').getByRole('heading', { name: title, exact: true }).waitFor();
+    await openDrawer(title);
     await text(phone).waitFor(); assert.equal(await page.getByTestId('account-avatar').filter({ visible: true }).innerText(), initials, `avatar initials for ${title}`);
     const body = await page.locator('body').innerText(); assert.equal(body.includes('Stale Metadata Name'), false, 'user_metadata is never shown');
     return body;
@@ -112,7 +131,7 @@ async function run(slug, brand) {
     await drawer('Asha Patil', 'AP'); await shot('drawer-390'); await closeDrawer();
 
     // 2. Once per account: signing out and in again, in this app or in the other (same server record), does not ask again.
-    await signOut(); await signIn(users[0]); await page.waitForTimeout(800);
+    await signOut(); await afterProfileRead(() => signIn(users[0]));
     assert.equal(await stepTitle().count(), 0, 'a saved name is never asked for again');
 
     // 3. Edit profile: the saved name, the verified phone (read-only) and a Change number that is not available yet.
@@ -170,24 +189,49 @@ async function run(slug, brand) {
     // 5b. Same page, no reload: sign out A, sign in B whose profile is unavailable, then delayed. A's name is never on screen, drawer open or not.
     await signOut(); await watchFor('Meera'); profiles.mode = 'unavailable'; await signIn(users[2]); // watching starts once A is signed out (the drawer shows A's name while A signs out)
     await drawer('Your account', '', '+91 90000 11111'); await closeDrawer(); await readsSettled(); assert.equal(await seen(), false, 'unavailable profile: the previous account\'s name never showed');
-    await signOut(); profiles.mode = 'live'; profiles.delay = 1500; profiles.names[users[2].id] = 'Neha Rao'; await watchFor('Meera'); await signIn(users[2]);
-    await button('Account').click(); await page.getByRole('dialog').getByRole('heading', { name: 'Neha Rao', exact: true }).waitFor(); // the drawer is neutral until the slow read lands
-    assert.equal(await seen(), false, 'delayed profile: the previous account\'s name never showed'); await closeDrawer();
-    profiles.delay = 0; delete profiles.names[users[2].id]; await signOut(); await signIn(users[1]); await readsSettled();
+    await signOut(); profiles.mode = 'live'; profiles.names[users[2].id] = 'Neha Rao'; await watchFor('Meera');
+    let releaseRead;
+    const heldRead = new Promise(resolve => { releaseRead = resolve; });
+    const profilePath = url => url.pathname === '/rest/v1/profiles';
+    const isNextRead = request => {
+      if (!isProfile(request)) return false;
+      const token = request.headers().authorization?.replace('Bearer ', '');
+      return !!token?.includes('.') && JSON.parse(Buffer.from(token.split('.')[1], 'base64url').toString()).sub === users[2].id;
+    };
+    const holdNextRead = async route => {
+      if (!isNextRead(route.request())) return route.fallback();
+      await heldRead; return answerProfile(profiles, route);
+    };
+    await page.route(profilePath, holdNextRead);
+    try {
+      const started = page.waitForRequest(isNextRead);
+      const answered = page.waitForResponse(response => isNextRead(response.request()));
+      void started.catch(() => {}); void answered.catch(() => {}); // preserve failure on await without leaking rejections during cleanup
+      await signIn(users[2]); await started;
+      await page.waitForURL(url => !/\/login\/?$/.test(url.pathname));
+      await openDrawer('Your account');
+      const dialog = visible(page.getByRole('dialog'));
+      await dialog.getByText('+91 90000 11111', { exact: true }).waitFor();
+      assert.equal(await seen(), false, 'the previous account is not shown while the new profile read is held');
+      releaseRead(); assert.equal((await answered).status(), 200);
+      await dialog.getByRole('heading', { name: 'Neha Rao', exact: true }).waitFor();
+      assert.equal(await seen(), false, 'delayed profile: the previous account\'s name never showed'); await closeDrawer();
+    } finally { releaseRead(); await page.unroute(profilePath, holdNextRead); }
+    delete profiles.names[users[2].id]; await signOut(); await signIn(users[1]); await readsSettled();
 
     // 6. A restored session (a cold start) is never interrupted by the step, and Edit profile offers the empty field to fill.
-    delete profiles.names[users[1].id]; await page.goto(server.url, { waitUntil: 'networkidle' }); await page.waitForTimeout(800);
+    delete profiles.names[users[1].id]; await page.goto(server.url, { waitUntil: 'networkidle' }); await readsSettled(); // a restored session may not read at all: wait for the network to go quiet and the read count to hold steady
     assert.equal(await stepTitle().count(), 0, 'a restored session is not interrupted');
     await drawer('Your account', '', '+91 91234 56780'); await closeDrawer(); // no name saved: neutral, not the previous account's and not user_metadata
     await openEditProfile(); await field('Full name').waitFor(); assert.equal(await field('Full name').inputValue(), '');
 
     // 7. A slow profile read that finishes after sign-out never opens the step for the signed-out visitor.
-    await page.goto(server.url, { waitUntil: 'networkidle' }); await signOut(); profiles.delay = 1500; await signIn(users[2]);
-    await button('Sign out').click(); await button('Get code').waitFor(); await page.waitForTimeout(2200);
+    await page.goto(server.url, { waitUntil: 'networkidle' }); await signOut(); profiles.delay = 1500;
+    await afterProfileRead(async () => { await signIn(users[2]); await button('Sign out').click(); await button('Get code').waitFor(); }); // the late answer (1.5 s) is awaited, then the network settles
     assert.equal(await stepTitle().count(), 0, 'a late answer for the previous account is dropped'); profiles.delay = 0;
     // 8. A failed first read after sign-in is not "no name": a later Retry must not pop the required step.
     profiles.mode = 'unavailable'; await page.goto(server.url, { waitUntil: 'networkidle' });
-    await signIn(users[2]); await page.waitForTimeout(800); assert.equal(await stepTitle().count(), 0, 'a failed read never shows the name step');
+    await afterProfileRead(() => signIn(users[2])); assert.equal(await stepTitle().count(), 0, 'a failed read never shows the name step');
     await drawer('Your account', '', '+91 90000 11111'); await closeDrawer();
     await openEditProfile(); await text("We couldn't load your profile").waitFor(); profiles.mode = 'live'; await button('Retry').click(); await field('Full name').waitFor();
     assert.equal(await field('Full name').inputValue(), ''); assert.equal(await stepTitle().count(), 0, 'Retry after a failed first read does not pop the name step');
@@ -250,8 +294,10 @@ async function isolation(first, second) {
     assert.equal(await stored(pageB, b), null, `${b} has no session just because ${a} has`); await signedOut(pageB, b);
     assert.equal(await stored(pageA, a), users[0].id, `${a} keeps its session while ${b} is opened`);
     // Signing in to the second app is a separate sign-in; the name saved in the first is not asked for again.
-    const other = tools(pageB); await other.button('Account').click(); await otpSignIn(pageB, { email: users[0].email });
-    await pageB.waitForTimeout(1000); await other.button('Account').click(); await other.button('Log out').first().waitFor();
+    const other = tools(pageB); const answeredB = pageB.waitForResponse(response => new URL(response.url()).pathname === '/rest/v1/profiles' && response.request().method() === 'GET'); void answeredB.catch(() => {});
+    await other.button('Account').click(); await otpSignIn(pageB, { email: users[0].email }); await answeredB; await pageB.waitForLoadState('networkidle'); // the name read has finished, so "asked again" would already show
+    for (let attempt = 0; attempt < 12; attempt++) { await other.button('Account').click(); if (await other.button('Log out').first().waitFor({ timeout: 1500 }).then(() => true, () => false)) break; } // re-click until the drawer is really open (#276)
+    await other.button('Log out').first().waitFor();
     assert.equal(await visible(pageB.getByRole('heading', { name: "Welcome! What's your name?", exact: true })).count(), 0, 'the name is asked once per account, not once per app');
     assert.equal(await stored(pageB, b), users[0].id); assert.equal(await stored(pageA, a), users[0].id);
     // The reverse: signing out of the second app leaves the first signed in (after a reload), and the other way round.
