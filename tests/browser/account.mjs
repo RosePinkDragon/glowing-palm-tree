@@ -3,6 +3,7 @@ import { mkdir } from 'node:fs/promises';
 import { chromium } from 'playwright';
 import { serveWeb } from '../../scripts/serve-web.mjs';
 import { offerRpcMock } from './offer-mocks.mjs';
+import { openDrawerOn } from './drawer.mjs';
 import { otpSignIn, profileFixture } from './otp-login.mjs';
 
 // Actual exports → installed SDK → deterministic scoped HTTP fixture → drawer/detail.
@@ -360,7 +361,7 @@ async function reorderScenarios({ page, context, server, slug, item, rows, fixtu
   await page.evaluate(() => { window.__delayCartEvents = false; });
   // Logout while a fresh-menu fetch is outstanding cannot resurrect the old account's cart.
   const identityGate = heldMenu(); await reorder(); await identityGate.pending;
-  await other.getByRole('button', { name: 'Account', exact: true }).click();
+  await openDrawerOn(other, 'Account options');
   await other.getByRole('button', { name: 'Account options', exact: true }).click(); await other.getByRole('button', { name: 'Log out', exact: true }).first().click();
   identityGate.release(); await page.getByRole('heading', { name: 'Reorder', exact: true }).waitFor({ state: 'hidden' });
   await page.waitForFunction(key => JSON.parse(localStorage.getItem(key)).ownerId === null, key);
