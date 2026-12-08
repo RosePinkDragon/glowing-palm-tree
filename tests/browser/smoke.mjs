@@ -66,6 +66,18 @@ async function checkConsentSwitches(page, useEnter = false) {
   await page.waitForTimeout(500);
   await waitReady('Usage analytics', false);
   await waitReady('Crash reports', false);
+  if (useEnter) return; // the owner app reaches Settings another way; the customer app covers the migration read
+  // With no v2 record, a seeded old {analytics:true} record is migrated once on load: both switches come up on.
+  await page.evaluate(v2Key => {
+    localStorage.removeItem(v2Key);
+    localStorage.setItem(v2Key.replace(':v2:', ':'), '{"analytics":true}');
+  }, preferenceKey);
+  await page.reload({ waitUntil: 'networkidle' });
+  await page.getByRole('button', { name: 'Account', exact: true }).click();
+  const settings = page.getByRole('button', { name: 'Account settings', exact: true });
+  if (await settings.count()) await settings.click();
+  await waitReady('Usage analytics', true);
+  await waitReady('Crash reports', true);
 }
 if (!trackingOnly) {
 let customerServer, adminServer, browser, context;

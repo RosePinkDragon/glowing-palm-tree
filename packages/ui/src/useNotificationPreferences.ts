@@ -5,7 +5,7 @@ import { createAnalytics, createEventOnce, createMessaging, createMonitoring, ty
 import type { AppAudience, BusinessSlug } from '@market/core';
 import type { MarketServices } from '@market/services';
 import { preferenceAdapters } from './preferences-platform';
-import { legacyPreferenceKey, preferenceKey, preferencesOff, readPreferences, storePreferences, type Preferences } from './preferences-model';
+import { legacyPreferenceKey, preferenceKey, preferencesOff, readPreferences, requestConsent, storePreferences, type Preferences } from './preferences-model';
 
 type Session = Awaited<ReturnType<MarketServices['auth']['session']>>;
 type Consent = 'analytics' | 'crashReports';
@@ -81,9 +81,7 @@ export function useNotificationPreferences(business: BusinessSlug, audience: App
   }, [key]);
   const applyConsent = useCallback((kind: Consent, enabled: boolean) => {
     if (enabled && signingOut.current) return Promise.resolve();
-    if (requestedConsent.current[kind] === enabled) return Promise.resolve();
-    requestedConsent.current[kind] = enabled;
-    return controllers[kind].setConsent(enabled);
+    return requestConsent(requestedConsent.current, kind, enabled, value => controllers[kind].setConsent(value));
   }, [controllers]);
   const stopTelemetry = useCallback(() => {
     void applyConsent('analytics', false).catch(() => {});

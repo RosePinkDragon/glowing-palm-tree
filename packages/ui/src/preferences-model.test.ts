@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { legacyPreferenceKey, preferenceKey, preferenceKeys, preferencesOff, readLegacyPreferences, readPreferences, storePreferences } from './preferences-model.ts';
+import { legacyPreferenceKey, preferenceKey, preferenceKeys, preferencesOff, readLegacyPreferences, readPreferences, requestConsent, storePreferences } from './preferences-model.ts';
 
 test('old usage consent applies to both providers and a saved split choice is independent', () => {
   for (const enabled of [false, true]) {
@@ -89,4 +89,21 @@ test('overlapping updates keep both decisions and discard a superseded write', a
     storePreferences(storage, 'overlap', { crashReports: false }, () => false),
   ]);
   assert.deepEqual(readPreferences(raw), { analytics: true, crashReports: true, push: false });
+});
+
+test('a failed consent request is forgotten so asking again retries, and a repeat after success is skipped', async () => {
+  const requested = { analytics: false, crashReports: false };
+  const calls: boolean[] = [];
+  let fail = true;
+  const apply = async (enabled: boolean) => { calls.push(enabled); if (fail) throw new Error('provider unavailable'); };
+  await assert.rejects(requestConsent(requested, 'analytics', true, apply), /provider unavailable/);
+  assert.equal(requested.analytics, false);
+  fail = false;
+  await requestConsent(requested, 'analytics', true, apply);
+  await requestConsent(requested, 'analytics', true, apply);
+  assert.deepEqual(calls, [true, true]);
+  assert.equal(requested.analytics, true);
+  const sync = () => { throw new Error('sync failure'); };
+  await assert.rejects(requestConsent(requested, 'crashReports', true, sync as never), /sync failure/);
+  assert.equal(requested.crashReports, false);
 });

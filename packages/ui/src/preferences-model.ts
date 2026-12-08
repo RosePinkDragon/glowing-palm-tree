@@ -63,3 +63,14 @@ export function storePreferences(storage: PreferenceStorage, key: string, change
   void write.then(release, release);
   return write;
 }
+
+/** Sends a consent change once per value. If the provider call fails, the request is forgotten so a later identical request retries. */
+export function requestConsent<K extends string>(requested: Record<K, boolean>, kind: K, enabled: boolean, apply: (enabled: boolean) => Promise<void>): Promise<void> {
+  if (requested[kind] === enabled) return Promise.resolve();
+  const previous = requested[kind];
+  requested[kind] = enabled;
+  const forget = () => { if (requested[kind] === enabled) requested[kind] = previous; };
+  let result: Promise<void>;
+  try { result = apply(enabled); } catch (error) { forget(); return Promise.reject(error); }
+  return result.catch(error => { forget(); throw error; });
+}

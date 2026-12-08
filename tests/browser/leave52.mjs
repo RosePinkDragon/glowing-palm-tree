@@ -34,13 +34,14 @@ try {
     const requestKey = `market:leave:${slug}:${encodeURIComponent(userId)}`, cartStorageKey = `market:cart:${slug}`, prefKey = `market:preferences:${slug}:customer:${encodeURIComponent(userId)}`, prefV2Key = `market:preferences:v2:${slug}:customer:${encodeURIComponent(userId)}`, sessionKey = `market:${encodeURIComponent(api)}:${slug}:customer`;
     const item = { id: '52900000-0000-4000-8000-000000000001', name: 'Leave fixture meal', description: 'Synthetic fixture', category_id: '52900000-0000-4000-8000-000000000002', menu_categories: { name: 'Meals', sort_order: 0 }, price_paise: 10000, available: true, is_demo: false, is_featured: false, sort_order: 0, image_url: null };
     const cartItem = { id: item.id, businessId: slug, name: item.name, categoryId: item.category_id, categorySortOrder: 0, description: '', category: 'Meals', pricePaise: 10000, isAvailable: true, isDemo: false };
-    await context.addInitScript(({ key, value, cart, cartKey, pKey }) => {
+    await context.addInitScript(({ key, value, cart, cartKey, pKey, p2Key }) => {
       if (sessionStorage.getItem('leave52-seeded')) return; // seed once per tab so a later sign-out sticks
       sessionStorage.setItem('leave52-seeded', '1');
       localStorage.setItem(key, JSON.stringify(value));
       localStorage.setItem(cartKey, JSON.stringify(cart));
-      localStorage.setItem(pKey, JSON.stringify({ analytics: false, push: false }));
-    }, { key: sessionKey, value: session, cartKey: cartStorageKey, pKey: prefKey, cart: { version: 1, revision: 1, businessId: slug, ownerId: userId, lines: [{ item: cartItem, quantity: 2 }] } });
+      localStorage.setItem(pKey, JSON.stringify({ analytics: false, push: false })); // old record
+      localStorage.setItem(p2Key, JSON.stringify({ analytics: true, crashReports: true, push: false })); // split (v2) record
+    }, { key: sessionKey, value: session, cartKey: cartStorageKey, pKey: prefKey, p2Key: prefV2Key, cart: { version: 1, revision: 1, businessId: slug, ownerId: userId, lines: [{ item: cartItem, quantity: 2 }] } });
     await context.routeWebSocket(/.*/, socket => socket.onMessage(message => {
       const data = JSON.parse(String(message)), array = Array.isArray(data);
       const [join, ref, topic, event, payload] = array ? data : [data.join_ref, data.ref, data.topic, data.event, data.payload];
@@ -113,6 +114,8 @@ try {
       await page.goto(server.url, { waitUntil: 'networkidle' });
       await button('Account').click(); await button('Account settings').click(); await signedIn();
       const leave = button(`Leave ${name}`); await leave.waitFor();
+      const v2Before = JSON.parse(await stored(prefV2Key)); assert.ok(v2Before, 'the seeded split record is present before Leave');
+      assert.ok(v2Before.analytics === true && v2Before.crashReports === true, 'both split consents are on before Leave');
       await text(`Your account stays for the ${other} app`).waitFor();
       const box = await leave.boundingBox(); assert.ok(box.height >= 44 && box.width >= 44, 'Leave is at least 44px');
       assert.ok((await text('Sign out').boundingBox()).y < box.y, 'Leave sits below Sign out, ahead of any later Delete my account');
@@ -170,7 +173,7 @@ try {
       assert.deepEqual(fixture.leave.at(-1), { p_business_slug: slug, p_request_id: pendingId, p_generation: generations[slug] });
       assert.equal(JSON.parse(await stored(cartStorageKey)).lines.length, 0, 'this restaurant\'s saved cart is cleared');
       assert.equal(await stored(prefKey), null, 'this restaurant\'s preferences are cleared');
-      assert.equal(await stored(prefV2Key), null, 'the split preferences (migrated from the seeded old record) are cleared too');
+      assert.equal(await stored(prefV2Key), null, 'the split (v2) preferences seeded before Leave are cleared too');
       assert.equal(await stored(requestKey), null, 'the request record is dropped once local cleanup is done');
       assert.equal(await stored(sessionKey), null, 'this app\'s session is gone');
       assert.deepEqual(fixture.logouts, ['local'], 'signed out of this app only (scope local)');
