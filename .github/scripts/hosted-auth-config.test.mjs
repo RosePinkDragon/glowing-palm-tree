@@ -27,7 +27,7 @@ test('rejects a literal CAPTCHA secret without echoing it', () => {
   assert.ok(!problems.join(' ').includes('literal-secret-value'));
 });
 test('rejects an enabled send_sms hook', () => rejected(committed.replace('[auth.hook.send_sms]\nenabled = false', '[auth.hook.send_sms]\nenabled = true'), /must be disabled/));
-test('rejects any other enabled auth hook', () => rejected(committed + '\n[auth.hook.custom_access_token]\nenabled = true\nuri = "https://x.example.com/h"\n', /custom_access_token/));
+test('rejects any other enabled auth hook', () => rejected(committed + '\n[auth.hook.custom_access_token]\nenabled = true\nuri = "https://x.example.com/h"\n', /must be disabled/));
 test('rejects a trailing text after a value', () => rejected(committed.replace('"env(SUPABASE_AUTH_CAPTCHA_SECRET)"', '"env(SUPABASE_AUTH_CAPTCHA_SECRET)" garbage'), /strict parser/));
 
 test('rejects a multi-line """ string decoy that re-opens [auth.captcha]', () => {

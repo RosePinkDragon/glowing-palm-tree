@@ -4,17 +4,17 @@ This repository does not create provider projects, configure credentials, or dep
 
 ## Web launch runbook (owner)
 
-This is the one ordered checklist for a web-only launch on your own Supabase project and Vercel. Work top to bottom; later steps depend on earlier ones. Agents never deploy, link a Supabase project or run `supabase db push`: you run the commands below from a trusted machine. Detail and rationale for each step is in the sections further down; native builds (EAS) are out of scope here. Anything marked **confirm in dashboard** is not defined by this repository.
+This is the one ordered checklist for a web-only launch on your own Supabase project and Vercel. Work top to bottom; later steps depend on earlier ones. Agents never deploy, link a Supabase project or run `npm run supabase:config-push -- --db --project-ref <project-ref>`: you run the commands below from a trusted machine. Detail and rationale for each step is in the sections further down; native builds (EAS) are out of scope here. Anything marked **confirm in dashboard** is not defined by this repository.
 
 Before you start: the customer and owners' WhatsApp sign-in screens (#50 slices B and C) are on `main`; deploy from a `main` commit that includes them, because the apps cannot sign in without them.
 
-**Never run `supabase config push` for this repository.** Configure hosted Auth in the dashboard only. Since #212 the committed `supabase/config.toml` is production-safe by default (no test OTP numbers, CAPTCHA on, the send_sms hook disabled) and the check `npm run check:hosted-auth` runs in App CI (it becomes a required gate once #215, branch protection, is configured), but the dashboard remains the source of truth for hosted Auth: the check cannot see the hosted project. Local fixtures are in the [appendix](#appendix-local-development-fixtures-212).
+Configure hosted Auth in the dashboard first. Before promotion set `SUPABASE_PROJECT_REF` and `SUPABASE_ACCESS_TOKEN` in the environment. The wrapper checks both configurations; the existing policy rejects enabled hooks, while the committed config disables the SMS hook needed for launch. Resolve that policy conflict before promotion; pushing config would disable the hook. Since #212 the committed `supabase/config.toml` is production-safe by default (no test OTP numbers, CAPTCHA on, the send_sms hook disabled) and the check `npm run check:hosted-auth` runs in App CI (it becomes a required gate once #215, branch protection, is configured), but the dashboard remains the source of truth for hosted Auth: the live check inspects the target project. Local fixtures are in the [appendix](#appendix-local-development-fixtures-212).
 
 ### 1. Create the Supabase project and push the database
 
 1. In the Supabase dashboard create a new, empty project. Note the project ref, the Project URL (**Connect**) and the publishable (or legacy `anon`) key (**Project Settings → API Keys**). Never use or expose the service-role key in Vercel.
 2. From a trusted machine: `supabase login`, then `supabase link --project-ref <project-ref>`. Check the printed ref is the new project and not another one (the two `dukan-dar` projects are unrelated Prisma databases and must never be linked).
-3. Run `supabase db push`. On an empty project this applies only `supabase/migrations/20261117000000_baseline.sql` (schema, no data). Do not use `supabase/seed.sql`; it is demonstration data. Unverified CLI behavior: the CLI may complain that `SUPABASE_AUTH_CAPTCHA_SECRET` (or another `env()` value in `supabase/config.toml`) is not set; if so, export a placeholder value for that one command only. `db push` and `functions deploy` do not push Auth config.
+3. Run `npm run supabase:config-push -- --db --project-ref <project-ref>`. On an empty project this applies only `supabase/migrations/20261117000000_baseline.sql` (schema, no data). Do not use `supabase/seed.sql`; it is demonstration data. Unverified CLI behavior: the CLI may complain that `SUPABASE_AUTH_CAPTCHA_SECRET` (or another `env()` value in `supabase/config.toml`) is not set; if so, export a placeholder value for that one command only. `db push` and `functions deploy` do not push Auth config.
 4. Create the two businesses and set kitchen points and the 12 km delivery radius with the SQL in [Supabase and launch data](#supabase-and-launch-data), step 5. `order_prefix` cannot be changed afterwards. Leave `ordering_enabled` false until the staging checks in step 9 pass, then enable ordering per business (**confirm in dashboard** or SQL editor; this is the existing owner setting).
 5. Migrations are now forward-only: see [Migration policy](#migration-policy-frozen). Any later schema change is a new timestamped file.
 
@@ -177,7 +177,7 @@ Do these on the deployed domains before enabling ordering for real customers. Us
 3. An owner's number receives a code in the owners' app; a non-owner number sees the identical screen and no message appears in the MSG91 log.
 4. A number that is not on WhatsApp gets the "could not deliver" error (customer only).
 5. CAPTCHA works: with it on, a request without a valid token is refused and a normal one succeeds.
-5a. One-time manual verification of the hosted project's Auth settings (#212; evidence goes to #64 hosted provider setup and the #15 release gate; not done yet because no hosted project exists): in the dashboard confirm there are **no test OTP numbers** (Authentication → Providers → Phone), **CAPTCHA is on** with the real Turnstile secret, the send_sms hook points at the project's own `send-sms-hook` function, and the Site URL and redirect URLs are the intended production domains only (https, no localhost). Record who checked, when and the project ref.
+5a. One-time manual verification of the hosted project's Auth settings (#212; evidence goes to #64 hosted provider setup and the #15 release gate; not done yet because no hosted project exists): in the dashboard confirm there are **no test OTP numbers** (Authentication → Providers → Phone), **CAPTCHA is on** with the real Turnstile secret, the send_sms hook points at the project's own `send-sms-hook` function, and the Site URL and redirect URLs are the intended production domains only (https, no localhost). Record who checked, when and the project ref. For any config promotion use `npm run supabase:config-push -- --project-ref <project-ref>` after resolving the hook policy conflict above; use the `--db` variant for migrations.
 6. Place an order end to end on each brand (Ammu Sammu and Kokani Dine Inn): sign in, add to cart, checkout inside the delivery area, see it in that brand's admin app, move it through the order statuses. Confirm an address outside 12 km is refused.
 7. Inspect `/firebase-messaging-worker.js` on each domain for the revalidating `Cache-Control` header.
 8. For each brand, an owner uploads a dish photo in the owners' app and it appears on the customer menu.
@@ -192,7 +192,7 @@ Do these on the deployed domains before enabling ordering for real customers. Us
 
 - Web: in Vercel, promote the previous good deployment of the affected project (Deployments → previous → Promote / Instant Rollback; **confirm in dashboard**). Environment variable changes need a redeploy.
 - Stop orders without rolling anything back by setting `ordering_enabled` (and `accepting_orders`) to false for the business.
-- Database: forward-only. Never edit or reset the baseline or a database holding real data; fix problems with a new timestamped migration, applied with `supabase db push`.
+- Database: forward-only. Never edit or reset the baseline or a database holding real data; fix problems with a new timestamped migration, applied with `npm run supabase:config-push -- --db --project-ref <project-ref>`.
 - Login: if codes fail after a settings change, check the hook secret still matches `SEND_SMS_HOOK_SECRET`, CAPTCHA and site key agree, and the Auth logs; fix the setting rather than disabling protections.
 - Secrets: rotate an exposed secret in its provider first, then re-set it with `supabase secrets set`.
 
@@ -222,7 +222,7 @@ A formal GitHub approval requires a distinct eligible reviewer; agent review rep
 ## Supabase and launch data
 
 1. Create one Supabase project for the intended environment. In the dashboard, use **Connect** for the Project URL and **Project Settings → API Keys** for the publishable key (the legacy `anon` key also works). Set `EXPO_PUBLIC_SUPABASE_URL` and `EXPO_PUBLIC_SUPABASE_ANON_KEY` in all four Vercel projects. These are public client values; never expose the service-role key.
-2. From a trusted machine, authenticate the Supabase CLI, link the intended project with `supabase link --project-ref <project-ref>`, review the target and migrations, then run `supabase db push`. On a fresh project this applies the single baseline, `supabase/migrations/20261117000000_baseline.sql`. It creates the schema and no data: no restaurant, menu, kitchen point or delivery area rows. Both businesses share this database; verify row-level security and cross-business isolation with appropriate accounts. `supabase/seed.sql` is demonstration data, not a production catalog or verified boundary; don't use it as launch data. Keep business and menu `is_demo` flags consistent with real, reviewed data. (If the CLI complains that `SUPABASE_AUTH_CAPTCHA_SECRET` or another `env()` value is missing, export a placeholder for that command only; unverified CLI behavior, and this command does not push Auth config.)
+2. From a trusted machine, authenticate the Supabase CLI, link the intended project with `supabase link --project-ref <project-ref>`, review the target and migrations, then run `npm run supabase:config-push -- --db --project-ref <project-ref>`. On a fresh project this applies the single baseline, `supabase/migrations/20261117000000_baseline.sql`. It creates the schema and no data: no restaurant, menu, kitchen point or delivery area rows. Both businesses share this database; verify row-level security and cross-business isolation with appropriate accounts. `supabase/seed.sql` is demonstration data, not a production catalog or verified boundary; don't use it as launch data. Keep business and menu `is_demo` flags consistent with real, reviewed data. (If the CLI complains that `SUPABASE_AUTH_CAPTCHA_SECRET` or another `env()` value is missing, export a placeholder for that command only; unverified CLI behavior, and this command does not push Auth config.)
 3. Configure **Supabase Auth** and its implemented sign-in method. In Authentication → URL Configuration, add the four exact production domain roots to Redirect URLs; add only current trusted preview roots if previews need authentication. A separate staging project is preferable for previews. Set the Site URL appropriately and verify sign-in and callback on each app. Avoid broad preview wildcards.
 4. Through a trusted administrative database setup, create the appropriate `business_memberships` for authenticated admin users and verify each admin can access only their business. Do not distribute service credentials to clients.
 5. Create the real launch restaurant rows, then confirm each business's delivery area before enabling ordering. A fresh project has no restaurant rows, so checkout fails closed until trusted setup supplies them. From a trusted administrative connection (the Supabase SQL editor runs as `postgres`), insert the minimal rows. Only `slug`, `name` and `order_prefix` have no default; `is_demo`, `ordering_enabled` and `accepting_orders` default to false and `id` is generated:
@@ -272,10 +272,10 @@ Repairing a bad policy: once frozen, a missing or malformed `baseline.version` o
 
 Rules:
 
-- Never edit the baseline. Change the schema only by adding a new timestamped migration, then apply it with `supabase db push` from a trusted machine.
+- Never edit the baseline. Change the schema only by adding a new timestamped migration, then apply it with `npm run supabase:config-push -- --db --project-ref <project-ref>` from a trusted machine.
 - Never rewrite, reorder or delete applied migration history, and never reset a database holding real data to comply with this policy.
 - The two `dukan-dar` Supabase projects are separate Prisma-managed databases. Never link, push to or otherwise change them. Verify the intended project ref and its migration history are new and empty before any database write.
-- `supabase config push` is never used (see the runbook).
+- Use the checked wrapper for promotions (see the runbook).
 
 Release-readiness gate after the push (runbook steps 1 and 9):
 
@@ -381,7 +381,7 @@ Set these as Supabase Edge Function secrets from a trusted machine (`supabase se
 5. `supabase/config.toml` carries the same settings in a production-safe form (OTP expiry 600, resend interval 30 seconds, CAPTCHA on with
    `env(SUPABASE_AUTH_CAPTCHA_SECRET)`, no test numbers, the send_sms hook disabled). The local-only values (two fictional test numbers that skip the hook
    and accept `123456`, CAPTCHA off, the local hook address) are in `supabase/config.local.toml` and reach only a generated, git-ignored local
-   workdir. **Never run `supabase config push` for this repository** and configure hosted Auth in the dashboard only. For local functions, put
+   workdir. Configure hosted Auth in the dashboard and use the checked wrapper for promotion. For local functions, put
    `OWNER_CODE_CAPTCHA=off` (or a Turnstile test secret) in the untracked env file.
 6. Verify on staging before launch: a customer code arrives and logs in a new number; a number that is not on WhatsApp gets the
    "could not deliver" error (customer only); an owner's number receives a code from the owners' app; a non-owner's number
@@ -781,5 +781,5 @@ Never link or push the generated workdir. `npm run check:hosted-auth` runs in Ap
 `[auth.sms.test_otp]`; does not enable CAPTCHA with `env(SUPABASE_AUTH_CAPTCHA_SECRET)`; enables any `[auth.hook.*]` (the send_sms hook must be
 `enabled = false`); sets `site_url` or `additional_redirect_urls` to a non-https, localhost, 127.x or `host.docker.internal` value; or uses TOML
 this strict checker does not understand (multi-line or single-quoted strings, inline tables, dotted keys, `[[arrays]]`, duplicates, reserved names).
-The check inspects the committed file only and cannot see a hosted project's dashboard settings; hosted Auth URLs are otherwise covered by launch
+The committed check inspects the file only; the live check inspects the target Auth settings. Manual verification is covered by launch
 step 5a. It is a required merge gate only once branch protection (#215) is configured.
