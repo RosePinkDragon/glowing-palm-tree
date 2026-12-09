@@ -24,6 +24,7 @@
     "cart-photos": [
       "tests/browser/cart.mjs",
       "tests/browser/photos.mjs",
+      "tests/browser/photo-compress310.mjs",
       "tests/browser/customer-offers182.mjs",
       "tests/browser/states57.mjs",
       "tests/browser/hours253.mjs"
