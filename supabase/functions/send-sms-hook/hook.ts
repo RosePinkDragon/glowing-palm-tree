@@ -9,13 +9,19 @@
 
 export type SendOutcome = 'sent' | 'not_on_whatsapp' | 'rate_limited' | 'provider_error';
 export type Send = (to: string, code: string) => Promise<SendOutcome>;
-export type Deps = { secret: string; send: Send; now?: () => number };
+export type Deps = {
+  secret: string;
+  send: Send;
+  admitPhoneChange?: (userId: string, current: string, destination: string) => Promise<boolean>;
+  now?: () => number;
+};
 
 // Stable messages the customer app maps to its own wording (see packages/services).
 export const ERROR_MESSAGES = {
   not_on_whatsapp: { http_code: 422, message: 'NOT_ON_WHATSAPP' },
   rate_limited: { http_code: 429, message: 'RATE_LIMITED' },
   provider_error: { http_code: 502, message: 'GENERIC' },
+  phone_change_refused: { http_code: 403, message: 'PHONE_CHANGE_REFUSED' },
   bad_payload: { http_code: 400, message: 'GENERIC' },
 } as const;
 
@@ -57,11 +63,22 @@ export async function handleHook(request: Request, deps: Deps): Promise<Response
   const now = Math.floor((deps.now?.() ?? Date.now()) / 1000);
   // Authentication precedes parsing and every provider call.
   if (text.length > 16384 || !await verifySignature(deps.secret, request.headers, text, now)) return new Response(null, { status: 401 });
-  let payload: { sms?: { otp?: unknown; phone?: unknown }; user?: { phone?: unknown } };
+  let payload: { sms?: { otp?: unknown; phone?: unknown }; user?: { id?: unknown; phone?: unknown; new_phone?: unknown } };
   try { payload = JSON.parse(text); } catch { return failure(ERROR_MESSAGES.bad_payload); }
   const code = payload?.sms?.otp;
-  const phone = String(payload?.sms?.phone ?? payload?.user?.phone ?? '').replace(/^\+/, '');
+  const digits = (value: unknown) => typeof value === 'string' ? value.replace(/^\+/, '') : '';
+  const current = digits(payload?.user?.phone);
+  const pending = digits(payload?.user?.new_phone);
+  // A legacy login payload may omit sms.phone. A pending change must name its destination.
+  const phone = digits(payload?.sms?.phone ?? (pending ? undefined : current));
   if (typeof code !== 'string' || !/^[0-9]{4,10}$/.test(code) || !/^[1-9][0-9]{7,14}$/.test(phone)) return failure(ERROR_MESSAGES.bad_payload);
+  if (phone !== current) {
+    const id = payload?.user?.id;
+    if (typeof id !== 'string' || !current || pending !== phone) return failure(ERROR_MESSAGES.phone_change_refused);
+    try {
+      if (!await deps.admitPhoneChange?.(id, current, phone)) return failure(ERROR_MESSAGES.phone_change_refused);
+    } catch { return failure(ERROR_MESSAGES.provider_error); }
+  }
   let outcome: SendOutcome;
   try { outcome = await deps.send(phone, code); } catch { outcome = 'provider_error'; }
   if (outcome === 'sent') return json(200, {});

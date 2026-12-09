@@ -166,3 +166,27 @@ Deno.test('end to end: a signed hook request reaches the MSG91 mock once, and a 
   assert((await handleHook(post(body, { ...(await sign(body)), 'webhook-id': 'forged' }), real)).status === 401 && sent() === 0, 'forged request reached the provider');
   assert((await handleHook(post(body, await sign(body)), real)).status === 200 && sent() === 1, 'signed request not sent once');
 });
+
+Deno.test('a signed phone change requires an admission and sends only to the new number', async () => {
+  const current = '916000000041', next = '916000000042';
+  const payload = JSON.stringify({ user: { id: 'fixture-user', phone: current, new_phone: next }, sms: { otp: CODE, phone: next } });
+  const { sends, deps: base } = deps();
+  let admissions = 0;
+  const changeDeps = {
+    ...base,
+    admitPhoneChange: async (id: string, old: string, destination: string) => {
+      assert(id === 'fixture-user' && old === current && destination === next, 'unexpected authorization input');
+      return ++admissions === 1;
+    },
+  };
+  const headers = await sign(payload);
+  const unauthenticated = await handleHook(post(payload, { ...headers, 'webhook-signature': 'invalid' }), changeDeps);
+  assert(unauthenticated.status === 401 && admissions === 0, 'unsigned request reached authorization');
+  const first = await handleHook(post(payload, headers), changeDeps);
+  assert(Object.keys(await first.json()).length === 0, 'admitted request refused');
+  const replay = await handleHook(post(payload, headers), changeDeps);
+  assert((await replay.json()).error?.message === 'PHONE_CHANGE_REFUSED', 'same admission reused');
+  assert(sends.length === 1 && sends[0][0] === next, 'change sent to a wrong destination or replayed');
+  const ordinary = JSON.stringify({ user: { id: 'fixture-user', phone: current, new_phone: next }, sms: { otp: CODE, phone: current } });
+  assert(Object.keys(await (await handleHook(post(ordinary, await sign(ordinary)), base)).json()).length === 0, 'login with a pending change failed');
+});

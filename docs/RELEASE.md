@@ -808,3 +808,35 @@ URI and secret references; sets `site_url` or `additional_redirect_urls` to a no
 this strict checker does not understand (multi-line or single-quoted strings, inline tables, dotted keys, `[[arrays]]`, duplicates, reserved names).
 The committed check inspects the file only; the live check inspects the target Auth settings. Manual verification is covered by launch
 step 5a. It is a required merge gate only once branch protection (#215) is configured.
+
+### Customer phone change (#45)
+
+The customer signs in again with a code to the current number before calling
+`services.auth.startPhoneChange(newPhone)`. The Edge Function checks that the
+current session used OTP less than five minutes ago, the JWT phone still matches
+Auth, and the session still belongs to that account. The code for the new number
+uses the same signed Send SMS hook and WhatsApp template as login.
+`services.auth.confirmPhoneChange(newPhone, code)` uses Auth's `phone_change`
+verification and installs the session returned for the same user. The change
+sends no notification to the old number. Verification retains the user ID, so
+profiles, saved addresses, restaurant links, and order ownership follow the
+account across both apps. Stored order phones remain historical snapshots. Other
+devices keep their normal Supabase session and refresh behavior.
+
+**Before exposing the flow:** deploy the forward migration and both updated Edge
+Functions together. Phone confirmations must be enabled in Auth
+(`phone_autoconfirm: false` from `/auth/v1/settings`), and Phone must be enabled
+with Email disabled. The Edge Function fails closed when these settings differ.
+Keep the signed Send SMS hook enabled and hosted fixed test OTPs disabled.
+Local fixed-OTP fixtures skip the hook and are unsuitable for exercising the
+change flow. Validate with a synthetic hook fixture before release.
+
+**Availability disclosure:** a freshly authenticated customer can distinguish an
+occupied number from an available one. The Edge Function charges every lookup,
+including collisions, against three starts per customer and twelve per trusted
+Cloudflare IP per 15 minutes. An admitted send has a 30-second cooldown. The
+availability RPCs are service-role only, and attempt records store digests of the
+destination and IP rather than cleartext values. The signed SMS hook refuses a
+phone-change send without an admission. Supabase Auth's own user-update route
+still applies its native duplicate check before the hook, with its own gateway
+limits. The application rate limit covers the application endpoint.
