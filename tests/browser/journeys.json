@@ -31,6 +31,7 @@
     "brand-menu-kokani-checkout": [
       "tests/browser/brand39.mjs",
       "tests/browser/menu39.mjs",
+      "tests/browser/dial202.mjs",
       "tests/browser/kokani39.mjs",
       "tests/browser/checkout48.mjs",
       "tests/browser/sample-dish201.mjs",
