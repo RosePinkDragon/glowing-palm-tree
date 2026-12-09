@@ -10,7 +10,7 @@ import { unreadLabel } from './notification-inbox';
 import { initialsOf, verifiedPhoneDisplay } from './profile-model';
 
 type Market = ReturnType<typeof useMarket>;
-export function AccountDrawer({ open, close, market, go, signOut, onReorder, covered }: { open: boolean; close: (restore?: boolean) => void; market: Market; go: (path: string) => void; signOut: () => Promise<void>; onReorder: ReorderAction; covered: boolean }) {
+export function AccountDrawer({ open, close, market, go, signOut, requestSignOut, onReorder, covered }: { open: boolean; close: (restore?: boolean) => void; market: Market; go: (path: string) => void; signOut: () => Promise<void>; requestSignOut: (action: () => void) => void; onReorder: ReorderAction; covered: boolean }) {
   const { colors, name, businessId } = useMarketTheme(); const fonts = useMarketFonts(); const { width } = useWindowDimensions();
   const ammu = businessId === 'ammu-sammu';
   const translate = useRef(new Animated.Value(width)).current;
@@ -74,7 +74,7 @@ export function AccountDrawer({ open, close, market, go, signOut, onReorder, cov
               <View style={{ flex: 1, gap: 4 }}><Text ref={title} accessibilityRole="header" {...({ tabIndex: -1 } as object)} style={{ color: colors.onPrimary, fontSize: 23, ...(fonts.heading ? { fontFamily: fonts.heading } : { fontWeight: '700' }) }}>{fullName || 'Your account'}</Text>
               <Text style={{ color: colors.onPrimary, fontSize: 14 }}>{verifiedPhoneDisplay(user?.phone) || 'Phone not added'}</Text></View>
             </View>
-            {options ? <View style={{ padding: 12, borderRadius: 14, backgroundColor: colors.surface, gap: 8 }}><MarketButton label="Edit profile" variant="secondary" onPress={() => navigate('/profile')} /><MarketButton label="Log out" variant="secondary" disabled={busy} onPress={() => void logout()} /></View> : null}
+            {options ? <View style={{ padding: 12, borderRadius: 14, backgroundColor: colors.surface, gap: 8 }}><MarketButton label="Edit profile" variant="secondary" onPress={() => navigate('/profile')} /><MarketButton label="Log out" variant="secondary" disabled={busy} onPress={() => requestSignOut(() => void logout())} /></View> : null}
           </View>
           <View style={{ paddingHorizontal: 16, gap: 16 }}>
             <View style={ammu ? { flexDirection: 'row', gap: 8 } : { borderWidth: 1, borderColor: colors.border, borderRadius: 14, backgroundColor: colors.surface, paddingHorizontal: 12 }}>
@@ -86,7 +86,7 @@ export function AccountDrawer({ open, close, market, go, signOut, onReorder, cov
             {error ? <Text accessibilityRole="alert" style={{ color: colors.danger }}>{error}</Text> : null}
             <CustomerHistory market={market} go={navigate} onReorder={onReorder} drawer />
             <MarketButton label="Browse menu" variant="secondary" onPress={() => navigate('/')} />
-            <MarketButton label={busy ? 'Logging out…' : 'Log out'} variant="secondary" disabled={busy} onPress={() => void logout()} />
+            <MarketButton label={busy ? 'Logging out…' : 'Log out'} variant="secondary" disabled={busy} onPress={() => requestSignOut(() => void logout())} />
             <View testID="account-brand-footer" style={{ alignItems: 'center', gap: 8, paddingTop: 8 }}><BrandLogo height={52} /><MarketText variant="muted">{name} app</MarketText></View>
           </View>
         </ScrollView>

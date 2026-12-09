@@ -3,7 +3,7 @@ import { Platform, Pressable, Text, View } from 'react-native';
 import { addressLine, addressTitle, businesses, type AddressDraft, type SavedAddress } from '@market/core';
 import { MarketButton, MarketStatus } from './components';
 import { AccessiblePanel, capturePanelFocus, restorePanelFocus } from './AccessiblePanel';
-import { AddressForm } from './AddressForm';
+import { AddressForm, type FirstAddressLeave } from './AddressForm';
 import { MarketPill } from './MarketChips';
 import { MarketIcon, type MarketIconName } from './MarketIcons';
 import { formatDistance } from './address-model';
@@ -21,6 +21,7 @@ export function useCheckoutAddresses(market: Market, enabled: boolean) {
   const [error, setError] = useState(''), [reload, setReload] = useState(0);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [dialog, setDialog] = useState<'picker' | 'form' | null>(null), [notice, setNotice] = useState('');
+  const firstAddressLeave: FirstAddressLeave = useRef(null);
   const auto = useRef(false), trigger = useRef<HTMLElement | null>(null);
   const userId = market.session?.user.id;
   useEffect(() => { setAddresses(null); setSelectedId(null); setDialog(null); setNotice(''); setError(''); auto.current = false; }, [userId, market.identityVersion]);
@@ -47,7 +48,7 @@ export function useCheckoutAddresses(market: Market, enabled: boolean) {
     if (fresh && selectable(fresh)) { setSelectedId(fresh.id); close(); }
     else { setNotice('Address saved, but we don\'t deliver there. Choose another address.'); setDialog('picker'); }
   };
-  return { enabled, addresses, error, selected, selectedId, dialog, notice, open, close, setDialog, saveNew, select: setSelectedId, refresh: () => setReload(value => value + 1) };
+  return { firstAddressLeave, enabled, addresses, error, selected, selectedId, dialog, notice, open, close, setDialog, saveNew, select: setSelectedId, refresh: () => setReload(value => value + 1) };
 }
 
 /**
@@ -88,7 +89,7 @@ export function CheckoutAddressSummary({ ctrl }: { ctrl: CheckoutAddresses }) {
     {/* Bottom padding keeps Save address clear of the pinned Place order bar at phone widths. */}
     {addresses && !addresses.length && !error ? <View nativeID="checkout-address-form" style={{ gap: 12, paddingBottom: 96 }}>
       <Text style={muted}>Add where we should deliver. It is saved for next time, in both restaurant apps.</Text>
-      <AddressForm inline editing={null} save={ctrl.saveNew} close={() => {}} />
+      <AddressForm firstAddressLeave={ctrl.firstAddressLeave} editing={null} save={ctrl.saveNew} close={() => {}} />
     </View> : null}
     {addresses?.length ? <>
       <View style={{ flexDirection: 'row', alignItems: 'flex-start', gap: 12 }}>
