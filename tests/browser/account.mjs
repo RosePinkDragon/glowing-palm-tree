@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdir } from 'node:fs/promises';
+import { mkdir, readFile } from 'node:fs/promises';
 import { chromium } from 'playwright';
 import { serveWeb } from '../../scripts/serve-web.mjs';
 import { offerRpcMock } from './offer-mocks.mjs';
@@ -469,7 +469,6 @@ try {
         }
         if (url.pathname === '/rest/v1/customer_businesses') return json([]);
         if (url.pathname === '/rest/v1/rpc/customer_notification_unread_count') return json(0); // inbox badge (#55)
-        if (url.pathname === '/rest/v1/rpc/list_customer_notifications') return json([]);
         if (url.pathname === '/rest/v1/profiles') return json({ code: 'XX000', message: 'fixture profile unavailable', details: null, hint: null }, 503); // #45: this journey is not about profiles
         throw new Error(`Unexpected account request ${url.pathname}`);
       });
@@ -545,7 +544,7 @@ try {
         assert.ok(helpStyle.radius >= 24, 'header Help is a pill');
         assert.equal(helpStyle.background, brand ? 'rgba(0, 0, 0, 0)' : 'rgba(255, 255, 255, 0.14)');
         if (brand) assert.equal(helpStyle.border, 'rgb(198, 172, 112)');
-        const shortcuts = await layoutPage.getByRole('dialog').evaluate(dialog => ['Saved addresses', 'Notifications', 'Help & support'].map(label => {
+        const shortcuts = await layoutPage.getByRole('dialog').evaluate(dialog => ['Saved addresses', 'Help & support'].map(label => {
           const node = Array.from(dialog.querySelectorAll('[role="button"], button')).find(n => (n.getAttribute('aria-label') || n.textContent.trim()) === label);
           if (!node) return null;
           const { x, y, width, height } = node.getBoundingClientRect(); return { x, y, width, height };
@@ -553,9 +552,9 @@ try {
         assert.ok(shortcuts.every(Boolean));
         if (!brand) {
           assert.ok(shortcuts.every(rect => Math.abs(rect.y - shortcuts[0].y) < 1), 'Ammu shortcuts share a row at 390px');
-          assert.ok(shortcuts[0].x + shortcuts[0].width <= shortcuts[1].x && shortcuts[1].x + shortcuts[1].width <= shortcuts[2].x, 'Ammu shortcuts sit side by side');
+          assert.ok(shortcuts[0].x + shortcuts[0].width <= shortcuts[1].x, 'Ammu shortcuts sit side by side');
         } else {
-          assert.ok(shortcuts[0].y + shortcuts[0].height <= shortcuts[1].y && shortcuts[1].y + shortcuts[1].height <= shortcuts[2].y, 'Kokani shortcuts form a vertical panel');
+          assert.ok(shortcuts[0].y + shortcuts[0].height <= shortcuts[1].y, 'Kokani shortcuts form a vertical panel');
         }
         assert.equal(await layoutPage.getByRole('dialog').getByRole('button', { name: 'Log out', exact: true }).evaluate(node => node.nextElementSibling?.getAttribute('data-testid')), 'account-brand-footer', 'brand footer directly follows logout');
         for (const width of [390, 1280]) {
@@ -630,11 +629,23 @@ try {
       await page.getByText('1 × History meal 1', { exact: false }).first().waitFor();
       await page.goto(server.url + '/orders/' + orderId(999), { waitUntil: 'networkidle' });
       await page.getByText("We can't show this order", { exact: true }).waitFor();
-      for (const [label, text] of [['Saved addresses', 'No saved addresses yet'], ['Notifications', 'No notifications yet'], ['Help & support', 'Phone support isn’t available right now']]) {
+      for (const [label, text] of [['Saved addresses', 'No saved addresses yet'], ['Help & support', 'Phone support isn’t available right now']]) {
         await page.getByRole('button', { name: 'Account', exact: true }).click();
         await page.getByRole('button', { name: label, exact: true }).click();
         await page.getByText(text, { exact: false }).waitFor();
       }
+      // The notifications list is gone (#306): the drawer offers exactly two shortcuts, and an old link lands on the menu, not an error page.
+      await page.getByRole('button', { name: 'Account', exact: true }).click();
+      assert.equal(await page.getByRole('button', { name: /^Notifications/ }).count(), 0, 'no Notifications tile in the drawer');
+      await page.keyboard.press('Escape');
+      // Hosting rewrites app paths to the shell; the export server has no rule for this retired path, so serve the shell the same way.
+      const shell = await readFile(`apps/${slug}-customer/dist/web/index.html`, 'utf8');
+      await page.route(server.url + '/notifications', route => route.fulfill({ status: 200, contentType: 'text/html; charset=utf-8', body: shell }));
+      await page.goto(server.url + '/notifications', { waitUntil: 'networkidle' });
+      await page.unroute(server.url + '/notifications');
+      await page.getByText('Account fixture meal', { exact: false }).first().waitFor();
+      assert.equal(await page.getByText('Page not found', { exact: true }).count(), 0, 'the old notifications link is not an error page');
+      assert.equal(new URL(page.url()).pathname, '/', 'the old notifications link ends on the menu');
       await openDrawerOn(page, 'Account options');
       await page.getByRole('button', { name: 'Account options', exact: true }).click();
       await page.getByRole('button', { name: 'Edit profile', exact: true }).click();
