@@ -199,6 +199,38 @@ function ownerRpcError(error: { code?: string; details?: string | null }): Owner
   return ownerMembershipError('UNAVAILABLE', error);
 }
 
+
+/** A customer's checkout budget for this restaurant (#216), as an owner sees it. Only the last four digits of the phone come back; never a name. */
+export interface OrderBudget { phoneLast4: string; used: number; limit: number; /** When the oldest counted order leaves the one-hour window; null when no order counts. */ windowResetsAt: string | null }
+/** Every code the owner budget methods throw as `error.code`. SIGN_IN_REQUIRED covers INVALID_SESSION and an expired token. */
+export type OrderBudgetCode = 'OWNER_ACCESS_REQUIRED' | 'SIGN_IN_REQUIRED' | 'INVALID_PHONE' | 'RATE_LIMITED' | 'NETWORK' | 'UNAVAILABLE' | 'INVALID_RESPONSE';
+/** `retryable` is true for RATE_LIMITED (wait), NETWORK and UNAVAILABLE (try again). The wording is fixed here; server text is never shown. */
+export class OrderBudgetError extends ServiceError {
+  readonly retryable: boolean;
+  constructor(code: OrderBudgetCode, cause?: unknown) {
+    super(code === 'NETWORK' || code === 'UNAVAILABLE' ? 'ORDER_BUDGET_FAILED' : 'ORDER_BUDGET_REFUSED', orderBudgetMessages[code], cause, code);
+    this.name = 'OrderBudgetError';
+    this.retryable = code === 'RATE_LIMITED' || code === 'NETWORK' || code === 'UNAVAILABLE';
+  }
+}
+const orderBudgetMessages: Record<OrderBudgetCode, string> = {
+  OWNER_ACCESS_REQUIRED: 'You are no longer an owner of this restaurant. Sign in again.',
+  SIGN_IN_REQUIRED: 'Your session ended. Sign in again.',
+  INVALID_PHONE: 'Enter a 10-digit Indian mobile number.',
+  RATE_LIMITED: 'Too many lookups. Try again in a little while.',
+  NETWORK: 'Could not reach the server. Check your connection and try again.',
+  UNAVAILABLE: 'The server could not finish this. Try again.',
+  INVALID_RESPONSE: 'The server returned an invalid answer.',
+};
+function orderBudgetRpcError(error: { code?: string; details?: string | null }): OrderBudgetError {
+  const sqlstate = error.code ?? '', detail = error.details ?? '';
+  if (!sqlstate) return new OrderBudgetError('NETWORK', error);
+  if (detail === 'INVALID_SESSION' || sqlstate === 'PGRST301' || sqlstate === 'PGRST303' || sqlstate === '28000' || sqlstate === '28P01') return new OrderBudgetError('SIGN_IN_REQUIRED', error);
+  if (detail === 'OWNER_ACCESS_REQUIRED' || detail === 'INVALID_PHONE' || detail === 'RATE_LIMITED') return new OrderBudgetError(detail, error);
+  if (sqlstate === '42501') return new OrderBudgetError('OWNER_ACCESS_REQUIRED', error);
+  if (sqlstate === 'PT429') return new OrderBudgetError('RATE_LIMITED', error);
+  return new OrderBudgetError('UNAVAILABLE', error);
+}
 /** Mirror membership_display_name_valid. btrim trims ASCII spaces; ZWJ/ZWNJ are allowed. */
 export function validateOwnerDisplayName(value: unknown): string {
   if (typeof value !== 'string' || value.startsWith(' ') || value.endsWith(' ') || [...value].length < 1 || [...value].length > 120 ||
@@ -1305,6 +1337,30 @@ export function createMarketServices(options: ServiceOptions) {
     if (!row || typeof row !== 'object' || row.removed !== true || row.user_id !== userId) throw ownerMembershipError('INVALID_RESPONSE');
     return { removedAt: isoText(row.removed_at) };
   };
+  // Customer order limit (#216). Owners look a customer up by phone among THIS restaurant's customers; an unknown number and another
+  // restaurant's customer both resolve to null, so the answer never says whether an account exists. Each call pins the owner's token.
+  const orderBudgetCall = async (rpcName: 'owner_check_order_budget' | 'owner_reset_order_budget', phone: string): Promise<OrderBudget | null> => {
+    const e164 = settingsPhone(phone, true);
+    if (!e164) throw new OrderBudgetError('INVALID_PHONE');
+    const { db, token, ensureSame } = await ownerToken(slug);
+    const { data, error } = await db.rpc(rpcName, { p_business_slug: slug, p_customer_phone: e164 }).setHeader('Authorization', `Bearer ${token}`);
+    ensureSame();
+    if (error) throw orderBudgetRpcError(error);
+    const row = data as Record<string, unknown> | null;
+    if (!row || typeof row !== 'object' || Array.isArray(row)) throw new OrderBudgetError('INVALID_RESPONSE');
+    if (row.found === false) return null;
+    const count = (value: unknown) => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : null;
+    const used = count(row.used), limit = count(row.limit);
+    const ending = typeof row.phone_last4 === 'string' && /^[0-9]{4}$/.test(row.phone_last4) ? row.phone_last4 : null;
+    const resetting = rpcName === 'owner_reset_order_budget';
+    const windowEnd = row.window_resets_at === null ? null : typeof row.window_resets_at === 'string' && !Number.isNaN(Date.parse(row.window_resets_at)) ? row.window_resets_at : undefined;
+    if (row.found !== true || row.reset !== resetting || used === null || limit === null || limit < 1 || !ending || windowEnd === undefined || (resetting && used !== 0)) throw new OrderBudgetError('INVALID_RESPONSE');
+    return { phoneLast4: ending, used, limit, windowResetsAt: windowEnd };
+  };
+  /** Reads a customer's budget here. Resolves null when no customer of this restaurant has that number. Each lookup counts toward the owner's rate limit. */
+  const checkOrderBudget = (phone: string): Promise<OrderBudget | null> => orderBudgetCall('owner_check_order_budget', phone);
+  /** Gives the customer a fresh budget here (orders are kept) and records who did it. Resolves null when no customer of this restaurant has that number. */
+  const resetOrderBudget = (phone: string): Promise<OrderBudget | null> => orderBudgetCall('owner_reset_order_budget', phone);
   const requireAdminBusiness = async (): Promise<Business> => {
     if (audience !== 'admin') throw new ServiceError('ADMIN_REQUIRED', 'Use an admin account to manage the menu.');
     const business = await getBusiness();
@@ -1850,7 +1906,7 @@ export function createMarketServices(options: ServiceOptions) {
   const registerDeviceToken = (token: string, sessionAccessToken: string) => deviceTokenRpc('register_device_token', token, sessionAccessToken);
   const unregisterDeviceToken = (token: string, sessionAccessToken: string) => deviceTokenRpc('unregister_device_token', token, sessionAccessToken);
   const dispose = () => { if (disposed) return; disposed = true; clearSubscriptions(); for (const unsubscribe of [...publicSubscriptions]) unsubscribe(); authListener?.unsubscribe(); };
-  return { mode: client ? 'backend' as const : 'demo' as const, audience, persistenceAvailable: persistence.isAvailable, dispose, auth, joinBusiness, leaveBusiness, getMyRestaurants, getBusiness, getMenu, getOrders, getOrderHistory, getActiveOrders, getCustomerOrder, getProfile, saveProfile, listNotifications, markNotificationRead, markAllNotificationsRead, getUnreadNotificationCount, isAdmin, getOwnerDisplayName, getOwnerProfile, setOwnerDisplayName, listOwners, listOwnerEvents, addOwner, removeOwner, getRestaurantSettings, saveRestaurantSettings, saveOpeningHours, getCategories, saveCategory, deleteCategory, saveMenuItem, deleteMenuItem, setMenuItemAvailability, reorderMenuItems, reorderCategories, getDailySummary, uploadMenuPhoto, removeMenuPhoto, retryMenuPhotoCleanup, placeOrder, listActiveOffers, checkOfferCode, quoteOrder, listOffers, getDayOffers, createOffer, updateOffer, pauseOffer, resumeOffer, endOffer, listAddresses, saveAddress, deleteAddress, transitionOrder, subscribeOrders, setAcceptingOrders, subscribeBusinessState, registerDeviceToken, unregisterDeviceToken, requestAccountDeletion };
+  return { mode: client ? 'backend' as const : 'demo' as const, audience, persistenceAvailable: persistence.isAvailable, dispose, auth, joinBusiness, leaveBusiness, getMyRestaurants, getBusiness, getMenu, getOrders, getOrderHistory, getActiveOrders, getCustomerOrder, getProfile, saveProfile, listNotifications, markNotificationRead, markAllNotificationsRead, getUnreadNotificationCount, isAdmin, getOwnerDisplayName, getOwnerProfile, setOwnerDisplayName, listOwners, listOwnerEvents, addOwner, removeOwner, checkOrderBudget, resetOrderBudget, getRestaurantSettings, saveRestaurantSettings, saveOpeningHours, getCategories, saveCategory, deleteCategory, saveMenuItem, deleteMenuItem, setMenuItemAvailability, reorderMenuItems, reorderCategories, getDailySummary, uploadMenuPhoto, removeMenuPhoto, retryMenuPhotoCleanup, placeOrder, listActiveOffers, checkOfferCode, quoteOrder, listOffers, getDayOffers, createOffer, updateOffer, pauseOffer, resumeOffer, endOffer, listAddresses, saveAddress, deleteAddress, transitionOrder, subscribeOrders, setAcceptingOrders, subscribeBusinessState, registerDeviceToken, unregisterDeviceToken, requestAccountDeletion };
 }
 
 export type MarketServices = ReturnType<typeof createMarketServices>;

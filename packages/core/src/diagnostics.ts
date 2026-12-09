@@ -65,6 +65,8 @@ export const errorTemplates = Object.freeze({
   OFFER_STALE: 'Offer version is stale.',
   OFFER_USED_UP: 'Offer usage limit reached.',
   ONLY_OWNER: 'Account is the only restaurant owner.',
+  ORDER_BUDGET_FAILED: 'Customer order limit request failed.',
+  ORDER_BUDGET_REFUSED: 'Customer order limit request refused.',
   ORDER_RATE_LIMITED: 'Order rate limit reached.',
   OWNER_MEMBERSHIP_FAILED: 'Owner membership request failed.',
   OWNER_MEMBERSHIP_REFUSED: 'Owner membership request refused.',
