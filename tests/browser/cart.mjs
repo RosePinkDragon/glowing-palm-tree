@@ -4,6 +4,7 @@ import { chromium } from 'playwright';
 import { serveWeb } from '../../scripts/serve-web.mjs';
 import { offerRpcMock } from './offer-mocks.mjs';
 import { otpSignIn, profilesUnavailable } from './otp-login.mjs';
+import { openAccountSettings } from './drawer.mjs';
 
 const fixture = 'https://market-fixture.supabase.co';
 const slugs = ['ammu-sammu', 'kokani-dine-inn'];
@@ -106,11 +107,7 @@ try {
   };
   const enabled = button => button.waitFor({ state: 'visible' }).then(async () => { await assertEventually(() => button.isEnabled()); });
   const cartLink = page => page.getByRole('button', { name: /^Cart \(/ });
-  const account = async page => {
-    await page.getByRole('button', { name: 'Account', exact: true }).click();
-    const settings = page.getByRole('button', { name: 'Account settings', exact: true });
-    if (await settings.count()) await settings.click();
-  };
+  const account = openAccountSettings; // #304
   const login = async (page, index = 0) => {
     await account(page);
     await otpSignIn(page, { email: users[index].email });
@@ -171,7 +168,7 @@ try {
   await kokani.getByRole('button', { name: 'Get code', exact: true }).waitFor({ timeout: 5000 });
   assert.equal(await cartLink(kokani).count(), 0);
   await holder.evaluate(() => window.__release());
-  await assertEventually(async () => (await saved(kokani, slugs[1])).lines.length === 0);
+  await assertEventually(async () => ((await saved(kokani, slugs[1]))?.lines.length ?? 0) === 0); // sign-out may remove the record (#247)
   await holder.close();
   console.log('PASS: logout clears visible cart and completes without waiting for another window’s cart lock');
 
@@ -187,7 +184,7 @@ try {
   assert.equal(await cartLink(kokani).count(), 0);
   await kokani.evaluate(() => { window.__failCartWrites = false; });
   await kokani.getByRole('button', { name: 'Retry saved cart', exact: true }).click();
-  await assertEventually(async () => (await saved(kokani, slugs[1])).ownerId === users[1].id && (await saved(kokani, slugs[1])).lines.length === 0);
+  await assertEventually(async () => { const record = await saved(kokani, slugs[1]); return record === null || (record.ownerId === users[1].id && record.lines.length === 0); }); // the retry may remove the record (#247)
   console.log('PASS: failed cart cleanup does not block logout or expose A’s cart to guest/B; retry clears the old record');
 
   // A corrupt draft can be reset without removing or repricing an uncertain request.

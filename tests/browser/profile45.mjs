@@ -3,6 +3,7 @@ import { mkdir } from 'node:fs/promises';
 import { chromium } from 'playwright';
 import { serveWeb } from '../../scripts/serve-web.mjs';
 import { offerRpcMock } from './offer-mocks.mjs';
+import { openDrawerOn } from './drawer.mjs';
 import { answerProfile, otpSignIn, profileFixture } from './otp-login.mjs';
 
 // #45 customer profile, both brands: the required "What's your name?" step after sign-in (once per account, shared by both apps because it
@@ -60,13 +61,13 @@ async function run(slug, brand) {
   const focused = () => page.evaluate(() => document.activeElement?.getAttribute('aria-label') ?? document.activeElement?.textContent ?? '');
   const signIn = async user => { await button('Account').click(); await otpSignIn(page, { email: user.email }); };
   const signOut = async () => {
-    await button('Account').click();
+    await openDrawerOn(page, 'Account options');
     const dialog = visible(page.getByRole('dialog')); await dialog.waitFor();
     await dialog.getByRole('button', { name: 'Account options', exact: true }).click();
     await dialog.getByRole('button', { name: 'Log out', exact: true }).first().click();
     await button('Account').waitFor();
   };
-  const openEditProfile = async () => { await button('Account').click(); await button('Account options').click(); await button('Edit profile').click(); };
+  const openEditProfile = async () => { await openDrawerOn(page, 'Account options'); await button('Account options').click(); await button('Edit profile').click(); };
   const writes = () => profiles.writes.map(write => write.body);
   // Profile requests in flight, so a test can wait for the reads to finish instead of sleeping (#265 review).
   let inFlight = 0, profileReads = 0; const isProfile = request => new URL(request.url()).pathname === '/rest/v1/profiles' && request.method() === 'GET';
@@ -280,7 +281,7 @@ async function isolation(first, second) {
   const tools = page => ({ button: name => visible(page.getByRole('button', { name, exact: true })), field: label => visible(page.getByLabel(label, { exact: true })) });
   /** The user id held by the app's own stored session, or null when that app holds none. Also fails if a key is missing its slug or audience. */
   const stored = async (page, slug) => page.evaluate(suffix => { const keys = Object.keys(localStorage).filter(key => key.startsWith('market:') && key.endsWith(suffix)); if (keys.length > 1) throw new Error('two session keys for one app'); return keys.length ? JSON.parse(localStorage.getItem(keys[0])).user?.id ?? null : null; }, `:${slug}:customer`);
-  const signedOut = async (page, slug) => { const { button } = tools(page); await button('Account').click(); await button('Get code').waitFor(); assert.equal(await button('Log out').count(), 0, `${slug} shows no signed-in account`); assert.equal(await stored(page, slug), null, `${slug} holds no session`); await button('Close').click().catch(() => {}); };
+  const signedOut = async (page, slug) => { const { button } = tools(page); await openDrawerOn(page, 'Get code'); assert.equal(await button('Log out').count(), 0, `${slug} shows no signed-in account`); assert.equal(await stored(page, slug), null, `${slug} holds no session`); await button('Close').click().catch(() => {}); };
   try {
     const [a, b] = [first, second].map(brand => slugs[brand]);
     const pageA = await open(first), { button, field } = tools(pageA);
@@ -296,14 +297,14 @@ async function isolation(first, second) {
     // Signing in to the second app is a separate sign-in; the name saved in the first is not asked for again.
     const other = tools(pageB); const answeredB = pageB.waitForResponse(response => new URL(response.url()).pathname === '/rest/v1/profiles' && response.request().method() === 'GET'); void answeredB.catch(() => {});
     await other.button('Account').click(); await otpSignIn(pageB, { email: users[0].email }); await answeredB; await pageB.waitForLoadState('networkidle'); // the name read has finished, so "asked again" would already show
-    for (let attempt = 0; attempt < 12; attempt++) { await other.button('Account').click(); if (await other.button('Log out').first().waitFor({ timeout: 1500 }).then(() => true, () => false)) break; } // re-click until the drawer is really open (#276)
+    await openDrawerOn(pageB, 'Log out'); // waits until the drawer is open and the button has stopped moving (#276, #304)
     await other.button('Log out').first().waitFor();
     assert.equal(await visible(pageB.getByRole('heading', { name: "Welcome! What's your name?", exact: true })).count(), 0, 'the name is asked once per account, not once per app');
     assert.equal(await stored(pageB, b), users[0].id); assert.equal(await stored(pageA, a), users[0].id);
     // The reverse: signing out of the second app leaves the first signed in (after a reload), and the other way round.
     await other.button('Log out').first().click(); await other.button('Get code').waitFor(); await pageA.reload({ waitUntil: 'networkidle' });
     assert.equal(await stored(pageA, a), users[0].id, `signing out of ${b} does not sign out ${a}`); assert.equal(await stored(pageB, b), null);
-    await tools(pageA).button('Account').click(); await tools(pageA).button('Log out').first().waitFor(); await tools(pageA).button('Close').click();
+    await openDrawerOn(pageA, 'Log out'); await tools(pageA).button('Close').click();
     await pageB.reload({ waitUntil: 'networkidle' }); await signedOut(pageB, b);
     assert.deepEqual(errors, []);
     console.log(`PASS: ${a} and ${b} keep separate sessions in one browser (one origin): signing in to one never signs in to the other, either way round`);

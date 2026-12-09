@@ -12,6 +12,7 @@ const booleanFields = [
   ...hooks.map(name => `hook_${name}_enabled`),
 ];
 
+const integerFields = ['sms_otp_exp', 'sms_max_frequency', 'rate_limit_sms_sent'];
 export async function checkLiveAuth({ env = process.env, fetchImpl = fetch } = {}) {
   const ref = env.SUPABASE_PROJECT_REF;
   const token = env.SUPABASE_ACCESS_TOKEN;
@@ -33,16 +34,18 @@ export async function checkLiveAuth({ env = process.env, fetchImpl = fetch } = {
   if (Object.keys(data).some(key => key.startsWith('hook_') && !hookFields.has(key))) {
     return ['Hosted Auth configuration contains an unknown hook field.'];
   }
-  if ([...stringFields, ...booleanFields].some(field => !Object.hasOwn(data, field))) {
+  if ([...stringFields, ...booleanFields, ...integerFields].some(field => !Object.hasOwn(data, field))) {
     return ['Hosted Auth configuration is missing a required field.'];
   }
+  if (integerFields.some(field => data[field] !== null && !Number.isInteger(data[field]))) return ['Hosted Auth configuration has a malformed field.'];
   if (stringFields.some(field => data[field] !== null && typeof data[field] !== 'string')
     || booleanFields.some(field => data[field] !== null && typeof data[field] !== 'boolean')
     || (data.security_captcha_provider !== null && !data.security_captcha_provider.trim())) {
     return ['Hosted Auth configuration has a malformed field.'];
   }
   const auth = {
-    sms: { test_otp: data.sms_test_otp?.trim() ? { present: true } : {} },
+    sms: { test_otp: data.sms_test_otp?.trim() ? { present: true } : {}, otp_expiry: data.sms_otp_exp, max_frequency: data.sms_max_frequency },
+    rate_limit: { sms_sent: data.rate_limit_sms_sent },
     captcha: { enabled: data.security_captcha_enabled, provider: data.security_captcha_provider, secret: data.security_captcha_secret },
     site_url: data.site_url,
     additional_redirect_urls: data.uri_allow_list ? data.uri_allow_list.split(',').map(s => s.trim()) : [],

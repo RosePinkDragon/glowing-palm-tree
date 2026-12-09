@@ -3,6 +3,7 @@ import { mkdir } from 'node:fs/promises';
 import { chromium } from 'playwright';
 import { serveWeb } from '../../scripts/serve-web.mjs';
 import { offerRpcMock } from './offer-mocks.mjs';
+import { openDrawerOn, settleControl } from './drawer.mjs';
 import { otpSignIn, profileFixture } from './otp-login.mjs';
 
 // Actual exports → installed SDK → deterministic scoped HTTP fixture → drawer/detail.
@@ -360,11 +361,12 @@ async function reorderScenarios({ page, context, server, slug, item, rows, fixtu
   await page.evaluate(() => { window.__delayCartEvents = false; });
   // Logout while a fresh-menu fetch is outstanding cannot resurrect the old account's cart.
   const identityGate = heldMenu(); await reorder(); await identityGate.pending;
-  await other.getByRole('button', { name: 'Account', exact: true }).click();
+  await openDrawerOn(other, 'Account options');
   await other.getByRole('button', { name: 'Account options', exact: true }).click(); await other.getByRole('button', { name: 'Log out', exact: true }).first().click();
   identityGate.release(); await page.getByRole('heading', { name: 'Reorder', exact: true }).waitFor({ state: 'hidden' });
-  await page.waitForFunction(key => JSON.parse(localStorage.getItem(key)).ownerId === null, key);
-  assert.deepEqual((await saved()).lines, []); await other.close();
+  // Sign-out removes the cart record (#247); either way nothing of the old account's cart is left.
+  await page.waitForFunction(key => { const raw = localStorage.getItem(key); return raw === null || (JSON.parse(raw).ownerId === null && !JSON.parse(raw).lines.length); }, key);
+  assert.deepEqual((await saved())?.lines ?? [], []); await other.close();
   console.log(`PASS: ${slug} reorder fresh prices/skips, drawer layer/focus, empty/Add/Replace/Cancel, atomic limits/storage, pending checkout, identity and cross-tab races`);
 }
 
@@ -528,7 +530,7 @@ try {
         const avatarStyle = await avatar.evaluate(node => { const style = getComputedStyle(node); const rect = node.getBoundingClientRect(); return { width: rect.width, height: rect.height, radius: parseFloat(style.borderRadius), border: style.borderTopColor }; });
         assert.ok(Math.abs(avatarStyle.width - 60) < 0.1, 'avatar is 60px wide'); assert.ok(Math.abs(avatarStyle.height - 60) < 0.1, 'avatar is 60px high'); assert.equal(avatarStyle.radius, 30);
         assert.equal(avatarStyle.border, brand ? 'rgb(198, 172, 112)' : 'rgb(255, 255, 255)');
-        await layoutPage.getByRole('dialog').getByRole('button', { name: 'Log out', exact: true }).click();
+        await (await settleControl(layoutPage, 'Log out')).click();
         fixture.authSession = null; profileFixture(layoutPage).mode = 'unavailable';
         await layoutPage.getByRole('button', { name: 'Account', exact: true }).click();
         await otpSignIn(layoutPage, { email: user.email });
@@ -633,7 +635,7 @@ try {
         await page.getByRole('button', { name: label, exact: true }).click();
         await page.getByText(text, { exact: false }).waitFor();
       }
-      await page.getByRole('button', { name: 'Account', exact: true }).click();
+      await openDrawerOn(page, 'Account options');
       await page.getByRole('button', { name: 'Account options', exact: true }).click();
       await page.getByRole('button', { name: 'Edit profile', exact: true }).click();
       await page.getByText("We couldn't load your profile", { exact: true }).waitFor(); // the shared sign-in helper answers the profile read with 503 (#45)
@@ -642,6 +644,7 @@ try {
       await page.getByText('Phone not added', { exact: true }).waitFor();
       await settledDrawer(page);
       await page.screenshot({ path: `dist/browser/${slug}-account-desktop.png`, fullPage: true });
+      await settleControl(page, 'Account options');
       await page.getByRole('button', { name: 'Account options', exact: true }).click();
       await page.getByRole('button', { name: 'Edit profile', exact: true }).waitFor();
       await page.keyboard.press('Escape');
@@ -658,6 +661,7 @@ try {
       const readCount = await page.evaluate(() => window.__heldOrdersRead ?? 0);
       const waitForHeld = new Promise(resolve => { held = resolve; }); holdOrders = true;
       await page.getByRole('button', { name: 'Refresh orders', exact: true }).click(); await waitForHeld;
+      await settleControl(page, 'Account options');
       await page.getByRole('button', { name: 'Account options', exact: true }).click();
       await page.getByRole('button', { name: 'Log out', exact: true }).first().click();
       release?.();

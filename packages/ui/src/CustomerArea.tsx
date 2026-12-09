@@ -76,7 +76,7 @@ export function CustomerArea({ businessId }: { businessId: BusinessSlug }) {
   const draft = useCustomerCart(businessId, market.session?.user.id ?? null, market.authReady, market.identityVersion, market.menu, !!market.business && !market.loading, { enabled: !demo && !!market.business && !market.loading, phone: market.session?.user.phone, profile: profileRead.current });
   // Ending the session (the draft reset and the sign-out call) is separate from "sign out": Delete account and Leave end it directly, since they clear the phone themselves.
   const endSession = async () => { draft.clearForSignOut(); await market.preferences.signOut(); };
-  useAccountSwitchCleanup(market.session?.user.id ?? null, market.authReady, businessId);
+  useAccountSwitchCleanup(market.session?.user.id ?? null, market.authReady, businessId, market.setAttempt);
   const { signOut: signOutAndClear, confirm: signOutConfirm } = useSignOut({ market, businessId, resetCart: draft.resetCart, endSession });
   const currentDish = selectedDish && sameIdentity(selectedDish.identity, market.identity.current) ? draft.menu.find(item => item.id === selectedDish.id) : undefined;
   const [reorder, setReorder] = useState<{ order: Order; restoreFocus: () => void; identity: typeof market.identity.current } | null>(null);

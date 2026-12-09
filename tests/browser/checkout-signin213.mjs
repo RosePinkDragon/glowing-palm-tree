@@ -95,12 +95,13 @@ async function run(slug, brand) {
     assert.ok((await body()).includes('1 × Sign-in fixture meal'), 'the saved order lines are shown'); assert.ok((await body()).includes('You were signed out before this order could be checked'), 'plain card copy'); assert.equal((await body()).includes('may have been received'), false);
     await button('Retry order recovery').click(); await page.waitForURL(/\/orders\//);
     assert.deepEqual(orders.map(o => o.key), [key, key], 'the retry reuses the same idempotency key'); assert.equal(await attemptKey(), null, 'the attempt is released after the order');
-    // 3. Signing in as a different user never reuses the attempt: the existing identity handling asks for the original account.
+    // 3. Signing in as a different user never reuses the attempt: it is cleared as the previous account's (#247), the card goes with it, and nothing is sent.
     placed = null; orders.length = 0;
     await fillAndPlace(); await expectSignedOutFlow(); const second = await attemptKey(); assert.ok(second && second !== key);
-    await otpSignIn(page, { email: users[1].email }); await text('Order awaiting confirmation').waitFor();
-    await button('Retry order recovery').click(); await text('Sign in with the account used for this order to recover it.').waitFor();
-    assert.equal(orders.length, 1, 'nothing is sent for the other user'); assert.equal(await attemptKey(), second, 'the attempt is untouched');
+    await otpSignIn(page, { email: users[1].email });
+    await page.waitForFunction(k => localStorage.getItem(k) === null, `market:checkout:${slug}`);
+    await page.getByText('Order awaiting confirmation', { exact: true }).waitFor({ state: 'hidden' });
+    assert.equal(orders.length, 1, 'nothing is sent for the other user'); assert.equal(await attemptKey(), null, 'the previous account\'s attempt is cleared');
     assert.deepEqual(errors, []);
     console.log(`PASS: ${slug} ended session at checkout keeps the cart and attempt, goes to sign-in, and retries with the same key`);
   } catch (error) { await shot('failure').catch(() => {}); throw error; }

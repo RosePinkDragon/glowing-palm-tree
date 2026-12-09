@@ -5,7 +5,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import type { BusinessSlug } from '@market/core';
 import { MarketButton } from './components';
 import { AccessiblePanel, capturePanelFocus, restorePanelFocus } from './AccessiblePanel';
-import { attemptKey, sameIdentity } from './checkout-state';
+import { attemptKey, readAttempt, sameIdentity, type CheckoutAttempt } from './checkout-state';
 import { checkAttempt, clearLocalUserData, clearPreviousAccount, lastUserKey, signOutAnywayCopy, type AttemptCheckResult } from './local-data';
 import type { useMarket } from './useMarket';
 
@@ -29,7 +29,7 @@ export function useAttemptCheck(market: Market, businessId: BusinessSlug) {
  * The login expired (nothing was cleaned, so the same person can continue), then a DIFFERENT account signed in: the previous account's personal
  * data goes first, by the sign-out rules (each account keeps its own consent). The last signed-in account is remembered per restaurant.
  */
-export function useAccountSwitchCleanup(userId: string | null, authReady: boolean, businessId: BusinessSlug) {
+export function useAccountSwitchCleanup(userId: string | null, authReady: boolean, businessId: BusinessSlug, showAttempt: (attempt: CheckoutAttempt | null) => void) {
   useEffect(() => {
     if (!authReady || !userId) return;
     let active = true;
@@ -37,12 +37,17 @@ export function useAccountSwitchCleanup(userId: string | null, authReady: boolea
       try {
         const previous = await AsyncStorage.getItem(lastUserKey(businessId));
         if (!active) return;
-        if (previous && previous !== userId && (await clearPreviousAccount(AsyncStorage, businessId, previous, userId)).length) return; // retried at the next sign-in
+        if (previous && previous !== userId) {
+          const failed = await clearPreviousAccount(AsyncStorage, businessId, previous, userId);
+          // The screen holds the attempt it read at start-up (storage events only reach other tabs), so show what is left, not the previous account's order card.
+          if (active) showAttempt(readAttempt(await AsyncStorage.getItem(attemptKey(businessId)), businessId));
+          if (failed.length) return; // retried at the next sign-in
+        }
         if (active && previous !== userId) await AsyncStorage.setItem(lastUserKey(businessId), userId);
       } catch { /* a blocked storage must never stop signing in; the next sign-in tries again */ }
     })();
     return () => { active = false; };
-  }, [userId, authReady, businessId]);
+  }, [userId, authReady, businessId, showAttempt]);
 }
 
 /**
