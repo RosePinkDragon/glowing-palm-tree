@@ -79,7 +79,7 @@ begin
   execute stmt; get diagnostics rows = row_count;
   if rows <> 1 then raise exception 'expected one row for [%], got %', stmt, rows; end if;
 end $$;
--- The statements under test. Owner (3) edits the Ammu Sammu menu and offers; customer (1) manages their own address and inbox.
+-- The statements under test. Owner (3) edits the Ammu Sammu menu and offers; customer (1) manages their own address.
 create function public.t_writes() returns text[] language sql immutable as $$ select array[
   -- (statement, actor) pairs flattened: even index = actor, odd = statement
   '3', $s$insert into public.menu_items(business_id,name,category_id,price_paise,diet) values ('10000000-0000-4000-8000-000000000001','RLS new','21320000-0000-4000-8000-0000000000c1',100,'veg')$s$,
@@ -135,7 +135,7 @@ select public.t_ok(3, $s$update public.menu_categories set name='RLS third renam
 select public.t_ok(3, $s$delete from public.menu_categories where id='21320000-0000-4000-8000-0000000000c3'$s$);
 select public.t_ok(3, $s$insert into public.offers(business_id,name,kind,value,apply_mode) values ('10000000-0000-4000-8000-000000000001','RLS second offer','percent',5,'automatic')$s$);
 select public.t_ok(3, $s$update public.offers set name='RLS second renamed' where name='RLS second offer'$s$);
--- Customers manage their own addresses and inbox marker.
+-- Customers manage their own addresses.
 select public.t_ok(1, $s$insert into public.customer_addresses(label,house,street_area,latitude,longitude,location_source) values ('work','RLS second','RLS road',0.5,0.5,'pin')$s$);
 select public.t_ok(1, $s$update public.customer_addresses set house='RLS second edited' where house='RLS second'$s$);
 select public.t_ok(1, $s$delete from public.customer_addresses where house='RLS second edited'$s$);

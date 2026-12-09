@@ -37,7 +37,6 @@ async function newContext(slug, audience, user, server, handler) {
     if (url.pathname === '/auth/v1/token') return json(session(user));
     if (url.pathname === '/auth/v1/user') return json(user);
     if (url.pathname.startsWith('/storage/v1/object/public/')) return route.fulfill({ status: 200, contentType: 'image/png', body: png });
-    if (url.pathname === '/rest/v1/rpc/customer_notification_unread_count') return json(0);
     return handler(request, url, json);
   });
   const page = await context.newPage(); page.setDefaultTimeout(15000); page.on('pageerror', error => errors.push(error.message));

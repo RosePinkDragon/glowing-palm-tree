@@ -80,7 +80,6 @@ async function world(slug, brand) {
       const answer = { outcome: 'quoted', pricing: q.pricing, offer_error: null, nudge: q.nudge }; await pass('quote'); return json(answer);
     }
     if (path === '/rest/v1/rpc/list_addresses') return json([addressRow]);
-    if (path === '/rest/v1/rpc/customer_notification_unread_count') return json(0);
     if (path === '/rest/v1/customer_businesses') return json([]);
     if (path === '/rest/v1/rpc/place_order') {
       const body = request.postDataJSON(), terms = body.p_accepted_pricing; fx.places.push({ who, body });

@@ -66,7 +66,6 @@ try {
         }
         if (method === 'DELETE') { writes.push({ method, id }); fixture.rows = fixture.rows.filter(item => item.id !== id); return route.fulfill({ status: 204, body: '' }); }
       }
-      if (url.pathname === '/rest/v1/rpc/customer_notification_unread_count') return json(0); // inbox badge (#55)
       if (url.pathname === '/rest/v1/profiles') return profilesUnavailable(route); // the drawer reads the profile (#45): unavailable here
       throw new Error(`Unexpected addresses request ${method} ${url.pathname}`);
     });

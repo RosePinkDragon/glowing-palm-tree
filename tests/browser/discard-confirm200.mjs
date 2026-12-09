@@ -41,7 +41,6 @@ async function newContext(slug, audience, user, server, handler) {
     if (url.pathname === '/auth/v1/token') return json(session(user));
     if (url.pathname === '/auth/v1/user') return json(user);
     if (url.pathname.startsWith('/storage/v1/object/public/')) return route.fulfill({ status: 200, contentType: 'image/png', body: png });
-    if (url.pathname === '/rest/v1/rpc/customer_notification_unread_count') return json(0);
     if (url.pathname === '/rest/v1/profiles') return profilesUnavailable(route); // the drawer reads the profile (#45): unavailable here
     return handler(request, url, json);
   });

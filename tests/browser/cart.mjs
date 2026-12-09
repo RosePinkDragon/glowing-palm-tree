@@ -101,7 +101,6 @@ try {
       if (pricingMode === 'lost') return route.abort('failed');
       return json({ outcome: 'placed', id: pricingOrder.id });
     }
-    if (url.pathname === '/rest/v1/rpc/customer_notification_unread_count') return json(0); // inbox badge (#55)
     if (url.pathname === '/rest/v1/customer_businesses') return json([]);
     if (url.pathname === '/rest/v1/profiles') return profilesUnavailable(route); // checkout reads the profile (#45): unavailable here, so "Me" keeps the typed name
     throw new Error('Unhandled cart fixture: ' + request.method() + ' ' + url.pathname);
