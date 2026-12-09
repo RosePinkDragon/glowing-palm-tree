@@ -34,7 +34,6 @@ import { capturePanelFocus, restorePanelFocus } from './AccessiblePanel';
 import { ReorderPanel } from './ReorderPanel';
 import { CustomerLegal, CustomerSupport } from './CustomerSupport';
 import { CustomerAddresses } from './CustomerAddresses';
-import { CustomerNotifications } from './CustomerNotifications';
 import { CustomerProfile, NameGate } from './CustomerProfile';
 import { useAccountSwitchCleanup, useSignOut } from './useSignOut';
 import { AccountDeletedNotice, DeleteAccountPage } from './DeleteAccount';
@@ -330,7 +329,7 @@ export function CustomerArea({ businessId }: { businessId: BusinessSlug }) {
     {page === 'Menu' && carta ? <CartaHeader name={name} {...menuProps} edge={width >= 760 ? 0 : edge} /> : null}
     {page === 'Menu' && !carta ? <View style={{ gap: 6 }}><Text accessibilityRole="header" aria-level={1} style={{ fontSize: 34, lineHeight: 42, color: colors.ink, ...(fonts.heading ? { fontFamily: fonts.heading } : { fontWeight: '700' as const }) }}>{name}</Text>{facts ? <MarketText variant="muted">{facts}</MarketText> : null}</View> : null}
 
-    {page !== 'Menu' && page !== 'Cart' && page !== 'Help' && page !== 'Privacy' && page !== 'Terms' && page !== 'Order' && page !== 'Profile' && page !== 'Addresses' && page !== 'Notifications' && page !== 'DeleteAccount' ? <View style={{ gap: 8 }}><MarketText variant="eyebrow">{name}</MarketText><MarketText variant="title">Good food starts here.</MarketText><MarketText variant="muted">Explore the menu and find something for your table.</MarketText></View> : null}
+    {page !== 'Menu' && page !== 'Cart' && page !== 'Help' && page !== 'Privacy' && page !== 'Terms' && page !== 'Order' && page !== 'Profile' && page !== 'Addresses' && page !== 'DeleteAccount' ? <View style={{ gap: 8 }}><MarketText variant="eyebrow">{name}</MarketText><MarketText variant="title">Good food starts here.</MarketText><MarketText variant="muted">Explore the menu and find something for your table.</MarketText></View> : null}
 
     {!demo && (page === 'Menu' || page === 'Cart') && !menuFailure && !(market.offline && market.catalogError) ? <RestaurantNotice businessId={businessId} business={market.business} ready={market.businessReady} error={market.catalogError} retry={market.load} refused={refused} closedByHours={closedByHours} /> : null}
     {demo ? <MarketCard><MarketText variant="heading">Sample menu</MarketText><MarketText variant="muted">Items and prices shown as examples are for browsing only. Ordering is unavailable.</MarketText></MarketCard> : null}
@@ -359,7 +358,6 @@ export function CustomerArea({ businessId }: { businessId: BusinessSlug }) {
     {page === 'Privacy' || page === 'Terms' ? <CustomerLegal businessId={businessId} kind={page === 'Privacy' ? 'privacy' : 'terms'} go={path => navigation.current?.go(path)} /> : null}
     {page === 'DeleteAccount' ? <DeleteAccountPage demo={demo} market={market} signOut={endSession} go={path => navigation.current?.go(path)} /> : null}
     {page === 'Addresses' ? <CustomerAddresses market={market} /> : null}
-    {page === 'Notifications' ? <CustomerNotifications market={market} go={path => navigation.current?.go(path)} /> : null}
     {page === 'Profile' ? <CustomerProfile market={market} onDone={() => navigation.current?.go('/')} leave={<LeaveRestaurant market={market} businessId={businessId} resetCart={draft.resetCart} signOut={endSession} onLeft={setLeftNotice} />} deletion={demo ? undefined : { signOut: endSession, onDeleted: setDeleted, go: path => navigation.current?.go(path), login: next => navigation.current?.login(next) }} /> : null}
   </ScrollView>;
   const sheet = confirming ? confirmationCopy(confirming.confirmation, confirming.address, confirming.totalPaise) : null;

@@ -71,20 +71,14 @@ test('owner direct writes and reorders ask for sign-in when the session is inact
   });
 });
 
-test('customer address writes and notification markers ask for sign-in when the session is inactive', async () => {
+test('customer address writes ask for sign-in when the session is inactive', async () => {
   await withService('customer', async (service, refuse) => {
     refuse('session');
     await assert.rejects(service.saveAddress(address), code('SIGN_IN_REQUIRED'), 'add address');
     await assert.rejects(service.saveAddress(address, { id: uuid(5), version: 1 }), code('SIGN_IN_REQUIRED'), 'edit address');
     await assert.rejects(service.deleteAddress(uuid(5)), code('SIGN_IN_REQUIRED'), 'delete address');
-    await assert.rejects(service.markNotificationRead(uuid(6)), code('SIGN_IN_REQUIRED'), 'mark one notification read');
-    await assert.rejects(service.markAllNotificationsRead(), code('SIGN_IN_REQUIRED'), 'mark all notifications read');
-    // The session message is shown, not the generic notification failure.
-    await assert.rejects(service.markNotificationRead(uuid(6)), (e: unknown) => e instanceof ServiceError && /sign in again/i.test(e.message));
-    // Ordinary 42501 keeps its existing codes: the notification feed's generic denial, and the address "sign in" mapping.
+    // Ordinary 42501 keeps the address "sign in" mapping.
     refuse('rls');
-    await assert.rejects(service.markNotificationRead(uuid(6)), code('NOTIFICATION_ACCESS_DENIED'));
-    await assert.rejects(service.markAllNotificationsRead(), code('NOTIFICATION_ACCESS_DENIED'));
     await assert.rejects(service.saveAddress(address), code('SIGN_IN_REQUIRED'));
   });
 });

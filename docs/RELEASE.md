@@ -301,7 +301,7 @@ The baseline writes one private customer feed entry per order status event in th
 transaction as the order. It is independent of push consent, device count and push retries.
 The feed is deliberately excluded from Realtime, including DELETE events. Restaurant
 owners cannot read the feed for their restaurant, even if they also placed an order.
-The customer screen remains separate work.
+The customer apps no longer have a notifications screen (#306); order status is shown on the order details page and in Your orders. The feed's server objects are dropped by the #306 migration.
 
 Customer reads hide rows older than 30 days. A trusted server caller can execute
 `public.purge_expired_customer_notifications()` to delete expired rows; it returns the

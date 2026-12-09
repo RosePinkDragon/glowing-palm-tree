@@ -43,7 +43,6 @@
     ],
     "inbox-leave": [
       "tests/browser/cart-undo204.mjs",
-      "tests/browser/inbox55.mjs",
       "tests/browser/profile45.mjs",
       "tests/browser/leave52.mjs",
       "tests/browser/otp50.mjs",
