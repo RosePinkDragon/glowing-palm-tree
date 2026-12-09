@@ -251,22 +251,6 @@ test('admin catalogue mutations use checked membership and tenant-scoped request
   } finally { globalThis.fetch = originalFetch; }
 });
 
-test('password reset uses PKCE and persists the verifier', async () => {
-  const originalFetch = globalThis.fetch;
-  const memory = new Map<string, string>();
-  const storage = { getItem: (k: string) => memory.get(k) ?? null, setItem: (k: string, v: string) => { memory.set(k, v); }, removeItem: (k: string) => { memory.delete(k); } };
-  let body: Record<string, unknown> = {};
-  globalThis.fetch = async (_input, init) => { body = JSON.parse(String(init?.body)); return Response.json({}); };
-  try {
-    const service = createMarketServices({ businessSlug: slug, audience: 'customer', config: { url: 'https://example.test', anonKey: 'sb_publishable_test' }, storage });
-    await service.auth.resetPassword('user@example.test', 'market://reset');
-    assert.equal(typeof body.code_challenge, 'string');
-    assert.equal(body.code_challenge_method, 's256');
-    assert.ok([...memory.keys()].some(key => key.endsWith('-code-verifier')));
-    service.dispose();
-  } finally { globalThis.fetch = originalFetch; }
-});
-
 test('browser callback waits for explicit code exchange', async () => {
   const originalFetch = globalThis.fetch;
   const windowDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'window');

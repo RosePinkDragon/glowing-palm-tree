@@ -110,3 +110,10 @@ test('the CLI exits 1 on an unsafe file and 0 on the committed one, from any cwd
   assert.throws(() => execFileSync(process.execPath, [script, 'check', bad], { cwd: dir, stdio: 'pipe' }), (e) => e.status === 1);
   assert.match(execFileSync(process.execPath, [script, 'check'], { cwd: dir, encoding: 'utf8' }), /production-safe/);
 });
+
+test('rejects email signup on or unset (#50), and disabled phone sign-up', () => {
+  rejected(committed.replace('[auth.email]\nenable_signup = false', '[auth.email]\nenable_signup = true'), /auth\.email\] enable_signup/);
+  rejected(committed.replace('[auth.email]\nenable_signup = false\n', ''), /auth\.email\] enable_signup/);
+  rejected(committed + '\n[auth]\nenable_signup = false\n', /Sign-up must stay enabled/);
+});
+test('the local overlay keeps email signup off', () => assert.doesNotMatch(overlay, /\[auth\.email\]/));

@@ -11,7 +11,6 @@ export function useMarketAuth(services: Services, identity: RefObject<Identity>,
   const [session, setSession] = useState<Session>(null);
   const [authReady, setAuthReady] = useState(false);
   const [identityVersion, setIdentityVersion] = useState(0);
-  const [recovery, setRecovery] = useState(false);
   const [notice, setNotice] = useState('');
   useEffect(() => {
     let active = true;
@@ -20,7 +19,7 @@ export function useMarketAuth(services: Services, identity: RefObject<Identity>,
       const started = identity.current; let authEventSeen = false;
       const applySession = (s: Session) => { const next = nextIdentity(identity.current, s?.user.id ?? null); if (next !== identity.current) { identity.current = next; setIdentityVersion(next.generation); } setSession(s); setAuthReady(true); };
       void services.auth.session().then(s => { if (active && !authEventSeen && sameIdentity(started, identity.current)) applySession(s); }).catch(e => { if (active && !authEventSeen && sameIdentity(started, identity.current)) { setError(messageOf(e)); setAuthReady(true); } });
-      const unsubscribe = services.auth.onChange(async (event, s) => { if (active) { authEventSeen = true; applySession(s); if (event === 'PASSWORD_RECOVERY') setRecovery(true); } });
+      const unsubscribe = services.auth.onChange(async (_event, s) => { if (active) { authEventSeen = true; applySession(s); } });
       const handledUrls = new Set<string>();
       const handleUrl = async (url: string) => {
         if (handledUrls.has(url)) return;
@@ -45,6 +44,6 @@ export function useMarketAuth(services: Services, identity: RefObject<Identity>,
     setAuthReady(true);
     return () => { active = false; services.dispose(); };
   }, [services, identity, setError]);
-  return { session, authReady, identityVersion, recovery, setRecovery, notice, setNotice };
+  return { session, authReady, identityVersion, notice, setNotice };
 }
 function messageOf(error: unknown) { return error instanceof Error ? error.message : 'Something went wrong. Please try again.'; }
