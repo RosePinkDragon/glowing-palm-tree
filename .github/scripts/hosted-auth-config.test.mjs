@@ -51,6 +51,15 @@ test('rejects duplicate keys and duplicate tables', () => {
   rejected(committed + '\n[auth.captcha]\nenabled = false\n', /strict parser/);
 });
 
+test('rejects an OTP expiry above 10 minutes, or none', () => {
+  rejected(committed.replace('otp_expiry = 600', 'otp_expiry = 3600'), /otp_expiry/);
+  rejected(committed.replace('otp_expiry = 600\n', ''), /otp_expiry/);
+});
+test('rejects a resend interval under 30 seconds, or none', () => {
+  rejected(committed.replace('max_frequency = "30s"', 'max_frequency = "5s"'), /max_frequency/);
+  rejected(committed.replace('max_frequency = "30s"\n', ''), /max_frequency/);
+});
+test('rejects an SMS rate limit above 30 per hour', () => rejected(committed + '\n[auth.rate_limit]\nsms_sent = 100\n', /sms_sent/));
 test('rejects a localhost site_url', () => rejected(committed + '\n[auth]\nsite_url = "http://localhost:3000"\n', /site_url/));
 test('rejects 127.0.0.1 and host.docker.internal redirect URLs', () => {
   rejected(committed + '\n[auth]\nadditional_redirect_urls = ["https://127.0.0.1/x"]\n', /redirect/);
