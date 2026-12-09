@@ -30,7 +30,7 @@ try {
     const business = { id: ids[slug], slug, name, delivery_fee_paise: 2000, min_order_paise: 0, is_demo: false, ordering_enabled: true, accepting_orders: true };
     const link = (s, state = 'active') => ({ business_id: ids[s], generation: generations[s], state, businesses: { slug: s, name: names[s] } });
     // The fixture owns the "server": links, leave behaviour, and every call it saw.
-    const fixture = { links: [link(slug)], leave: [], leaveMode: 'ok', leaveDelay: 0, joins: 0, orders: 0, keys: [], created: 0, placeMode: 'ok', logouts: [], authed: true, errors: [] };
+    const fixture = { links: [link(slug)], leave: [], leaveMode: 'ok', leaveDelay: 0, joins: 0, orders: 0, keys: [], created: 0, placeMode: 'ok', lookupMode: 'none', lookups: [], logouts: [], authed: true, errors: [] };
     const requestKey = `market:leave:${slug}:${encodeURIComponent(userId)}`, cartStorageKey = `market:cart:${slug}`, prefKey = `market:preferences:${slug}:customer:${encodeURIComponent(userId)}`, prefV2Key = `market:preferences:v2:${slug}:customer:${encodeURIComponent(userId)}`, sessionKey = `market:${encodeURIComponent(api)}:${slug}:customer`;
     const item = { id: '52900000-0000-4000-8000-000000000001', name: 'Leave fixture meal', description: 'Synthetic fixture', category_id: '52900000-0000-4000-8000-000000000002', menu_categories: { name: 'Meals', sort_order: 0 }, price_paise: 10000, available: true, is_demo: false, is_featured: false, sort_order: 0, image_url: null };
     const cartItem = { id: item.id, businessId: slug, name: item.name, categoryId: item.category_id, categorySortOrder: 0, description: '', category: 'Meals', pricePaise: 10000, isAvailable: true, isDemo: false };
@@ -63,6 +63,11 @@ try {
       if (url.pathname === '/rest/v1/menu_items') return json([item]);
       if (url.pathname === '/rest/v1/menu_categories') return json([{ id: item.category_id, name: 'Meals', sort_order: 0 }]);
       if (url.pathname === '/rest/v1/customer_businesses') return json(fixture.links);
+      if (url.pathname === '/rest/v1/orders' && url.searchParams.has('idempotency_key')) { // the read-only attempt lookup (#247)
+        fixture.lookups.push(url.searchParams.get('idempotency_key').replace(/^eq\./, ''));
+        if (fixture.lookupMode === 'fail') return route.abort('failed');
+        return json(fixture.lookupMode === 'active' ? [{ id: orderId, status: 'preparing' }] : fixture.lookupMode === 'done' ? [{ id: orderId, status: 'delivered' }] : []);
+      }
       if (url.pathname === '/rest/v1/orders') return json(url.searchParams.has('id') ? placed : []);
       if (rpc === 'list_addresses') return json([{ id: '53000000-0000-4000-8000-000000000001', label: 'home', custom_label: null, house: 'Flat 3', street_area: 'Sai Krupa Apartments, Bharne Naka', landmark: null, ...HOME, location_source: 'pin', version: 1, updated_at: '2026-11-15T10:00:00Z', in_area: true, distance_m: 1200 }]);
       if (rpc === 'leave_business') {
@@ -161,6 +166,26 @@ try {
       assert.equal(fixture.leave.at(-1).p_request_id, pendingId, 'retry after a failure reuses the request ID');
       assert.doesNotMatch(await page.locator('body').innerText(), /RAW SERVER TEXT|Failed to fetch/);
       await shot('error-retry');
+
+      // 4b. (#247) A saved order attempt is looked up on the server, read-only: an order is NEVER placed by Leave. A lookup that fails, or an order still in progress,
+      // blocks Leave and keeps the record; nothing found (or a finished order) clears the restaurant's record and Leave goes ahead.
+      const attemptStorageKey = `market:checkout:${slug}`, ordersBeforeAttempt = fixture.orders, leavesBeforeAttempt = fixture.leave.length;
+      const seededAttempt = JSON.stringify({ version: 2, businessId: slug, userId, idempotencyKey: '52900000-0000-4000-8000-000000000099', lines: [{ item: { id: '52900000-0000-4000-8000-000000000001', businessId: slug, name: 'Leave fixture meal' }, quantity: 1 }],
+        pricing: { lines: [{ menu_item_id: '52900000-0000-4000-8000-000000000001', quantity: 1, unit_price_paise: 10000, line_total_paise: 10000 }], delivery_fee_paise: 2000, min_order_paise: 0, subtotal_paise: 10000, total_paise: 12000 },
+        delivery: { name: 'Rohan Sawant', phone: '9876543210' }, savedAddress: { id: '52900000-0000-4000-8000-000000000098', version: 1 }, location: null });
+      const blockedCopy = text('An order you just placed may still be processing. You can leave this restaurant once it is confirmed. Check Your orders, then try again.');
+      await page.evaluate(([key, value]) => localStorage.setItem(key, value), [attemptStorageKey, seededAttempt]);
+      for (const mode of ['fail', 'active']) {
+        fixture.lookupMode = mode; await button(`Try again to leave ${name}`).click(); await blockedCopy.waitFor();
+        assert.equal(fixture.leave.length, leavesBeforeAttempt, `lookup ${mode}: no leave request`);
+        assert.equal(await stored(attemptStorageKey), seededAttempt, `lookup ${mode}: the unconfirmed attempt is kept`);
+      }
+      fixture.lookupMode = 'none'; fixture.leaveMode = 'lost'; await button(`Try again to leave ${name}`).click();
+      await text('We could not finish leaving just now. Check your connection and try again.').waitFor();
+      assert.equal(await stored(attemptStorageKey), null, 'nothing found on the server: the attempt record is cleared before the leave goes ahead');
+      assert.equal(fixture.leave.length, leavesBeforeAttempt + 1, 'then the leave request was sent');
+      assert.equal(fixture.orders, ordersBeforeAttempt, 'Leave never places an order');
+      assert.deepEqual([...new Set(fixture.lookups)], ['52900000-0000-4000-8000-000000000099'], 'only read-only lookups, all by the attempt\'s key (the client retries a failed read itself)');
 
       // 5. Lost response (the leave committed) then Retry: same request ID, then local cleanup and local sign-out.
       fixture.leaveMode = 'lost'; await button(`Try again to leave ${name}`).click();

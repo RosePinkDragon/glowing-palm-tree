@@ -842,6 +842,19 @@ export function createMarketServices(options: ServiceOptions) {
     scope.ensureCurrent(); fail(error, 'Could not load your order');
     return data ? mapOrder(data as OrderRow, slug) : null;
   };
+  /**
+   * Read-only: does this customer already have the order that a saved checkout attempt (idempotency key) would have placed? It never places or changes
+   * anything. Row-level security already limits `orders` to the caller's own rows, and the column is selectable, so no new database function is needed.
+   * `active` is an order that is not yet delivered or cancelled (the same rule the server's Leave check uses).
+   */
+  const findOrderByAttempt = async (idempotencyKey: string): Promise<{ id: string; active: boolean } | null> => {
+    if (typeof idempotencyKey !== 'string' || !orderIdPattern.test(idempotencyKey)) throw new ServiceError('INVALID_ORDER_QUERY', 'The order reference is invalid.');
+    const scope = await customerOrderScope();
+    const { data, error } = await scope.db.from('orders').select('id, status').eq('business_id', scope.businessId).eq('customer_id', scope.userId).eq('idempotency_key', idempotencyKey).maybeSingle();
+    scope.ensureCurrent(); fail(error, 'Could not check your order');
+    const row = data as { id: string; status: string } | null;
+    return row ? { id: row.id, active: !['delivered', 'cancelled'].includes(row.status) } : null;
+  };
   // The customer profile (#45) belongs to the account, not to a restaurant, so its scope needs no business lookup.
   // Same identity rule as the order reads: a response that arrives after sign-out, an account switch or disposal is refused.
   const customerProfileScope = async () => {
@@ -1906,7 +1919,7 @@ export function createMarketServices(options: ServiceOptions) {
   const registerDeviceToken = (token: string, sessionAccessToken: string) => deviceTokenRpc('register_device_token', token, sessionAccessToken);
   const unregisterDeviceToken = (token: string, sessionAccessToken: string) => deviceTokenRpc('unregister_device_token', token, sessionAccessToken);
   const dispose = () => { if (disposed) return; disposed = true; clearSubscriptions(); for (const unsubscribe of [...publicSubscriptions]) unsubscribe(); authListener?.unsubscribe(); };
-  return { mode: client ? 'backend' as const : 'demo' as const, audience, persistenceAvailable: persistence.isAvailable, dispose, auth, joinBusiness, leaveBusiness, getMyRestaurants, getBusiness, getMenu, getOrders, getOrderHistory, getActiveOrders, getCustomerOrder, getProfile, saveProfile, listNotifications, markNotificationRead, markAllNotificationsRead, getUnreadNotificationCount, isAdmin, getOwnerDisplayName, getOwnerProfile, setOwnerDisplayName, listOwners, listOwnerEvents, addOwner, removeOwner, checkOrderBudget, resetOrderBudget, getRestaurantSettings, saveRestaurantSettings, saveOpeningHours, getCategories, saveCategory, deleteCategory, saveMenuItem, deleteMenuItem, setMenuItemAvailability, reorderMenuItems, reorderCategories, getDailySummary, uploadMenuPhoto, removeMenuPhoto, retryMenuPhotoCleanup, placeOrder, listActiveOffers, checkOfferCode, quoteOrder, listOffers, getDayOffers, createOffer, updateOffer, pauseOffer, resumeOffer, endOffer, listAddresses, saveAddress, deleteAddress, transitionOrder, subscribeOrders, setAcceptingOrders, subscribeBusinessState, registerDeviceToken, unregisterDeviceToken, requestAccountDeletion };
+  return { mode: client ? 'backend' as const : 'demo' as const, audience, persistenceAvailable: persistence.isAvailable, dispose, auth, joinBusiness, leaveBusiness, getMyRestaurants, getBusiness, getMenu, getOrders, getOrderHistory, getActiveOrders, getCustomerOrder, findOrderByAttempt, getProfile, saveProfile, listNotifications, markNotificationRead, markAllNotificationsRead, getUnreadNotificationCount, isAdmin, getOwnerDisplayName, getOwnerProfile, setOwnerDisplayName, listOwners, listOwnerEvents, addOwner, removeOwner, checkOrderBudget, resetOrderBudget, getRestaurantSettings, saveRestaurantSettings, saveOpeningHours, getCategories, saveCategory, deleteCategory, saveMenuItem, deleteMenuItem, setMenuItemAvailability, reorderMenuItems, reorderCategories, getDailySummary, uploadMenuPhoto, removeMenuPhoto, retryMenuPhotoCleanup, placeOrder, listActiveOffers, checkOfferCode, quoteOrder, listOffers, getDayOffers, createOffer, updateOffer, pauseOffer, resumeOffer, endOffer, listAddresses, saveAddress, deleteAddress, transitionOrder, subscribeOrders, setAcceptingOrders, subscribeBusinessState, registerDeviceToken, unregisterDeviceToken, requestAccountDeletion };
 }
 
 export type MarketServices = ReturnType<typeof createMarketServices>;

@@ -6,23 +6,19 @@ import { businesses, type BusinessSlug } from '@market/core';
 import { MarketButton, MarketStatus } from './components';
 import { AuthPanel } from './AuthPanel';
 import { AccessiblePanel, capturePanelFocus, restorePanelFocus } from './AccessiblePanel';
-import { blockedOrderLabels, blockedPageNote, blockingOrderLink, clearLocalKeys, keysToClear, deleteAccountCopy, deleteAccountEntry, deleteAccountPage, deletedNotice, deletionFailure, leaveInsteadCopy, pageDeletedNotice, type BlockingOrderLink, type DeleteAccountCopy, type DeletionFailure } from './account-deletion-model';
-import { cartKey } from './cart-state';
-import { attemptKey, sameIdentity } from './checkout-state';
-import { leaveInsteadHint, leaveRequestKey, type LeaveLink } from './leave-model';
-import { ownNameKey } from './recipient-model';
+import { blockedOrderLabels, blockedPageNote, blockingOrderLink, deleteAccountCopy, deleteAccountEntry, deleteAccountPage, deletedNotice, deletionFailure, leaveInsteadCopy, pageDeletedNotice, type BlockingOrderLink, type DeleteAccountCopy, type DeletionFailure } from './account-deletion-model';
+import { sameIdentity } from './checkout-state';
+import { leaveInsteadHint, type LeaveLink } from './leave-model';
+import { clearLocalUserData } from './local-data';
 import { MarketIcon } from './MarketIcons';
 import { useMarketFonts, useMarketTheme } from './theme';
-import { preferenceKeys } from './preferences-model';
 import type { useMarket } from './useMarket';
 
 type Market = ReturnType<typeof useMarket>;
 const keepId = 'delete-account-keep';
 
-/** Everything this phone saved for the account, in both restaurants' namespaces (guarded storage: a blocked key never stops the sign-out). */
+/** Both restaurants' namespaces: the account spans both apps. */
 const slugs = Object.keys(businesses) as BusinessSlug[];
-const deviceWideKeys = () => slugs.flatMap(slug => [cartKey(slug), attemptKey(slug)]);
-const accountKeys = (userId: string) => [...slugs.flatMap(slug => [...preferenceKeys(slug, 'customer', userId), leaveRequestKey(slug, userId)]), ownNameKey(userId)];
 
 /**
  * The one confirm flow (#51), shared by the Edit profile sheet and the public /delete-account page, so both send the same single call, map every
@@ -38,7 +34,7 @@ export function useAccountDeletion({ market, signOut, onDeleted }: { market: Mar
     // Sign out first: it also resets the cart draft, which writes an empty record for this account; the clean-up then removes that too.
     let signedOut = true;
     if (sameIdentity(started, market.identity.current)) { try { await signOut(); } catch { signedOut = false; } }
-    await clearLocalKeys(AsyncStorage, keysToClear(deviceWideKeys(), accountKeys(id), id, market.identity.current.userId));
+    await clearLocalUserData(AsyncStorage, { kind: 'delete', slugs, userId: id, currentUserId: market.identity.current.userId });
     setFailure(null);
     onDeleted({ signedOut });
   };

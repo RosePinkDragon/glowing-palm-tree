@@ -72,7 +72,7 @@ export const leaveEffects = (name: string, otherName: string) => [
   `You'll be signed out of this app only. Your account stays for the ${otherName} app.`,
 ];
 
-/** Checkout of a customer who left: the saved attempt is kept; rejoin once, then ask them to recover that same order. */
+/** Checkout of a customer who left (or whose attempt could not be cleared): the saved attempt is kept; rejoin once, then ask them to recover that same order. Leave itself now clears the restaurant's attempt (#247), after a read-only lookup. */
 export function checkoutLifecycleCopy(kind: 'join-required' | 'pending', name: string, rejoined?: boolean): string {
   if (kind === 'pending') return 'Your account is being updated. Try Retry order recovery again shortly; your order is kept.';
   return rejoined ? `You're back at ${name}. Press Retry order recovery to finish your order; it will not be placed twice.` : `We could not rejoin ${name} just now. Check your connection and press Retry order recovery to try again.`;
