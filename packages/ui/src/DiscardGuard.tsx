@@ -6,6 +6,12 @@ import { AccessiblePanel, capturePanelFocus, restorePanelFocus } from './Accessi
 import { discardCopy } from './discard-model';
 
 const keepId = 'discard-keep-editing';
+// Guards that currently own a browser-history entry, outermost first. A Back press belongs to the innermost one (a photo editor
+// over a dish form), so a dirty outer form keeps its own entry and is asked only when nothing inner has one.
+const historyGuards: object[] = [];
+// Pops that guards are causing themselves (taking an entry back out): no other guard may treat one as a user Back, whichever
+// listener runs first.
+let ownPops = 0;
 
 /**
  * Confirm before abandoning unsaved edits (#200). `requestLeave()` runs `onLeave` at once for a clean form and otherwise
@@ -49,30 +55,34 @@ export function useDiscardGuard(dirty: boolean, onLeave: () => void, locked = fa
   useEffect(() => {
     if (Platform.OS !== 'web' || !dirty || !interceptBack) return;
     let cancelled = false;
+    const token = {};
     const push = () => { window.history.pushState({ discardGuard: true }, ''); entry.current = true; };
     const onPop = () => {
+      if (ownPops > 0 || historyGuards[historyGuards.length - 1] !== token) return;
       entry.current = false;
       if (!dirtyRef.current) return;
       if (askingRef.current || lockedRef.current) { push(); return; }
       ask(); push();
     };
-    const start = () => { if (cancelled) return; push(); window.addEventListener('popstate', onPop); };
+    const start = () => { if (cancelled) return; push(); historyGuards.push(token); window.addEventListener('popstate', onPop); };
     // A previous entry may still be unwinding (clean then dirty again at once): wait for it so the two never interleave.
     if (unwinding.current) void unwinding.current.then(start); else start();
     return () => {
       cancelled = true;
       window.removeEventListener('popstate', onPop);
+      const index = historyGuards.indexOf(token); if (index >= 0) historyGuards.splice(index, 1);
       // Saved (clean again) or closed: take our entry back out so the next Back behaves as before. That pop is swallowed
       // in the capture phase so other popstate listeners (account drawer, reorder) do not treat it as a user Back.
       if (entry.current && window.history.state?.discardGuard) {
         entry.current = false;
         const done = new Promise<void>(resolve => {
           const swallow = (event: Event) => { event.stopImmediatePropagation(); finish(); };
-          const finish = () => { window.removeEventListener('popstate', swallow, true); clearTimeout(timer); if (unwinding.current === done) unwinding.current = null; resolve(); };
+          let settled = false;
+          const finish = () => { if (!settled) { settled = true; ownPops--; } window.removeEventListener('popstate', swallow, true); clearTimeout(timer); if (unwinding.current === done) unwinding.current = null; resolve(); };
           const timer = setTimeout(finish, 1000);
           window.addEventListener('popstate', swallow, true);
         });
-        unwinding.current = done; window.history.back();
+        ownPops++; unwinding.current = done; window.history.back();
       } else entry.current = false;
     };
   }, [dirty, interceptBack, ask]);

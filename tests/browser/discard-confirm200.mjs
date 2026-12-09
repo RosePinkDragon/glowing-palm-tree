@@ -238,7 +238,41 @@ try {
         await photoHeading.waitFor({ state: 'hidden' });
         assert.deepEqual(photoWrites, ['upload', 'upload', 'remove']); assert.equal(dishes[0].image_url, null);
         assert.equal(await h.asksBeforeUnload(), false);
-        await button('Close').click(); await heading('Edit dish').waitFor({ state: 'hidden' });
+        // ---- Photo editor opened over a DIRTY dish form (#200): the dish keeps its history entry, the photo editor stacks its own, and Back asks once, innermost first.
+        {
+          const nameField = () => visible(page.getByLabel('Dish name', { exact: true }));
+          const guardOn = async () => (await h.history()).guard;
+          const one = async () => { await h.assertAsks(); assert.equal(await dialog().count(), 1, 'exactly one confirmation'); };
+          await nameField().fill('Fish thali special'); await h.guarded();
+          await openPhoto('Add photo');
+          assert.equal(await guardOn(), true, 'opening the photo editor leaves the dish form guarded');
+          assert.equal(await h.asksBeforeUnload(), true);
+          // Clean photo editor: Back belongs to the dish form, which asks; Keep editing leaves both open.
+          await page.goBack(); await one(); await button('Keep editing').click(); await dialog().waitFor({ state: 'hidden' });
+          await photoHeading.waitFor(); assert.equal(await nameField().inputValue(), 'Fish thali special'); await eventually(guardOn);
+          // Choose a photo: the photo editor stacks its own entry and Back asks about the photo only.
+          await selectPhoto('Choose photo', 'dirty.png'); await eventually(guardOn);
+          await page.goBack(); await one(); await button('Keep editing').click(); await dialog().waitFor({ state: 'hidden' });
+          await photoHeading.waitFor(); await page.getByText('Selected: dirty.png', { exact: true }).waitFor(); await eventually(guardOn);
+          // Close asks; Keep editing; close asks again; Discard drops the photo only.
+          await button('Close photo editor').click(); await one(); await button('Keep editing').click(); await dialog().waitFor({ state: 'hidden' });
+          await page.getByText('Selected: dirty.png', { exact: true }).waitFor();
+          await button('Close photo editor').click(); await one(); await button('Discard changes').click(); await photoHeading.waitFor({ state: 'hidden' });
+          assert.equal(await dialog().count(), 0); assert.equal(await nameField().inputValue(), 'Fish thali special', 'the dish edit survives the photo discard');
+          assert.equal(await h.asksBeforeUnload(), true, 'the dish form is still dirty');
+          await eventually(guardOn); await page.waitForTimeout(800); assert.equal(await guardOn(), true, 'the dish guard still holds its entry');
+          // Back still asks (no lost guard, no double pop), and Keep editing keeps the edit.
+          await page.goBack(); await one(); await button('Keep editing').click(); await dialog().waitFor({ state: 'hidden' });
+          assert.equal(await nameField().inputValue(), 'Fish thali special'); await heading('Edit dish').waitFor(); await eventually(guardOn);
+          // Reopening the photo editor and closing it clean also keeps the dish guarded.
+          await openPhoto('Add photo'); await closePhoto(); await page.waitForTimeout(800);
+          assert.equal(await guardOn(), true); await page.goBack(); await one(); await button('Keep editing').click(); await dialog().waitFor({ state: 'hidden' });
+          // Closing the dish form asks and Discard leaves; nothing is written and the guard entry is gone.
+          await button('Close').click(); await one(); await button('Discard changes').click(); await heading('Edit dish').waitFor({ state: 'hidden' });
+          await eventually(async () => !(await guardOn())); assert.equal(await dialog().count(), 0); assert.equal(await h.asksBeforeUnload(), false);
+          assert.deepEqual(photoWrites, ['upload', 'upload', 'remove'], 'no photo write from the discarded photo');
+        }
+        await button('Edit Fish thali').click(); await heading('Edit dish').waitFor(); await button('Close').click(); await heading('Edit dish').waitFor({ state: 'hidden' });
         // Add dish: empty is clean, typed is dirty.
         await button('Add dish').click(); await heading('Add dish').waitFor(); await button('Close').click(); await heading('Add dish').waitFor({ state: 'hidden' }); assert.equal(await dialog().count(), 0);
         await button('Add dish').click(); await visible(page.getByLabel('Dish name', { exact: true })).fill('Sol kadhi'); await button('Close').click(); await h.assertAsks();
@@ -371,7 +405,7 @@ try {
         assert.equal(await h.asksBeforeUnload(), false);
       }
       assert.deepEqual(errors, []);
-      console.log(`PASS: ${slug} discard confirmation (#200): dish add/edit, restaurant details, address add/edit - clean leaves, dirty asks (button, Escape, browser Back, beforeunload), Keep editing keeps text and focus, Discard leaves, no prompt after save; photo choose/replace/remove and failed upload; inline first address navigation/dismissal; concurrent dish/settings changes preserved`);
+      console.log(`PASS: ${slug} discard confirmation (#200): dish add/edit, restaurant details, address add/edit - clean leaves, dirty asks (button, Escape, browser Back, beforeunload), Keep editing keeps text and focus, Discard leaves, no prompt after save; photo choose/replace/remove and failed upload; photo editor over a dirty dish form (Back, Keep editing, discard); inline first address navigation/dismissal; concurrent dish/settings changes preserved`);
     } finally { for (const context of contexts) await context.close(); await admin.close(); await customer.close(); }
   }
 } finally { await browser.close(); }
