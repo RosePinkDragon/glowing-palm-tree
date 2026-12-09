@@ -22,6 +22,15 @@ Use a lowercase branch matching
 `kokani-dine-inn-admin`, and `monorepo`. Use lowercase letters, digits, and hyphens
 for the short description.
 
+## Code navigation
+
+When Graphify MCP tools are available, use them first for code structure: where a
+symbol is defined, who calls it, what a change affects, which tests cover it, and a
+file's dependencies and dependents. Each result names the `commitSha` it was built
+from; if that differs from `git rev-parse HEAD`, read the files changed since then
+directly. Use text search for literal strings, config values, docs and unindexed
+files, or when a result is empty or partial. Agents without Graphify work as before.
+
 ## Team and delivery
 
 The primary chat is the team lead and must follow `.agents/skills/team-lead/SKILL.md`
