@@ -45,7 +45,6 @@ async function run(slug, brand) {
     if (url.pathname === '/rest/v1/menu_items') return json([item]);
     if (url.pathname === '/rest/v1/menu_categories') return json([{ id: item.category_id, name: 'Meals', sort_order: 0 }]);
     if (url.pathname === '/rest/v1/orders') return json([]);
-    if (url.pathname === '/rest/v1/rpc/customer_notification_unread_count') return json(0);
     if (url.pathname === '/rest/v1/customer_businesses') return json([]);
     const offerMock = offerRpcMock(url, json); if (offerMock) return offerMock;
     throw new Error(`Unexpected request ${request.method()} ${url.pathname}`);
@@ -271,7 +270,6 @@ async function isolation(first, second) {
     if (url.pathname === '/rest/v1/menu_items') return json([items[brand]]);
     if (url.pathname === '/rest/v1/menu_categories') return json([{ id: items[brand].category_id, name: 'Meals', sort_order: 0 }]);
     if (url.pathname === '/rest/v1/orders') return json([]);
-    if (url.pathname === '/rest/v1/rpc/customer_notification_unread_count') return json(0);
     if (url.pathname === '/rest/v1/customer_businesses') return json([]);
     const offerMock = offerRpcMock(url, json); if (offerMock) return offerMock;
     throw new Error(`Unexpected request ${request.method()} ${url.pathname}`);
