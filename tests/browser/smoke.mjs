@@ -4,7 +4,7 @@ import { mkdir } from 'node:fs/promises';
 import { serveWeb } from '../../scripts/serve-web.mjs';
 import { offerRpcMock } from './offer-mocks.mjs';
 import { otpSignIn, ownerOtpSignIn, profilesUnavailable } from './otp-login.mjs';
-import { settleControl } from './drawer.mjs';
+import { openAccountSettings, openDrawerOn } from './drawer.mjs';
 
 const categoriesOnly = process.argv.includes('--categories');
 // Browser QA runs these standalone journeys as their own shard (tests/browser/journeys.json, #206); the flag stops smoke repeating them.
@@ -74,10 +74,7 @@ async function checkConsentSwitches(page, useEnter = false) {
     localStorage.setItem(v2Key.replace(':v2:', ':'), '{"analytics":true}');
   }, preferenceKey);
   await page.reload({ waitUntil: 'networkidle' });
-  await page.getByRole('button', { name: 'Account', exact: true }).click();
-  await page.getByRole('dialog').filter({ visible: true }).first().waitFor(); // #304: let the drawer open, then wait for the button to stop moving
-  const settings = page.getByRole('button', { name: 'Account settings', exact: true });
-  if (await settings.count()) { await settleControl(page, 'Account settings'); await settings.click(); }
+  await openAccountSettings(page); // #304
   await waitReady('Usage analytics', true);
   await waitReady('Crash reports', true);
 }
@@ -168,14 +165,12 @@ await context.route(origin + '/**', async route => {
 const errors = [];
 const open = async () => { const page = await context.newPage(); page.on('pageerror', error => errors.push(error.message)); await page.goto(customerServer.url, { waitUntil: 'networkidle' }); await page.getByRole('button', { name: /^(?:Add to cart|Add one )/ }).first().waitFor(); return page; };
 const focused = (page, text) => page.waitForFunction(expected => [document.activeElement?.textContent, document.activeElement?.getAttribute('aria-label')].includes(expected), text);
-// #304: the drawer slides in over 220 ms, so wait for it to be open before deciding whether Account settings is there, and for the button to stop moving before the click.
-const account = async page => { await page.getByRole('button', { name: 'Account', exact: true }).click(); await page.getByRole('dialog').filter({ visible: true }).first().waitFor(); const settings = page.getByRole('button', { name: 'Account settings', exact: true }); if (await settings.count()) { await settleControl(page, 'Account settings'); await settings.click(); } };
+const account = openAccountSettings; // #304: waits for the drawer and for the settings button to stop moving
 // Customers and owners sign in with the WhatsApp-code screens (#50-B, #50-C). The owners' code check admits this fixture user once so that the later access-denied states still come from the server's membership answer.
 const ownerSignIn = async page => { admitVerification = true; await ownerOtpSignIn(page, { email: user.email }); await page.getByRole('button', { name: 'Sign out', exact: true }).waitFor(); };
 const signIn = async page => { await otpSignIn(page, { email: user.email }); await page.getByRole('button', { name: 'Sign out', exact: true }).waitFor(); };
 const prepareCart = async (page, add = true) => {
-  await page.getByRole('button', { name: 'Account', exact: true }).click();
-  await page.getByRole('button', { name: 'Browse menu', exact: true }).click();
+  await openDrawerOn(page, 'Browse menu'); await page.getByRole('button', { name: 'Browse menu', exact: true }).click();
   if (add) await page.getByRole('button', { name: 'Add to cart', exact: true }).click();
   await page.getByRole('button', { name: /^Cart \(/ }).click();
   await page.getByLabel('Name', { exact: true }).filter({ visible: true }).fill('Test Customer');
@@ -259,15 +254,14 @@ const prepareCart = async (page, add = true) => {
   await second.goto(customerServer.url + '/orders/90000000-0000-4000-8000-000000000009', { waitUntil: 'networkidle' });
   await second.getByText("We can't show this order", { exact: true }).filter({ visible: true }).waitFor();
   // Drawer traps keyboard focus, dismisses with Escape and restores its opener.
-  await second.getByRole('button', { name: 'Account', exact: true }).click();
+  await openDrawerOn(second, 'Close');
   await focused(second, 'Your account');
   await second.waitForTimeout(250);
   await second.screenshot({ path: 'dist/browser/customer-drawer-mobile.png', fullPage: true });
   await second.keyboard.press('Shift+Tab'); await focused(second, 'Log out');
   await second.keyboard.press('Tab'); await focused(second, '×');
   await second.keyboard.press('Escape'); await focused(second, 'Account');
-  await second.getByRole('button', { name: 'Account', exact: true }).click();
-  await second.getByRole('button', { name: 'Browse menu', exact: true }).click();
+  await openDrawerOn(second, 'Browse menu'); await second.getByRole('button', { name: 'Browse menu', exact: true }).click();
   await second.getByRole('button', { name: 'Add to cart', exact: true }).click();
   await second.getByRole('button', { name: /^Cart \(/ }).click();
   await second.getByLabel('Name', { exact: true }).filter({ visible: true }).fill('Draft stays');
@@ -292,8 +286,7 @@ const prepareCart = async (page, add = true) => {
   const worker = await context.request.get(customerServer.url + '/firebase-messaging-worker.js'); assert.match(worker.headers()['content-type'], /javascript/);
   // A signed-out deep link returns to its exact order after authenticating.
   holdOrders = true;
-  await second.getByRole('button', { name: 'Account', exact: true }).click();
-  await second.getByRole('button', { name: 'Your orders', exact: true }).click();
+  await openDrawerOn(second, 'Your orders'); await second.getByRole('button', { name: 'Your orders', exact: true }).click();
   await second.getByRole('dialog').waitFor({ state: 'hidden' });
   await second.getByRole('button', { name: 'Refresh orders', exact: true }).click();
   for (let i = 0; i < 50 && !orderHeld; i++) await new Promise(resolve => setTimeout(resolve, 10));
@@ -623,10 +616,10 @@ const prepareCart = async (page, add = true) => {
       // is visible only to the account that submitted the immutable attempt.
       const savedAttempt = JSON.stringify(attempt);
       const assertPrivateHidden = async () => {
+        await page.getByText('Order awaiting confirmation', { exact: true }).filter({ visible: true }).waitFor(); // positive content first, so the zero counts below cannot pass on a page that has not rendered (#304)
         assert.equal(await page.getByText(privateLine, { exact: true }).filter({ visible: true }).count(), 0);
         assert.equal(await page.getByText(`${slug} private pending dish`, { exact: false }).filter({ visible: true }).count(), 0);
         assert.equal(await page.getByRole('img', { name: 'Vegetarian', exact: true }).count(), 0);
-        await page.getByText('Order awaiting confirmation', { exact: true }).filter({ visible: true }).waitFor();
         assert.equal(await page.evaluate(key => localStorage.getItem(key), `market:checkout:${slug}`), savedAttempt);
       };
       // Cold guest restore has no auth record, while the old attempt remains.
@@ -708,6 +701,7 @@ const prepareCart = async (page, add = true) => {
       // No available featured item means there is no heading or empty section.
       dishes = dishes.map(dish => ({ ...dish, is_featured: !dish.available }));
       await page.reload({ waitUntil: 'networkidle' });
+      await page.locator('#regular-menu').getByRole('heading', dishHeadingsFor(slug)).first().waitFor(); // render first, so the absence checks below are not vacuous (#304)
       assert.equal(await page.locator('#featured-menu').count(), 0);
       assert.equal(await page.getByRole('heading', { name: featureHeading, exact: true }).count(), 0);
       console.log(`PASS: ${slug} owner featured/order validation and persistence, stable public order, unavailable exclusion and empty section hiding`);

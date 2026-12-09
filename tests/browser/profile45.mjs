@@ -281,7 +281,7 @@ async function isolation(first, second) {
   const tools = page => ({ button: name => visible(page.getByRole('button', { name, exact: true })), field: label => visible(page.getByLabel(label, { exact: true })) });
   /** The user id held by the app's own stored session, or null when that app holds none. Also fails if a key is missing its slug or audience. */
   const stored = async (page, slug) => page.evaluate(suffix => { const keys = Object.keys(localStorage).filter(key => key.startsWith('market:') && key.endsWith(suffix)); if (keys.length > 1) throw new Error('two session keys for one app'); return keys.length ? JSON.parse(localStorage.getItem(keys[0])).user?.id ?? null : null; }, `:${slug}:customer`);
-  const signedOut = async (page, slug) => { const { button } = tools(page); await button('Account').click(); await button('Get code').waitFor(); assert.equal(await button('Log out').count(), 0, `${slug} shows no signed-in account`); assert.equal(await stored(page, slug), null, `${slug} holds no session`); await button('Close').click().catch(() => {}); };
+  const signedOut = async (page, slug) => { const { button } = tools(page); await openDrawerOn(page, 'Get code'); assert.equal(await button('Log out').count(), 0, `${slug} shows no signed-in account`); assert.equal(await stored(page, slug), null, `${slug} holds no session`); await button('Close').click().catch(() => {}); };
   try {
     const [a, b] = [first, second].map(brand => slugs[brand]);
     const pageA = await open(first), { button, field } = tools(pageA);
@@ -304,7 +304,7 @@ async function isolation(first, second) {
     // The reverse: signing out of the second app leaves the first signed in (after a reload), and the other way round.
     await other.button('Log out').first().click(); await other.button('Get code').waitFor(); await pageA.reload({ waitUntil: 'networkidle' });
     assert.equal(await stored(pageA, a), users[0].id, `signing out of ${b} does not sign out ${a}`); assert.equal(await stored(pageB, b), null);
-    await tools(pageA).button('Account').click(); await tools(pageA).button('Log out').first().waitFor(); await tools(pageA).button('Close').click();
+    await openDrawerOn(pageA, 'Log out'); await tools(pageA).button('Close').click();
     await pageB.reload({ waitUntil: 'networkidle' }); await signedOut(pageB, b);
     assert.deepEqual(errors, []);
     console.log(`PASS: ${a} and ${b} keep separate sessions in one browser (one origin): signing in to one never signs in to the other, either way round`);

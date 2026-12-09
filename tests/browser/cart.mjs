@@ -4,6 +4,7 @@ import { chromium } from 'playwright';
 import { serveWeb } from '../../scripts/serve-web.mjs';
 import { offerRpcMock } from './offer-mocks.mjs';
 import { otpSignIn, profilesUnavailable } from './otp-login.mjs';
+import { openAccountSettings } from './drawer.mjs';
 
 const fixture = 'https://market-fixture.supabase.co';
 const slugs = ['ammu-sammu', 'kokani-dine-inn'];
@@ -106,11 +107,7 @@ try {
   };
   const enabled = button => button.waitFor({ state: 'visible' }).then(async () => { await assertEventually(() => button.isEnabled()); });
   const cartLink = page => page.getByRole('button', { name: /^Cart \(/ });
-  const account = async page => {
-    await page.getByRole('button', { name: 'Account', exact: true }).click();
-    const settings = page.getByRole('button', { name: 'Account settings', exact: true });
-    if (await settings.count()) await settings.click();
-  };
+  const account = openAccountSettings; // #304
   const login = async (page, index = 0) => {
     await account(page);
     await otpSignIn(page, { email: users[index].email });

@@ -529,7 +529,7 @@ try {
         const avatarStyle = await avatar.evaluate(node => { const style = getComputedStyle(node); const rect = node.getBoundingClientRect(); return { width: rect.width, height: rect.height, radius: parseFloat(style.borderRadius), border: style.borderTopColor }; });
         assert.ok(Math.abs(avatarStyle.width - 60) < 0.1, 'avatar is 60px wide'); assert.ok(Math.abs(avatarStyle.height - 60) < 0.1, 'avatar is 60px high'); assert.equal(avatarStyle.radius, 30);
         assert.equal(avatarStyle.border, brand ? 'rgb(198, 172, 112)' : 'rgb(255, 255, 255)');
-        await layoutPage.getByRole('dialog').getByRole('button', { name: 'Log out', exact: true }).click();
+        await (await settleControl(layoutPage, 'Log out')).click();
         fixture.authSession = null; profileFixture(layoutPage).mode = 'unavailable';
         await layoutPage.getByRole('button', { name: 'Account', exact: true }).click();
         await otpSignIn(layoutPage, { email: user.email });
