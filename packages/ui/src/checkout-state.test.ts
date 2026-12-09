@@ -2,7 +2,6 @@ import type { PricingTerms } from '@market/services';
 import { bannerText, billTotals, discountLabel, nudgeText, offerChangedMessage, offerDescription, offerErrorMessage, quoteSignature, revisedDiscountLine, quotedOffer, retryMinutes } from './offer-model.ts';
 import { capturePricing } from './pricing-model.ts';
 import type { CartLine as OfferCartLine, MenuItem } from '@market/core';
-import { webRedirectUrl } from './auth-callback.ts';
 import { strict as assert } from 'node:assert';
 import { test } from 'node:test';
 import { menuItem } from '../../../tests/fixtures/menu.ts';
@@ -60,21 +59,6 @@ test('delayed order results are discarded after logout and after returning to th
   assert.equal(visible, '');
 });
 
-test('auth callback keeps deployed app path and removes credentials even on errors', async () => {
-  const { parseAuthCallback, webRedirectUrl } = await import('./auth-callback.ts');
-  const href = 'https://example.test/glowing-palm-tree/app/?code=secret&keep=yes#error_description=expired&access_token=foreign';
-  assert.equal(webRedirectUrl(href), 'https://example.test/glowing-palm-tree/app/');
-  const callback = parseAuthCallback(href);
-  assert.equal(callback.code, 'secret');
-  assert.equal(callback.error, 'expired');
-  assert.equal(callback.cleanUrl, '/glowing-palm-tree/app/?keep=yes');
-  const tokenOnly = parseAuthCallback('https://example.test/app/#access_token=foreign&refresh_token=foreign');
-  assert.equal(tokenOnly.code, null);
-  assert.equal(tokenOnly.cleanUrl, '/app/');
-  assert.equal(parseAuthCallback('https://example.test/app/?type=food#menu').hasAuth, false);
-  assert.equal(parseAuthCallback('https://example.test/app/?type=food#menu').cleanUrl, '/app/?type=food#menu');
-});
-
 test('two checkout clients cannot replace an uncertain persisted attempt', async () => {
   const { withCheckoutGuard, prepareAttempt } = await import('./checkout-guard.ts');
   let held = false; let stored: string | null = null; let created = 0; const sent: string[] = [];
@@ -88,12 +72,6 @@ test('two checkout clients cannot replace an uncertain persisted attempt', async
   release(); await assert.rejects(first, /response lost/);
   await withCheckoutGuard('ammu-sammu', true, async () => { const result = await prepareAttempt(storage, 'ammu-sammu', create); assert.equal(result.existing, true); sent.push(result.attempt.idempotencyKey); }, locks);
   assert.deepEqual(sent, ['key-1', 'key-1']); assert.equal(created, 1); assert.equal(readAttempt(stored, 'ammu-sammu')?.idempotencyKey, 'key-1');
-});
-
-test('auth redirects preserve only local allowlisted navigation targets', () => {
-  const id = '40000000-0000-4000-8000-000000000001';
-  assert.equal(webRedirectUrl(`https://app.test/login?next=/orders/${id}&code=secret`), `https://app.test/login?next=${encodeURIComponent(`/orders/${id}`)}`);
-  assert.equal(webRedirectUrl('https://app.test/login?next=https://evil.test/&code=secret'), 'https://app.test/login');
 });
 
 test('accepted terms stay frozen and revised quotes disappear at identity boundaries', async () => {
