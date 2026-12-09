@@ -53,7 +53,7 @@ Findings here are **static inspection**, not mutation-tested proof. The suggeste
 | Checkout, order idempotency and pricing | **Keep** `tests/database/checkout.sql`, `pricing.sql` and the same-key, close and address races in `tests/database/run.sh`: they query stored orders, counters and address versions. `tests/browser/quick-checkout187.mjs` asserts request payload and stored recipient state against a mock. | **Strengthen** `packages/ui/src/checkout-state.test.ts` delayed-result test: it asserts a local `visible` variable set by a callback written in the test, not the real UI/service flow. Exercise a delayed response through the real checkout screen and assert no order details or storage appear after identity change; retain the DB tests. |
 | Order reads and tenant/role boundaries | **Keep** `tests/database/isolation.sql` checks privileges and rows under different roles, including denied cross-tenant changes and revocation; `packages/services/src/customer-orders.test.ts` checks query filters and pagination with synthetic responses. | **Missing** full local Auth/Realtime integration: SQL auth fixture and mock transport do not prove token/session delivery or subscription revocation. Add a local-stack integration test without remote access. |
 | Offers and discounts | **Keep** `tests/database/offers.sql` and `offers-races.sh` for persisted discounts, limits and competing claims; `packages/services/src/offers.test.ts` validates request bodies and malformed responses. | **Strengthen** the browser-to-database seam: `tests/browser/customer-offers182.mjs` implements pricing in a mock, so a passing UI cannot prove actual server totals. Preserve both layers until a local integration test verifies the accepted quote and persisted order. |
-| Notifications and membership | **Keep** `tests/database/notifications.sql`, `customer-notifications.sql`, and `customer-notifications-races.sh`: outbox rows, leases, read markers and stale transitions are observed. `supabase/functions/dispatch-notifications/dispatch_test.ts` checks recipient and provider-port calls. | **Missing** a local end-to-end delivery/acknowledgment path with a controlled provider; the dispatcher fake cannot prove deployed scheduling or provider delivery. |
+| Notifications and membership | **Keep** `tests/database/notifications.sql`: outbox rows and leases are observed (the customer notification feed tests went with the feed, #306). `supabase/functions/dispatch-notifications/dispatch_test.ts` checks recipient and provider-port calls. | **Missing** a local end-to-end delivery/acknowledgment path with a controlled provider; the dispatcher fake cannot prove deployed scheduling or provider delivery. |
 | Cart and undo | **Keep** `packages/ui/src/cart-state.test.ts` checks stored owner and lines; `tests/browser/cart-undo204.mjs` checks saved cart, accessibility and reload. | **Strengthen** cross-restaurant transition in the real browser: the browser test explicitly delegates it to unit tests. Verify the visible cart and persistent storage after changing restaurant. |
 | Authorization and lifecycle | **Keep** `tests/database/customer-relationships.sql`, `leave-business.sql` and corresponding races for persisted state and concurrent lifecycle; `packages/services/src/leave-business.test.ts` checks response binding and session changes with mocked transport. | **Merge candidate**, low priority: compare overlapping malformed response mapping cases in `customer-relationships.test.ts` and `leave-business.test.ts`; retain distinct join/leave and DB/race behavior. Establish equivalence before merging. No removal is justified by this audit. |
 
@@ -108,7 +108,6 @@ Line 16 is the `docker exec` inside `sql_file` at this baseline; if `run.sh` cha
 | `menu-diet.sql` | 0.160 | 0.353 |
 | `menu-featured.sql` | 0.084 | 0.300 |
 | `restaurant-settings.sql` | 0.140 | 0.662 |
-| `customer-notifications.sql` | 0.231 | 0.222 |
 | `owner-display-name.sql` | 0.152 | 0.131 |
 | `customer-relationships.sql` | 0.103 | 0.099 |
 | `leave-business.sql` | 0.108 | 0.141 |
@@ -121,7 +120,6 @@ Line 16 is the `docker exec` inside `sql_file` at this baseline; if `run.sh` cha
 | `accepting-orders.sql` | 0.148 | 0.318 |
 | `pricing.sql` | 0.126 | 0.240 |
 | `restaurant-settings-races.sh` | 2.672 | 4.480 |
-| `customer-notifications-races.sh` | 6.862 | 8.097 |
 | `owner-display-name-races.sh` | 12.937 | 15.495 |
 | `customer-relationships-races.sh` | 33.245 | 36.839 |
 | `leave-business-races.sh` | 75.705 | 76.265 |
@@ -143,7 +141,6 @@ Each entry is a single invocation, timed from process start to exit with `date +
 | brand-menu-kokani-checkout | `kokani39.mjs` | passed | 29.441 |
 | brand-menu-kokani-checkout | `checkout48.mjs` | passed | 161.250 |
 | inbox-leave | `cart-undo204.mjs` | passed | 50.191 |
-| inbox-leave | `inbox55.mjs` | passed | 49.320 |
 | inbox-leave | `leave52.mjs` | passed | 39.747 |
 | inbox-leave | `otp50.mjs` | passed | 85.592 |
 | inbox-leave | `owner-otp50.mjs` | passed | 42.754 |

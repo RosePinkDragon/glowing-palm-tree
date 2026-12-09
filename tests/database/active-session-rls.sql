@@ -1,7 +1,7 @@
 \set ON_ERROR_STOP on
 -- Active-session authorization for direct writes through RLS (#213 slice B). A still-unexpired JWT whose Auth session was
 -- deleted, has expired, belongs to someone else or is absent must not insert/update/delete menu items, categories, offers
--- or saved addresses, nor mark a notification read; the tables stay unchanged. With an active session the same
+-- or saved addresses; the tables stay unchanged. With an active session the same
 -- statements work, other restaurants' owners and other customers are still stopped by the existing rules, and
 -- device_tokens has no direct write grant at all. Self-contained; rolls back. Every identity sets request.jwt.claims.
 begin;
@@ -21,12 +21,6 @@ insert into public.offers(id,business_id,name,kind,value,apply_mode) values
 insert into public.customer_addresses(id,customer_id,label,house,street_area,latitude,longitude,location_source) values
  ('21320000-0000-4000-8000-0000000000a1','21320000-0000-4000-8000-000000000001','home','RLS house','RLS road',0.5,0.5,'pin'),
  ('21320000-0000-4000-8000-0000000000a2','21320000-0000-4000-8000-000000000002','home','Other house','RLS road',0.5,0.5,'pin');
--- A notification for customer 1, which needs a real order (the order's own trigger writes one; replace it with a known id).
-insert into public.orders(id,business_id,customer_id,customer_name,customer_phone,delivery_address_line,latitude,longitude,address_label,address_house,address_street_area,address_location_source,saved_address_id,saved_address_version,subtotal_paise,delivery_fee_paise,total_paise,idempotency_key,request_hash) values
- ('21320000-0000-4000-8000-0000000000f2','10000000-0000-4000-8000-000000000001','21320000-0000-4000-8000-000000000001','RLS','1','RLS road',0.5,0.5,'home','RLS house','RLS road','pin','21320000-0000-4000-8000-0000000000a1',1,100,0,100,'21320000-0000-4000-9000-000000000001','rls');
-delete from public.customer_notifications where order_id='21320000-0000-4000-8000-0000000000f2';
-insert into public.customer_notifications(id,user_id,business_id,order_id,event_status,title,body) values
- ('21320000-0000-4000-8000-0000000000f1','21320000-0000-4000-8000-000000000001','10000000-0000-4000-8000-000000000001','21320000-0000-4000-8000-0000000000f2','placed','Order update','Placed.');
 
 create function public.t_user(n integer) returns uuid language sql immutable as $$ select ('21320000-0000-4000-8000-'||lpad(n::text,12,'0'))::uuid $$;
 create function public.t_session(n integer) returns uuid language sql immutable as $$ select ('21320000-0000-4000-b000-'||lpad(n::text,12,'0'))::uuid $$;
@@ -48,7 +42,6 @@ create function public.t_state() returns jsonb language sql security definer set
     'categories', (select coalesce(jsonb_agg(to_jsonb(t) order by t.id),'[]') from public.menu_categories t),
     'offers', (select coalesce(jsonb_agg(to_jsonb(t) order by t.id),'[]') from public.offers t),
     'addresses', (select coalesce(jsonb_agg(to_jsonb(t) order by t.id),'[]') from public.customer_addresses t),
-    'notifications', (select coalesce(jsonb_agg(to_jsonb(t) order by t.id),'[]') from public.customer_notifications t),
     'profiles', (select coalesce(jsonb_agg(to_jsonb(t) order by t.user_id),'[]') from public.profiles t),
     'devices', (select coalesce(jsonb_agg(to_jsonb(t) order by t.id),'[]') from public.device_tokens t)) $$;
 -- As user n: the statement must fail with the active-session refusal (42501, 'invalid session', detail INVALID_SESSION).
@@ -99,8 +92,7 @@ create function public.t_writes() returns text[] language sql immutable as $$ se
   '3', $s$update public.offers set name='RLS hacked' where id='21320000-0000-4000-8000-0000000000e1'$s$,
   '1', $s$insert into public.customer_addresses(label,house,street_area,latitude,longitude,location_source) values ('work','RLS new house','RLS new road',0.5,0.5,'pin')$s$,
   '1', $s$update public.customer_addresses set house='RLS hacked' where id='21320000-0000-4000-8000-0000000000a1'$s$,
-  '1', $s$delete from public.customer_addresses where id='21320000-0000-4000-8000-0000000000a1'$s$,
-  '1', $s$update public.customer_notifications set read_at=now() where id='21320000-0000-4000-8000-0000000000f1'$s$] $$;
+  '1', $s$delete from public.customer_addresses where id='21320000-0000-4000-8000-0000000000a1'$s$] $$;
 -- Every in-scope write, as its actor, with the given session shape; the database must be unchanged afterwards.
 create function public.t_refuse_all(mode text) returns void language plpgsql as $$
 declare before_state jsonb := public.t_state(); w text[] := public.t_writes(); i integer;
@@ -120,11 +112,11 @@ select public.test_assert(has_schema_privilege('authenticated','session_rls_priv
 select public.test_assert((select prosecdef and provolatile='s' and proconfig = array['search_path=""'] and pronargs=0 and prorettype='boolean'::regtype from pg_proc where oid='session_rls_private.require_active_session()'::regprocedure), 'the predicate is stable, definer, argument-free, boolean, with an empty search_path');
 select public.test_assert((select count(*)=0 from pg_proc p join pg_namespace n on n.oid=p.pronamespace where n.nspname='public' and p.proname='require_active_session'), 'the predicate is not exposed in public');
 -- Exactly the write policies under test carry it; no SELECT policy does; every in-scope write policy does.
-select public.test_assert((select count(*)=12 from pg_policies where schemaname='public' and tablename not in ('profiles','device_tokens') and (coalesce(qual,'')||coalesce(with_check,'')) like '%require_active_session%'), 'twelve existing policies use the predicate (profiles and devices checked separately)');
+select public.test_assert((select count(*)=11 from pg_policies where schemaname='public' and tablename not in ('profiles','device_tokens') and (coalesce(qual,'')||coalesce(with_check,'')) like '%require_active_session%'), 'eleven existing policies use the predicate (profiles and devices checked separately)');
 select public.test_assert((select count(*)=0 from pg_policies where schemaname='public' and cmd='SELECT' and (coalesce(qual,'')||coalesce(with_check,'')) like '%require_active_session%'), 'no SELECT policy uses the predicate');
 select public.test_assert((select count(*)=0 from pg_policies where schemaname='public' and cmd in ('INSERT','UPDATE','DELETE') and tablename in ('menu_items','menu_categories','offers','customer_addresses')
   and ((cmd in ('UPDATE','DELETE') and qual not like '%require_active_session%') or (cmd in ('INSERT','UPDATE') and with_check not like '%require_active_session%'))), 'every direct write policy of the four tables requires the session');
-select public.test_assert((select count(*)=1 from pg_policies where schemaname='public' and tablename='customer_notifications' and cmd='UPDATE' and qual like '%require_active_session%' and with_check like '%require_active_session%'), 'the notification read marker policy requires the session');
+select public.test_assert(to_regclass('public.customer_notifications') is null,'the dropped notification feed has no policy to guard (#306)');
 -- device_tokens: no direct write grant for any client role.
 select public.test_assert(not has_table_privilege('authenticated','public.device_tokens','insert') and not has_table_privilege('authenticated','public.device_tokens','update')
   and not has_table_privilege('authenticated','public.device_tokens','delete') and not has_table_privilege('anon','public.device_tokens','insert')
@@ -169,7 +161,6 @@ do $$ declare before_state jsonb := public.t_state(); begin
   perform public.t_rls_refused(4, $s$update public.offers set name='RLS cross' where id='21320000-0000-4000-8000-0000000000e1'$s$);
   perform public.t_rls_refused(2, $s$update public.customer_addresses set house='RLS cross' where id='21320000-0000-4000-8000-0000000000a1'$s$);
   perform public.t_rls_refused(2, $s$delete from public.customer_addresses where id='21320000-0000-4000-8000-0000000000a1'$s$);
-  perform public.t_rls_refused(2, $s$update public.customer_notifications set read_at=now() where id='21320000-0000-4000-8000-0000000000f1'$s$);
   perform public.test_assert(public.t_state() = before_state, 'cross-business and cross-customer attempts leave every table unchanged');
 end $$;
 
@@ -194,7 +185,6 @@ do $$ declare before_state jsonb := public.t_state(); begin
   perform public.t_denied(1, 'own', $s$update public.customer_addresses set house='RLS refused' where id='21320000-0000-4000-8000-0000000000a2'$s$);
   perform public.t_denied(1, 'own', $s$update public.customer_addresses set house='RLS refused' where id='21320000-0000-4000-8000-0000000000a3'$s$);
   perform public.t_denied(1, 'own', $s$delete from public.customer_addresses where false$s$);
-  perform public.t_denied(1, 'own', $s$update public.customer_notifications set read_at=now() where false$s$);
   perform public.t_denied(1, 'own', $s$update public.profiles set full_name='RLS refused' where false$s$);
   perform public.t_denied(3, 'own', $s$update public.menu_items set name='RLS refused' where false$s$);
   perform public.t_denied(3, 'own', $s$delete from public.menu_categories where false$s$);
@@ -226,8 +216,6 @@ insert into auth.sessions(id,user_id) values (public.t_session(1),public.t_user(
 set local role authenticated;
 select public.t_ok(1, $s$update public.customer_addresses set house='RLS back again' where id='21320000-0000-4000-8000-0000000000a1'$s$);
 select public.t_rls_refused(1, $s$update public.customer_addresses set house='RLS missing' where id='21320000-0000-4000-8000-0000000000a3'$s$);
--- The read marker is one-way, so the happy path for it runs last.
-select public.t_ok(1, $s$update public.customer_notifications set read_at=now() where id='21320000-0000-4000-8000-0000000000f1'$s$);
 -- The inactive predicate answers only about the caller: an unauthenticated role cannot even reach it.
 reset role;
 set local role anon;

@@ -37,8 +37,7 @@ create function public.s_state() returns jsonb language sql security definer set
     'redemptions', (select count(*) from public.offer_redemptions),
     'rejections', (select count(*) from public.checkout_pricing_rejections),
     'relationships', (select count(*) from public.customer_businesses),
-    'outbox', (select count(*) from public.notification_outbox),
-    'notifications', (select count(*) from public.customer_notifications)) $$;
+    'outbox', (select count(*) from public.notification_outbox)) $$;
 create function public.s_cart(ids text[]) returns jsonb language sql stable as $$
   select jsonb_agg(jsonb_build_object('menu_item_id',('24300000-0000-4000-8000-0000000000'||i)::uuid,'quantity',1) order by ord) from unnest(ids) with ordinality t(i,ord) $$;
 -- Place the cart as the current customer. s_place sends the unfiltered test quote, so a refusal is the server's own

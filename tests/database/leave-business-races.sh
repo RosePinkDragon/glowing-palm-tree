@@ -57,25 +57,25 @@ lb_hold "set role authenticated; select set_config('request.jwt.claim.sub','3000
 lb_refuse ACTIVE_ORDERS "$lb_auth $lb_leave"
 lb_done
 lb_sql -c "select public.test_assert((select status='accepted' from public.orders where id='$lb_order') and not exists(select 1 from customer_lifecycle_private.leave_requests where customer_id='$lb_user'),'nonfinal transition retained; no leave receipt')" >/dev/null
-# Final transition first: cutoff must include its committed feed event and purge it.
+# Final transition first: the committed final transition is kept and the leave completes.
 lb_setup 04 out_for_delivery
 lb_hold "set role authenticated; select set_config('request.jwt.claim.sub','30000000-0000-4000-8000-000000000003',false); select public.transition_order('$lb_order','delivered',1);"
 echo "$lb_auth $lb_leave" | lb_sql >/dev/null
 lb_done
-lb_sql -c "select public.test_assert((select status='delivered' from public.orders where id='$lb_order') and not exists(select 1 from public.customer_notifications where user_id='$lb_user'),'final transition snapshot retained; feed purged')" >/dev/null
+lb_sql -c "select public.test_assert((select status='delivered' from public.orders where id='$lb_order'),'final transition snapshot retained')" >/dev/null
 # Leave checks first and refuses an active order; its lock must serialize the later transition.
 lb_setup 05 placed
 lb_hold "select customer_lifecycle_private.lock_account('$lb_user'); $lb_auth do \$\$ begin begin $lb_leave raise exception 'active leave succeeded'; exception when sqlstate 'PT409' then if sqlerrm<>'finish active orders' then raise; end if; end; end \$\$;"
 echo "set role authenticated; select set_config('request.jwt.claim.sub','30000000-0000-4000-8000-000000000003',false); select public.transition_order('$lb_order','cancelled',1);" | lb_sql >/dev/null
 lb_done
-lb_sql -c "select public.test_assert((select status='cancelled' from public.orders where id='$lb_order') and exists(select 1 from public.customer_notifications where user_id='$lb_user' and event_status='cancelled') and not exists(select 1 from customer_lifecycle_private.leave_requests where customer_id='$lb_user'),'leave refused first, transition then completes without accidental purge')" >/dev/null
+lb_sql -c "select public.test_assert((select status='cancelled' from public.orders where id='$lb_order') and not exists(select 1 from customer_lifecycle_private.leave_requests where customer_id='$lb_user'),'leave refused first, transition then completes without an accidental leave')" >/dev/null
 echo "$lb_auth $lb_leave" | lb_sql >/dev/null
-# Leave holds first on a final order: a stale nonfinal transition cannot re-create feed after purge.
+# Leave holds first on a final order: a stale nonfinal transition is refused and the order stays final.
 lb_setup 06 delivered
 lb_hold "$lb_auth $lb_leave"
 lb_refuse 'invalid order transition' "set role authenticated; select set_config('request.jwt.claim.sub','30000000-0000-4000-8000-000000000003',false); select public.transition_order('$lb_order','preparing',1);"
 lb_done
-lb_sql -c "select public.test_assert(not exists(select 1 from public.customer_notifications where user_id='$lb_user'),'stale transition creates no post-leave feed')" >/dev/null
+lb_sql -c "select public.test_assert((select status='delivered' from public.orders where id='$lb_order'),'stale transition leaves the final order unchanged after leave')" >/dev/null
 # Duplicate leave waits, then returns the same saved receipt. Compare final stdout JSON.
 lb_setup 07
 lb_hold "$lb_auth $lb_leave"

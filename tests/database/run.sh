@@ -22,7 +22,7 @@ sql_cmd() { docker exec "$container" psql -X -q -v ON_ERROR_STOP=1 -U postgres -
 # PostGIS already lives in public), then seed, then every suite and every race.
 # ---------------------------------------------------------------------------
 # Suites that need nothing but the migrated, seeded schema; each rolls back.
-self_contained=(menu-categories menu-photos owner-history menu-reorder daily-summary order-numbers saved-addresses menu-diet menu-featured restaurant-settings customer-notifications owner-display-name customer-relationships leave-business owner-login owner-membership owner-order-budget offers active-session active-session-rls active-session-perf sample-dishes profiles account-deletion finish-account-deletions)
+self_contained=(menu-categories menu-photos owner-history menu-reorder daily-summary order-numbers saved-addresses menu-diet menu-featured restaurant-settings owner-display-name customer-relationships leave-business owner-login owner-membership owner-order-budget offers active-session active-session-rls active-session-perf sample-dishes profiles account-deletion finish-account-deletions)
 # Suites that share final-fixture.sql and run in this order (checkout leaves the restaurant closed,
 # notification-routing continues from notifications).
 shared_fixture=(isolation checkout checkout-budget notifications notification-routing accepting-orders pricing opening-hours)
@@ -173,7 +173,6 @@ SQL
   source tests/database/checkout-budget-races.sh
   source tests/database/checkout-budget-reset-race.sh
   source tests/database/restaurant-settings-races.sh
-  source tests/database/customer-notifications-races.sh
   source tests/database/owner-display-name-races.sh
   source tests/database/customer-relationships-races.sh
   source tests/database/leave-business-races.sh
@@ -253,4 +252,4 @@ SQL
   [[ "$(ol_count "select count(*) filter (where outcome='sent_owner') || ',' || count(*) filter (where outcome='rate_limited') from public.owner_login_attempts where phone='+919877000008'")" == 1,1 ]] || { echo 'Waiting claim race log is wrong' >&2; exit 1; }
   rm -rf "$ol_tmp"
 done
-echo 'Baseline, final-schema suites and races (including restaurant settings, customer feed, owner names, owner login limits and offers) passed in both PostGIS layouts.'
+echo 'Baseline, final-schema suites and races (including restaurant settings, owner names, owner login limits and offers) passed in both PostGIS layouts.'
