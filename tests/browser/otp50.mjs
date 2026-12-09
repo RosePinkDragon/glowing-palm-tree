@@ -46,7 +46,6 @@ try {
         if (url.pathname === '/rest/v1/menu_categories') return json([{ id: item.category_id, name: 'Meals', sort_order: 0 }]);
         if (url.pathname === '/rest/v1/customer_businesses') return json([]);
         if (url.pathname === '/rest/v1/orders') return json([]);
-        if (url.pathname === '/rest/v1/rpc/customer_notification_unread_count') return json(0);
         if (url.pathname.startsWith('/rest/v1/rpc/')) return json([]);
         return json({ code: 'XX000', message: 'unexpected fixture request ' + url.pathname }, 500);
       });

@@ -50,7 +50,6 @@ async function run(slug, brand) {
     if (url.pathname === '/rest/v1/orders') return json(url.searchParams.has('id') ? placed : placed ? [placed] : []);
     const offerMock = offerRpcMock(url, json); if (offerMock) return offerMock;
     if (url.pathname === '/rest/v1/rpc/list_addresses') return json([addressRow(homeId)]);
-    if (url.pathname === '/rest/v1/rpc/customer_notification_unread_count') return json(0);
     if (url.pathname === '/rest/v1/customer_businesses') return json([]);
     if (url.pathname === '/rest/v1/profiles') return profilesUnavailable(route); // before the first sign-in; afterwards the page-level fixture answers
     if (url.pathname === '/rest/v1/rpc/place_order') {

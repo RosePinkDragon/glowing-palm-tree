@@ -93,8 +93,7 @@ try {
         if (fixture.placeMode === 'lost') return route.abort('failed'); // committed; the response was lost
         return json({ outcome: 'placed', id: orderId });
       }
-      if (method === 'GET' && /notifications|device_tokens|unread/.test(url.pathname)) return json(rpc.includes('count') ? 0 : []);
-      if (rpc === 'customer_notification_unread_count') return json(0); // inbox badge (#55)
+      if (method === 'GET' && /device_tokens/.test(url.pathname)) return json([]);
       fixture.errors.push(`${method} ${url.pathname}`); return json({ code: 'XX000', message: 'unexpected fixture request' }, 500);
     });
     let placed = null;
