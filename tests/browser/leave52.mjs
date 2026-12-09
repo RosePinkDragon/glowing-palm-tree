@@ -196,7 +196,7 @@ try {
       await page.getByRole('status').filter({ hasText: `You left ${name}. Your account stays for the ${other} app.` }).waitFor();
       assert.equal(new Set(fixture.leave.slice(-3).map(call => call.p_request_id)).size, 1, 'every retry carried the same request ID');
       assert.deepEqual(fixture.leave.at(-1), { p_business_slug: slug, p_request_id: pendingId, p_generation: generations[slug] });
-      assert.equal(JSON.parse(await stored(cartStorageKey)).lines.length, 0, 'this restaurant\'s saved cart is cleared');
+      assert.equal(JSON.parse(await stored(cartStorageKey) ?? 'null')?.lines.length ?? 0, 0, 'this restaurant\'s saved cart is cleared (the registry removes the record; an empty one may be rewritten)');
       assert.equal(await stored(prefKey), null, 'this restaurant\'s preferences are cleared');
       assert.equal(await stored(prefV2Key), null, 'the split (v2) preferences seeded before Leave are cleared too');
       assert.equal(await stored(requestKey), null, 'the request record is dropped once local cleanup is done');
