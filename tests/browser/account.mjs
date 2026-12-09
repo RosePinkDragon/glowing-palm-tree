@@ -3,7 +3,7 @@ import { mkdir } from 'node:fs/promises';
 import { chromium } from 'playwright';
 import { serveWeb } from '../../scripts/serve-web.mjs';
 import { offerRpcMock } from './offer-mocks.mjs';
-import { openDrawerOn } from './drawer.mjs';
+import { openDrawerOn, settleControl } from './drawer.mjs';
 import { otpSignIn, profileFixture } from './otp-login.mjs';
 
 // Actual exports → installed SDK → deterministic scoped HTTP fixture → drawer/detail.
@@ -634,7 +634,7 @@ try {
         await page.getByRole('button', { name: label, exact: true }).click();
         await page.getByText(text, { exact: false }).waitFor();
       }
-      await page.getByRole('button', { name: 'Account', exact: true }).click();
+      await openDrawerOn(page, 'Account options');
       await page.getByRole('button', { name: 'Account options', exact: true }).click();
       await page.getByRole('button', { name: 'Edit profile', exact: true }).click();
       await page.getByText("We couldn't load your profile", { exact: true }).waitFor(); // the shared sign-in helper answers the profile read with 503 (#45)
@@ -643,6 +643,7 @@ try {
       await page.getByText('Phone not added', { exact: true }).waitFor();
       await settledDrawer(page);
       await page.screenshot({ path: `dist/browser/${slug}-account-desktop.png`, fullPage: true });
+      await settleControl(page, 'Account options');
       await page.getByRole('button', { name: 'Account options', exact: true }).click();
       await page.getByRole('button', { name: 'Edit profile', exact: true }).waitFor();
       await page.keyboard.press('Escape');
@@ -659,6 +660,7 @@ try {
       const readCount = await page.evaluate(() => window.__heldOrdersRead ?? 0);
       const waitForHeld = new Promise(resolve => { held = resolve; }); holdOrders = true;
       await page.getByRole('button', { name: 'Refresh orders', exact: true }).click(); await waitForHeld;
+      await settleControl(page, 'Account options');
       await page.getByRole('button', { name: 'Account options', exact: true }).click();
       await page.getByRole('button', { name: 'Log out', exact: true }).first().click();
       release?.();

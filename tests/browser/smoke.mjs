@@ -4,6 +4,7 @@ import { mkdir } from 'node:fs/promises';
 import { serveWeb } from '../../scripts/serve-web.mjs';
 import { offerRpcMock } from './offer-mocks.mjs';
 import { otpSignIn, ownerOtpSignIn, profilesUnavailable } from './otp-login.mjs';
+import { settleControl } from './drawer.mjs';
 
 const categoriesOnly = process.argv.includes('--categories');
 // Browser QA runs these standalone journeys as their own shard (tests/browser/journeys.json, #206); the flag stops smoke repeating them.
@@ -166,7 +167,8 @@ await context.route(origin + '/**', async route => {
 const errors = [];
 const open = async () => { const page = await context.newPage(); page.on('pageerror', error => errors.push(error.message)); await page.goto(customerServer.url, { waitUntil: 'networkidle' }); await page.getByRole('button', { name: /^(?:Add to cart|Add one )/ }).first().waitFor(); return page; };
 const focused = (page, text) => page.waitForFunction(expected => [document.activeElement?.textContent, document.activeElement?.getAttribute('aria-label')].includes(expected), text);
-const account = async page => { await page.getByRole('button', { name: 'Account', exact: true }).click(); const settings = page.getByRole('button', { name: 'Account settings', exact: true }); if (await settings.count()) await settings.click();  };
+// #304: the drawer slides in over 220 ms, so wait for it to be open before deciding whether Account settings is there, and for the button to stop moving before the click.
+const account = async page => { await page.getByRole('button', { name: 'Account', exact: true }).click(); await page.getByRole('dialog').filter({ visible: true }).first().waitFor(); const settings = page.getByRole('button', { name: 'Account settings', exact: true }); if (await settings.count()) { await settleControl(page, 'Account settings'); await settings.click(); } };
 // Customers and owners sign in with the WhatsApp-code screens (#50-B, #50-C). The owners' code check admits this fixture user once so that the later access-denied states still come from the server's membership answer.
 const ownerSignIn = async page => { admitVerification = true; await ownerOtpSignIn(page, { email: user.email }); await page.getByRole('button', { name: 'Sign out', exact: true }).waitFor(); };
 const signIn = async page => { await otpSignIn(page, { email: user.email }); await page.getByRole('button', { name: 'Sign out', exact: true }).waitFor(); };
@@ -524,6 +526,7 @@ const prepareCart = async (page, add = true) => {
       const dialog = adminPage.getByRole('dialog');
       const marks = page => page.getByRole('img', { name: /^(Vegetarian|Contains egg|Non-vegetarian)$/ });
       const assertMarks = async page => {
+        await marks(page).nth(2).waitFor(); // networkidle can fire before the menu fetch starts on a loaded runner (#304): wait for the marks, then count
         for (const label of labels) assert.equal(await page.getByRole('img', { name: label, exact: true }).count(), 1);
         assert.equal(await marks(page).count(), 3, 'the unclassified fourth dish has no mark');
       };
@@ -631,6 +634,7 @@ const prepareCart = async (page, add = true) => {
       await page.getByRole('button', { name: 'Get code', exact: true }).waitFor();
       await assertPrivateHidden();
       await page.goto(customer.url, { waitUntil: 'networkidle' });
+      await page.getByRole('img', { name: 'Contains egg', exact: true }).first().waitFor(); // #304: networkidle can precede the menu fetch under load
       assert.ok(await page.getByRole('img', { name: 'Contains egg', exact: true }).count() > 0, 'public menu marks stay visible to guests');
       await assertPrivateHidden();
       await page.goto(customer.url + '/account', { waitUntil: 'networkidle' });
@@ -680,6 +684,7 @@ const prepareCart = async (page, add = true) => {
       assert.equal(await featured.getByRole('heading', { name: 'Diet fixture 4', exact: true }).count(), 1);
       assert.equal(await featured.getByRole('heading', { name: 'Diet fixture 1', exact: true }).count(), 0);
       const grid = page.locator('#regular-menu');
+      await grid.getByRole('heading', dishHeadingsFor(slug)).nth(3).waitFor(); // all four dishes rendered before the order is read (#304)
       assert.deepEqual(await grid.getByRole('heading', dishHeadingsFor(slug)).allTextContents(), ['Diet fixture 1', 'Diet fixture 4', 'Diet fixture 2', 'Diet fixture 3']);
       const cartButton = page.getByRole('button', { name: /^Cart \(/ });
       const beforeCount = await cartButton.count() ? Number((await cartButton.textContent()).match(/\d+/)[0]) : 0;
@@ -693,6 +698,9 @@ const prepareCart = async (page, add = true) => {
       dishes[2] = { ...dishes[2], name: 'Same name', description: 'Tie second' };
       dishes.reverse();
       await page.reload({ waitUntil: 'networkidle' });
+      // networkidle's 500 ms quiet window can close before a CPU-starved page has parsed the bundle and started the menu fetch (#304): wait until both
+      // "Same name" dishes are rendered, then read the order.
+      await page.locator('#regular-menu').getByRole('heading', { name: 'Same name', level: slug === 'ammu-sammu' ? 3 : 4, exact: true }).nth(1).waitFor();
       // Photo-grid cards (Ammu Sammu, #39) omit the description; the tie order itself is covered by the sortMenuItems unit test.
       if (slug !== 'ammu-sammu') assert.deepEqual(await page.locator('#regular-menu').getByText(/^Tie /).allTextContents(), ['Tie first', 'Tie second']);
       assert.equal(await page.locator('#regular-menu').getByRole('heading', { name: 'Same name', level: slug === 'ammu-sammu' ? 3 : 4, exact: true }).count(), 2);
@@ -747,6 +755,7 @@ const prepareCart = async (page, add = true) => {
       const allDishes = page.getByRole('button', { name: 'All dishes', exact: true });
       const realAll = page.getByRole('button', { name: 'All', exact: true });
       await realAll.waitFor();
+      await page.locator('#regular-menu').getByRole('heading', dishHeadingsFor(slug)).nth(3).waitFor(); // #304: read the list only once it has rendered
       const listed = await page.locator('#regular-menu').getByRole('heading', dishHeadingsFor(slug)).allTextContents();
       assert.deepEqual(listed, categoriesOnly ? ['Diet fixture 4','Diet fixture 1','Diet fixture 2','Diet fixture 3'] : ['Diet fixture 4','Diet fixture 1','Same name','Same name']);
       await realAll.click();

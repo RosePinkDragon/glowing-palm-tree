@@ -3,6 +3,7 @@ import { mkdir } from 'node:fs/promises';
 import { chromium } from 'playwright';
 import { serveWeb } from '../../scripts/serve-web.mjs';
 import { offerRpcMock } from './offer-mocks.mjs';
+import { openDrawerOn } from './drawer.mjs';
 import { answerProfile, otpSignIn, profileFixture } from './otp-login.mjs';
 
 // #45 customer profile, both brands: the required "What's your name?" step after sign-in (once per account, shared by both apps because it
@@ -60,13 +61,13 @@ async function run(slug, brand) {
   const focused = () => page.evaluate(() => document.activeElement?.getAttribute('aria-label') ?? document.activeElement?.textContent ?? '');
   const signIn = async user => { await button('Account').click(); await otpSignIn(page, { email: user.email }); };
   const signOut = async () => {
-    await button('Account').click();
+    await openDrawerOn(page, 'Account options');
     const dialog = visible(page.getByRole('dialog')); await dialog.waitFor();
     await dialog.getByRole('button', { name: 'Account options', exact: true }).click();
     await dialog.getByRole('button', { name: 'Log out', exact: true }).first().click();
     await button('Account').waitFor();
   };
-  const openEditProfile = async () => { await button('Account').click(); await button('Account options').click(); await button('Edit profile').click(); };
+  const openEditProfile = async () => { await openDrawerOn(page, 'Account options'); await button('Account options').click(); await button('Edit profile').click(); };
   const writes = () => profiles.writes.map(write => write.body);
   // Profile requests in flight, so a test can wait for the reads to finish instead of sleeping (#265 review).
   let inFlight = 0, profileReads = 0; const isProfile = request => new URL(request.url()).pathname === '/rest/v1/profiles' && request.method() === 'GET';
@@ -296,7 +297,7 @@ async function isolation(first, second) {
     // Signing in to the second app is a separate sign-in; the name saved in the first is not asked for again.
     const other = tools(pageB); const answeredB = pageB.waitForResponse(response => new URL(response.url()).pathname === '/rest/v1/profiles' && response.request().method() === 'GET'); void answeredB.catch(() => {});
     await other.button('Account').click(); await otpSignIn(pageB, { email: users[0].email }); await answeredB; await pageB.waitForLoadState('networkidle'); // the name read has finished, so "asked again" would already show
-    for (let attempt = 0; attempt < 12; attempt++) { await other.button('Account').click(); if (await other.button('Log out').first().waitFor({ timeout: 1500 }).then(() => true, () => false)) break; } // re-click until the drawer is really open (#276)
+    await openDrawerOn(pageB, 'Log out'); // waits until the drawer is open and the button has stopped moving (#276, #304)
     await other.button('Log out').first().waitFor();
     assert.equal(await visible(pageB.getByRole('heading', { name: "Welcome! What's your name?", exact: true })).count(), 0, 'the name is asked once per account, not once per app');
     assert.equal(await stored(pageB, b), users[0].id); assert.equal(await stored(pageA, a), users[0].id);
