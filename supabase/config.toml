@@ -28,6 +28,12 @@ otp_length = 6
 # 10 minutes. Supabase's own default is much longer.
 otp_expiry = 600
 
+# Email and password login is removed (#50, owner decision of 8 Dec): no email signup and no email provider, so the only way in is
+# the WhatsApp code. Phone signup stays on (a new number creates its account); do not set [auth] enable_signup = false, that
+# would block it. Hosted: Authentication > Providers > Email off (Management API external_email_enabled), see docs/RELEASE.md.
+[auth.email]
+enable_signup = false
+
 # Production-safe by default (#212): no test OTP numbers, CAPTCHA on with the secret from the environment. This file is
 # the committed default and must stay safe to apply to a hosted project; `.github/scripts/hosted-auth-config.mjs` fails CI
 # if it is not. Local fixtures (two fictional test numbers, CAPTCHA off, local hook) live in `supabase/config.local.toml`

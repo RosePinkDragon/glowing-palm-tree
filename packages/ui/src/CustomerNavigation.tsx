@@ -47,8 +47,8 @@ function CustomerRoute({ route, navigation }: { route: RouteProp<Routes>; naviga
   useEffect(() => {
     if (!market.authReady || !focused) return;
     if (protectedScreen && !market.session) navigation.dispatch(StackActions.replace('Login', { next: target }));
-    if (route.name === 'Login' && market.session && !market.recovery) { const next = destination(params?.next ?? '/account'); navigation.dispatch(StackActions.popTo(next.name, next.params)); }
-  }, [focused, market.authReady, market.session?.user.id, market.recovery, protectedScreen, route.name, target, params?.next, navigation]);
+    if (route.name === 'Login' && market.session) { const next = destination(params?.next ?? '/account'); navigation.dispatch(StackActions.popTo(next.name, next.params)); }
+  }, [focused, market.authReady, market.session?.user.id, protectedScreen, route.name, target, params?.next, navigation]);
   if ((protectedScreen && (!market.authReady || !market.session)) || (route.name === 'Login' && !market.authReady)) return <MarketStatus kind="loading" title="Checking your account" />;
   if (route.name === 'NotFound') return <MarketStatus kind="empty" title="Page not found" action={<MarketButton label="Browse menu" onPress={() => navigation.navigate('Menu')} />} />;
   if (route.name === 'Menu' && welcome) return <>{welcome}</>;
@@ -87,9 +87,6 @@ export function CustomerNavigation({ market, render, controls, firstAddressLeave
     },
     login(next) { if (navigation.isReady()) navigation.navigate('Login', { next }); }
   };
-  useEffect(() => {
-    if (market.recovery && navigation.isReady()) navigation.navigate('Login', { next: '/account' });
-  }, [market.recovery, navigation]);
   useEffect(() => {
     if (Platform.OS !== 'web' || typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return;
     const onTap = (event: MessageEvent) => {

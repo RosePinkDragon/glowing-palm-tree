@@ -105,7 +105,7 @@ failed CAPTCHA and a malformed number). The owner request
 resolves identically for owners and non-owners and cannot report delivery. In the owners' app `verifyCode` keeps a session only for an
 admin member of that restaurant; any other number fails as `WRONG_OR_EXPIRED_CODE`. An owner who requests again within 30 seconds is consumed silently by the server, so the owners' screen must enforce its own 30 s cooldown.
 The owners' `verifyCode` verifies on a throwaway client and moves the session to the real client only for an admin member, so a
-non-owner never reaches its storage or auth events. The email and password functions remain until the screens switch.
+non-owner never reaches its storage or auth events.
 
 ## Owner management (#59, slice C2)
 
