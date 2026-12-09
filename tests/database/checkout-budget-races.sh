@@ -7,7 +7,7 @@ values ('74000000-0000-4000-8000-000000000098','30000000-0000-4000-8000-00000000
 set role authenticated;
 select set_config('request.jwt.claim.sub','30000000-0000-4000-8000-000000000098',false);
 do $$ declare n integer; items jsonb := '[{"menu_item_id":"20000000-0000-4000-8000-000000000001","quantity":1}]'; begin
-  for n in 1..19 loop
+  for n in 1..49 loop
     perform public.place_order('ammu-sammu',items,public.test_delivery('Budget race'),null,md5('budget-race-seed-'||n)::uuid,public.test_quote('ammu-sammu',items));
   end loop;
 end $$;
@@ -44,7 +44,7 @@ fi
 if [[ "$budget_a_status" != 0 ]]; then budget_failed=/tmp/checkout-budget-race-1-$$.log; else budget_failed=/tmp/checkout-budget-race-2-$$.log; fi
 grep -q 'order submission limit reached' "$budget_failed" || { cat "$budget_failed"; echo 'Wrong failure in budget race' >&2; exit 1; }
 rm -f /tmp/checkout-budget-race-{1,2}-$$.log
-sql_cmd "select public.test_assert((select count(*)=20 from public.orders where customer_id='30000000-0000-4000-8000-000000000098' and business_id='10000000-0000-4000-8000-000000000001'),'concurrent fresh keys cannot exceed budget')"
+sql_cmd "select public.test_assert((select count(*)=50 from public.orders where customer_id='30000000-0000-4000-8000-000000000098' and business_id='10000000-0000-4000-8000-000000000001'),'concurrent fresh keys cannot exceed budget')"
 echo 'Concurrent checkout budget race passed.'
 
 # Direct insert must acquire the account lock before the order-number counter.
