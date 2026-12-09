@@ -1,5 +1,5 @@
 import { initializeApp, getApps, type FirebaseOptions } from '@firebase/app';
-import { initializeAnalytics, isSupported as analyticsSupported, logEvent, setAnalyticsCollectionEnabled, type Analytics } from '@firebase/analytics';
+import { initializeAnalytics, isSupported as analyticsSupported, logEvent, type Analytics } from '@firebase/analytics';
 import { getMessaging, getToken, deleteToken, isSupported as messagingSupported, onMessage, type Messaging } from '@firebase/messaging';
 import { scrubEvent, setErrorReporter } from './index.ts';
 import type { AnalyticsPort, MessagingPort, MonitoringPort, TokenResult } from './index';
@@ -26,21 +26,24 @@ function clearAnalyticsCookies() {
 /** Set this attestation only after verifying the GA4 stream in the Firebase/Google Analytics console. */
 export function createWebAnalytics(config: Partial<WebConfig>, policy?: { enhancedMeasurementDisabled?: boolean }): AnalyticsPort {
   let analytics: Analytics | undefined;
+  let version = 0;
+  // Use the verified stream's synchronous flag. The SDK consent setter queues flag changes behind initialization.
   const setDisabled = (disabled: boolean) => {
     if (typeof window !== 'undefined' && config.measurementId) (window as unknown as Record<string, unknown>)[`ga-disable-${config.measurementId}`] = disabled;
   };
   return {
     async enable() {
+      const current = ++version;
       if (policy?.enhancedMeasurementDisabled !== true) throw new Error('Google Analytics is unavailable until Enhanced Measurement is disabled in the GA4 stream and explicitly verified.');
       if (!configured(config) || !config.measurementId) throw new Error('Google Analytics is not configured.');
       if (!(await analyticsSupported())) throw new Error('Google Analytics is unsupported in this browser.');
+      if (current !== version) return;
       setDisabled(false);
       analytics ??= initializeAnalytics(appFor(config), { config: { send_page_view: false, page_location: `${location.origin}/`, page_referrer: '', page_title: 'App', allow_google_signals: false, allow_ad_personalization_signals: false } });
-      setAnalyticsCollectionEnabled(analytics, true);
     },
     async disable() {
+      version++;
       setDisabled(true);
-      if (analytics) setAnalyticsCollectionEnabled(analytics, false);
       clearAnalyticsCookies();
     },
     send(name, context) { if (analytics) logEvent(analytics, name, context); }
@@ -94,16 +97,20 @@ export function webSentryOptions(options: { dsn?: string; environment?: string; 
 export function createWebErrorReporting(options: { dsn?: string; environment?: string; release?: string }): MonitoringPort {
   let sentry: typeof import('@sentry/browser') | undefined;
   let active = false;
+  let version = 0;
   return {
     async enable() {
+      const current = ++version;
       if (!options.dsn) throw new Error('Error reports are not configured.');
       sentry ??= await import('@sentry/browser');
+      if (current !== version) return;
       const sdk = sentry;
       active = true;
-      sdk.init(webSentryOptions(options, sdk, () => active));
+      sdk.init(webSentryOptions(options, sdk, () => active && current === version));
       setErrorReporter(error => { sdk.captureException(error); });
     },
     async disable() {
+      version++;
       setErrorReporter(undefined);
       active = false;
       // Not close(0): the SDK treats a falsy timeout as "wait until everything is sent". 1 ms stops the client without a send window.

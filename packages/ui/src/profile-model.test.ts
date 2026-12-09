@@ -45,6 +45,15 @@ test('failures give fixed friendly copy and never echo server text', () => {
   assert.equal(failure('PROFILE_INVALID_NAME').kind, 'name');
   assert.equal(failure('SIGN_IN_REQUIRED').kind, 'sign-in');
   assert.equal(failure('PROFILE_REQUEST_FAILED').kind, 'retry');
+  for (const [code, expected] of [
+    ['PROFILE_INVALID_NAME', 'Enter a name from 1 to 120 characters.'],
+    ['SIGN_IN_REQUIRED', 'Your sign-in has ended. Sign in again, then save your name.'],
+    ['SESSION_CHANGED', 'Your account changed. Check your details and try again.'],
+    ['DEMO_MODE', 'Your profile is not available in this app.'],
+    ['CUSTOMER_REQUIRED', 'Your profile is not available in this app.'],
+    ['PROFILE_REQUEST_FAILED', 'Could not reach your profile. Check your connection and try again.'],
+    ['OTHER', 'Could not reach your profile. Check your connection and try again.'],
+  ]) assert.equal(failure(code).message, expected, code);
   for (const code of ['PROFILE_INVALID_NAME', 'SIGN_IN_REQUIRED', 'SESSION_CHANGED', 'DEMO_MODE', 'CUSTOMER_REQUIRED', 'PROFILE_REQUEST_FAILED', 'OTHER']) assert.equal(failure(code).message.includes('secret'), false, code);
   assert.equal(profileFailure(new TypeError('Failed to fetch')).kind, 'retry'); assert.equal(profileFailure(null).kind, 'retry');
 });

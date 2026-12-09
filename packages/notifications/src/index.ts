@@ -14,7 +14,7 @@ const events = new Set<string>(['app_open', 'menu_view', 'ordering_started', 'or
 const brands = new Set<string>(['ammu_sammu', 'kokani_dine_inn']);
 const audiences = new Set<string>(['customer', 'admin']);
 
-/** No SDK is initialized until setConsent(true). Calls are serialized across withdrawal. */
+/** Only opted-in callers can initialize or send. Withdrawal starts immediately. */
 export function createAnalytics(port: AnalyticsPort, context: AnalyticsContext) {
   if (!brands.has(context.brand) || !audiences.has(context.audience)) throw new Error('Invalid analytics context');
   // Copy only allowlisted dimensions: extra properties from untyped callers are discarded.
@@ -26,11 +26,16 @@ export function createAnalytics(port: AnalyticsPort, context: AnalyticsContext) 
     setConsent(granted: boolean): Promise<void> {
       consent = granted === true;
       const current = ++version;
+      if (!consent) {
+        const stopping = (async () => port.disable())();
+        queue = Promise.all([queue.catch(() => {}), stopping]).then(() => {});
+        return queue;
+      }
       queue = queue.catch(() => {}).then(async () => {
-        if (granted === true && consent && current === version) {
+        if (consent && current === version) {
           await port.enable();
           if (!consent || current !== version) await port.disable();
-        } else if (granted !== true) await port.disable();
+        }
       });
       return queue;
     },
@@ -145,12 +150,17 @@ export function createMonitoring(ports: MonitoringPort[]) {
       consent = granted === true;
       const current = ++version;
       ports.forEach((port, index) => {
+        if (!consent) {
+          const stopping = (async () => port.disable())().catch(() => {});
+          queues[index] = Promise.all([queues[index], stopping]).then(() => {});
+          return;
+        }
         queues[index] = queues[index].then(async () => {
           try {
             if (consent && current === version) {
               await port.enable();
               if (!consent || current !== version) await port.disable();
-            } else if (!consent) await port.disable();
+            }
           } catch { /* unconfigured or unsupported: stay off */ }
         });
       });

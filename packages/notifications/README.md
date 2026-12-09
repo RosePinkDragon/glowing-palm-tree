@@ -16,7 +16,7 @@ Native push is intentionally unavailable via `unavailableNativeMessaging()`. Exp
 
 ## Error reports
 
-The analytics consent control also governs Sentry error reports on web. `createMonitoring([createWebErrorReporting({ dsn, environment, release })])` loads Sentry with a dynamic import after `setConsent(true)`, and `setConsent(false)` closes the client. Missing Sentry configuration makes `enable()` fail quietly. `createMonitoring` handles that failure so ordering can continue. The native build uses a no-op port.
+The separate **Crash reports** consent control governs Sentry error reports on web. `createMonitoring([createWebErrorReporting({ dsn, environment, release })])` loads Sentry with a dynamic import after `setConsent(true)`, and `setConsent(false)` closes the client. Missing Sentry configuration makes `enable()` fail quietly. `createMonitoring` handles that failure so ordering can continue. The native build uses a no-op port.
 
 - Sentry reports errors only. Reports carry the error class, generated bundle stack locations, the configured release and a fixed message. Registered app errors include their code and use its reviewed template. Other errors show `Error details removed`. The transport sends the scrubbed event with the required Sentry envelope metadata.
 - `reportError(error)` hands a caught React render error to the reporter when one is installed, and does nothing otherwise.
