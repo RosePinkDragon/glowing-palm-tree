@@ -17,9 +17,11 @@ alter table phone_change_private.attempts enable row level security;
 revoke all on phone_change_private.attempts from public, anon, authenticated, service_role;
 create index phone_change_attempts_customer on phone_change_private.attempts(customer_id, created_at desc);
 create index phone_change_attempts_ip on phone_change_private.attempts(ip_digest, created_at desc) where ip_digest is not null;
+create index phone_change_attempts_destination on phone_change_private.attempts(destination_digest, hook_at desc) where destination_digest is not null;
+create index phone_change_attempts_expiry on phone_change_private.attempts(created_at);
 
 -- The Edge Function supplies server-verified claims, never a user or session from the request body.
--- Lock order: users, sessions, accounts; the start RPC then takes the IP advisory lock and attempt rows.
+-- Lock order: users, sessions, accounts, IP advisory lock, destination advisory lock, attempt rows.
 create function phone_change_private.require_customer_session(p_user uuid, p_session uuid, p_current text)
 returns void language plpgsql security definer set search_path = '' as $$
 begin
@@ -54,16 +56,20 @@ begin
   end if;
   perform pg_advisory_xact_lock(hashtextextended('phone-change:destination:' || encode(destination_key, 'hex'), 0));
   started := clock_timestamp();
-  delete from phone_change_private.attempts where customer_id=p_user and created_at < started - interval '15 minutes';
-  if (select count(*) from phone_change_private.attempts where customer_id=p_user) >= 3
+  if (select count(*) from phone_change_private.attempts where customer_id=p_user
+    and created_at > started - interval '15 minutes') >= 3
     or (ip_key is not null and (select count(*) from phone_change_private.attempts
-      where ip_digest=ip_key and created_at >= started - interval '15 minutes') >= 12)
+      where ip_digest=ip_key and created_at > started - interval '15 minutes') >= 12)
     or exists (select 1 from phone_change_private.attempts where customer_id=p_user
       and destination_digest is not null and created_at > started - interval '30 seconds') then
     return jsonb_build_object('outcome', 'rate_limited');
   end if;
   if p_destination=p_current then outcome := 'same_number';
   elsif exists (select 1 from auth.users where phone=p_destination) then outcome := 'number_in_use';
+  -- Count admitted provider attempts, including failed or uncertain sends. The same
+  -- destination lock also serializes overlap checks while a request is still in flight.
+  elsif (select count(*) from phone_change_private.attempts where destination_digest=destination_key
+    and hook_at > started - interval '1 hour') >= 3 then outcome := 'rate_limited';
   -- GoTrue resolves phone_change verification by destination. Keep two users from having
   -- pending native challenges for the same destination, including an uncertain send.
   elsif exists (select 1 from phone_change_private.attempts where customer_id<>p_user and destination_digest=destination_key
@@ -109,6 +115,19 @@ begin
     and current_attempt.destination_digest=sha256(convert_to(p_destination, 'UTF8'))
     and current_attempt.sent_at > clock_timestamp() - interval '10 minutes', false);
 end $$;
+
+-- Run hourly from a trusted scheduler. The two-hour cutoff leaves every quota
+-- and challenge window intact, even if nobody ever returns to this account.
+create function public.purge_expired_customer_phone_change_attempts()
+returns bigint language sql security definer set search_path = '' as $$
+  with removed as (
+    delete from phone_change_private.attempts where created_at < statement_timestamp() - interval '2 hours'
+    returning 1
+  )
+  select count(*) from removed;
+$$;
+revoke all on function public.purge_expired_customer_phone_change_attempts() from public, anon, authenticated, service_role;
+grant execute on function public.purge_expired_customer_phone_change_attempts() to service_role;
 
 revoke all on function public.claim_customer_phone_change(uuid,uuid,text,text,inet) from public, anon, authenticated, service_role;
 revoke all on function public.admit_customer_phone_change_sms(uuid,text,text) from public, anon, authenticated, service_role;

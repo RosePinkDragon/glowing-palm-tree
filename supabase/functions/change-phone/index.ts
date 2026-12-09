@@ -1,5 +1,4 @@
-import { phoneChangePorts } from './auth.ts';
-import { handle } from './handler.ts';
+import { handle, phoneChangePorts } from './handler.ts';
 
 const ports = phoneChangePorts({
   supabase: Deno.env.get('SUPABASE_URL') ?? '',

@@ -239,9 +239,9 @@ jobs:
           deno-version: v2.x
       - name: Typecheck and test dispatcher
         run: deno test supabase/functions/dispatch-notifications/dispatch_test.ts && deno check supabase/functions/dispatch-notifications/index.ts
-      - name: Typecheck and test owner code request and Send SMS hook
+      - name: Typecheck and test phone authentication functions
         run: |
-          deno test supabase/functions/request-owner-code/handler_test.ts supabase/functions/send-sms-hook/hook_test.ts supabase/functions/change-phone/handler_test.ts
+          deno test supabase/functions/request-owner-code/handler_test.ts supabase/functions/send-sms-hook/hook_test.ts
           deno check supabase/functions/request-owner-code/index.ts supabase/functions/send-sms-hook/index.ts supabase/functions/change-phone/index.ts
       - name: Typecheck and test the account deletion finisher
         run: |

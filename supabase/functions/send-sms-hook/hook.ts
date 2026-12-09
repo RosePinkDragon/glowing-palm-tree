@@ -63,18 +63,19 @@ export async function handleHook(request: Request, deps: Deps): Promise<Response
   const now = Math.floor((deps.now?.() ?? Date.now()) / 1000);
   // Authentication precedes parsing and every provider call.
   if (text.length > 16384 || !await verifySignature(deps.secret, request.headers, text, now)) return new Response(null, { status: 401 });
-  let payload: { sms?: { otp?: unknown; phone?: unknown }; user?: { id?: unknown; phone?: unknown; new_phone?: unknown } };
+  let payload: { sms?: { otp?: unknown; phone?: unknown; sms_type?: unknown }; user?: { id?: unknown; phone?: unknown } };
   try { payload = JSON.parse(text); } catch { return failure(ERROR_MESSAGES.bad_payload); }
   const code = payload?.sms?.otp;
   const digits = (value: unknown) => typeof value === 'string' ? value.replace(/^\+/, '') : '';
   const current = digits(payload?.user?.phone);
-  const pending = digits(payload?.user?.new_phone);
-  // A legacy login payload may omit sms.phone. A pending change must name its destination.
-  const phone = digits(payload?.sms?.phone ?? (pending ? undefined : current));
+  // The documented login payload names its recipient in user.phone. A pending target
+  // may also be serialized on the user, but it must never affect that login fallback.
+  const phone = digits(payload?.sms?.phone ?? current);
+  if (payload?.sms?.sms_type === 'phone_change' && phone === current) return failure(ERROR_MESSAGES.phone_change_refused);
   if (typeof code !== 'string' || !/^[0-9]{4,10}$/.test(code) || !/^[1-9][0-9]{7,14}$/.test(phone)) return failure(ERROR_MESSAGES.bad_payload);
   if (phone !== current) {
     const id = payload?.user?.id;
-    if (typeof id !== 'string' || !current || pending !== phone) return failure(ERROR_MESSAGES.phone_change_refused);
+    if (typeof id !== 'string' || !current) return failure(ERROR_MESSAGES.phone_change_refused);
     try {
       if (!await deps.admitPhoneChange?.(id, current, phone)) return failure(ERROR_MESSAGES.phone_change_refused);
     } catch { return failure(ERROR_MESSAGES.provider_error); }
