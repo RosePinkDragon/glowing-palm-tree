@@ -144,8 +144,8 @@ async function run(slug, brand) {
     assert.equal((await dialog().getByTestId('leave-instead-hint').innerText()).replace(/\s+/g, ' '), hintText);
     await shot('leave-instead-390');
     assert.equal(rpc.calls.length, 0, 'the hint sends nothing');
-    // It leads to the existing Leave flow for this restaurant (Account settings), and nothing is deleted.
-    await hintLink().click(); await dialog().waitFor({ state: 'hidden' }); await page.waitForURL(url => url.pathname === '/account');
+    // It leads to the existing Leave flow for this restaurant (on Edit profile, above Delete my account), and nothing is deleted.
+    await hintLink().click(); await dialog().waitFor({ state: 'hidden' }); await page.waitForURL(url => url.pathname === '/profile');
     await button(`Leave ${here}`).waitFor(); await button(`Leave ${here}`).click();
     await dialog().getByRole('heading', { name: `Leave ${here}?`, exact: true }).waitFor(); await sheetButton('Cancel').click(); await dialog().waitFor({ state: 'hidden' });
     assert.equal(rpc.calls.length, 0, 'nothing was deleted'); await openEditProfile();

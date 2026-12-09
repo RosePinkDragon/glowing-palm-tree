@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ComponentProps, type ComponentRef } from 'react';
+import { useEffect, useRef, useState, type ComponentProps, type ComponentRef, type ReactNode } from 'react';
 import { AccessibilityInfo, findNodeHandle, Modal, Platform, ScrollView, Text, TextInput, View } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { businesses } from '@market/core';
@@ -57,7 +57,7 @@ function FailureText({ text, node }: { text: string; node: React.RefObject<Compo
 }
 
 /** Edit profile (#45): the customer's name, saved to the account they share across both apps, and their verified number (read-only). */
-export function CustomerProfile({ market, onDone, deletion }: { market: Market; onDone: () => void; deletion?: Omit<ComponentProps<typeof DeleteAccount>, 'market'> }) {
+export function CustomerProfile({ market, onDone, deletion, leave }: { market: Market; onDone: () => void; deletion?: Omit<ComponentProps<typeof DeleteAccount>, 'market'>; leave?: ReactNode }) {
   const { colors, name: restaurant, businessId } = useMarketTheme(); const fonts = useMarketFonts(); const ammu = businessId === 'ammu-sammu';
   const profile = market.profile, ensure = profile.ensure, userId = market.session?.user.id;
   useEffect(() => { void ensure(); }, [ensure, userId]);
@@ -68,7 +68,9 @@ export function CustomerProfile({ market, onDone, deletion }: { market: Market; 
   const initials = initialsOf(profile.profile?.fullName ?? '');
   const heading = fonts.heading ? { fontFamily: fonts.heading } : { fontWeight: '700' as const };
   // Deleting the account does not depend on the profile (#51): the row is there while the profile loads and when it could not be read.
-  const deleteRow = deletion && market.services.mode === 'backend' ? <DeleteAccount market={market} {...deletion} /> : null;
+  // Leave [restaurant] (#52) sits directly above it, on the same terms: it does not depend on the profile either.
+  const backend = market.services.mode === 'backend';
+  const deleteRow = deletion && backend ? <>{leave}<DeleteAccount market={market} {...deletion} /></> : null;
   if (profile.status === 'idle' || profile.status === 'loading') return <View style={{ gap: 18 }}><MarketStatus kind="loading" title="Loading your profile" />{deleteRow}</View>;
   if (profile.status === 'error') return <View style={{ gap: 18 }}><MarketStatus kind="error" title="We couldn't load your profile" message="Check your connection, then try again." action={<MarketButton label="Retry" onPress={() => void profile.reload()} />} />{deleteRow}</View>;
   return <View style={{ gap: 18 }}>

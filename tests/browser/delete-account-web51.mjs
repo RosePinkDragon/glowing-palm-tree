@@ -206,7 +206,7 @@ async function run(slug, brand) {
     fixture.linksFail = false; fixture.links = []; await reopen(); assert.equal(await hint().count(), 0, 'no links: no hint');
     fixture.links = [link(slug), link(otherSlug)]; await reopen(); await hint().waitFor();
     assert.equal(rpc.calls.length, 0, 'the hint sends nothing');
-    await hintLink().click(); await page.waitForURL(url => url.pathname === '/account');
+    await hintLink().click(); await page.waitForURL(url => url.pathname === '/profile');
     await button(`Leave ${here}`).waitFor(); await button(`Leave ${here}`).click();
     await heading(`Leave ${here}?`).waitFor(); await button('Cancel').click(); assert.equal(rpc.calls.length, 0, 'nothing was deleted');
     await open(); await button('Delete my account').waitFor();

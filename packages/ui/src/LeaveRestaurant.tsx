@@ -15,7 +15,7 @@ import type { useMarket } from './useMarket';
 
 type Market = ReturnType<typeof useMarket>;
 /**
- * "Leave [restaurant]" (#52) in Account settings. Shown only while the customer is linked to
+ * "Leave [restaurant]" (#52) on Edit profile, above Delete my account. Shown only while the customer is linked to
  * another restaurant too. The server leave comes first; this phone is only cleaned (and signed
  * out of this app) once the server receipt is in and still matches the relationship we left.
  */

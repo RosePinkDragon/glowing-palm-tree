@@ -352,7 +352,7 @@ export function CustomerArea({ businessId }: { businessId: BusinessSlug }) {
         shortfall={offers.shortfall} checkFailed={offers.checkFailed} onRetry={offers.retry} onApply={code => void offers.apply(code)} onRemove={offers.remove} onSignIn={() => navigation.current?.login('/cart')} />}
       placeDisabled={busy || locked || minimum.applies || offers.pending || offers.checkFailed || offers.blocked || unavailable || demo || !market.business?.orderingEnabled || (!!market.session && addrs.addresses === null && !addrs.error)}
       localError={localError} undoSlot={undoBar} change={changeCart} onPlace={() => void checkout()} onBrowse={() => navigation.current?.go('/')} /> : null}
-    {page === 'Account' || page === 'Login' ? <AuthPanel onLegal={path => navigation.current?.go(path)} accountActions={page === 'Account' ? <LeaveRestaurant market={market} businessId={businessId} resetCart={draft.resetCart} signOut={endSession} onLeft={setLeftNotice} /> : null} market={{ ...market, preferences: { ...market.preferences, signOut: signOutAndClear } }} /> : null}
+    {page === 'Account' || page === 'Login' ? <AuthPanel onLegal={path => navigation.current?.go(path)} market={{ ...market, preferences: { ...market.preferences, signOut: signOutAndClear } }} /> : null}
     {page === 'Orders' ? <CustomerHistory market={market} go={path => navigation.current?.go(path)} onReorder={startReorder} /> : null}
     {page === 'Order' ? <CustomerOrderDetail market={market} id={orderId ?? ''} receipt={receipt} onReorder={startReorder} onHelp={() => navigation.current?.go(`/help?id=${orderId}`)} /> : null}
     {page === 'Help' ? <CustomerSupport businessId={businessId} market={market} go={path => navigation.current?.go(path)} orderReference={orderId} /> : null}
@@ -360,7 +360,7 @@ export function CustomerArea({ businessId }: { businessId: BusinessSlug }) {
     {page === 'DeleteAccount' ? <DeleteAccountPage demo={demo} market={market} signOut={endSession} go={path => navigation.current?.go(path)} /> : null}
     {page === 'Addresses' ? <CustomerAddresses market={market} /> : null}
     {page === 'Notifications' ? <CustomerNotifications market={market} go={path => navigation.current?.go(path)} /> : null}
-    {page === 'Profile' ? <CustomerProfile market={market} onDone={() => navigation.current?.go('/')} deletion={demo ? undefined : { signOut: endSession, onDeleted: setDeleted, go: path => navigation.current?.go(path), login: next => navigation.current?.login(next) }} /> : null}
+    {page === 'Profile' ? <CustomerProfile market={market} onDone={() => navigation.current?.go('/')} leave={<LeaveRestaurant market={market} businessId={businessId} resetCart={draft.resetCart} signOut={endSession} onLeft={setLeftNotice} />} deletion={demo ? undefined : { signOut: endSession, onDeleted: setDeleted, go: path => navigation.current?.go(path), login: next => navigation.current?.login(next) }} /> : null}
   </ScrollView>;
   const sheet = confirming ? confirmationCopy(confirming.confirmation, confirming.address, confirming.totalPaise) : null;
   // Only the root Menu route waits for the first-launch welcome; deep links (/privacy, /login, orders) render normally.

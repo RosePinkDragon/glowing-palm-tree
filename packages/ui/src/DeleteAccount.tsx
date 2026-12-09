@@ -161,7 +161,7 @@ export function DeleteAccount({ market, signOut, onDeleted, go, login }: { marke
         onSignIn={() => { setOpen(false); setFailure(null); void market.services.auth.signOut().catch(() => {}).finally(() => login('/profile')); }} /> : <>
         <Text style={{ color: colors.ink, fontSize: 16, lineHeight: 24 }}>{copy.intro}</Text>
         <DeletionPoints copy={copy} />
-        {hint ? <LeaveInsteadHint hint={hint} onLeave={() => { if (busy) return; setOpen(false); setFailure(null); go('/account'); }} /> : null}
+        {hint ? <LeaveInsteadHint hint={hint} onLeave={() => { if (busy) return; setOpen(false); setFailure(null); go('/profile'); }} /> : null}
         {retryable ? <DeletionRetryNote failure={retryable} /> : null}
         <DestructiveButton label={busy ? copy.busy : retryable ? 'Try again' : copy.confirm} busy={busy} onPress={() => void confirm()} />
         <MarketButton nativeID={keepId} label={copy.keep} variant="secondary" disabled={busy} onPress={close} />
@@ -217,7 +217,7 @@ export function DeleteAccountPage({ market, signOut, go, demo = false }: { demo?
       : blocked ? <DeletionBlocked failure={blocked} order={order} title onDismiss={() => setFailure(null)} onOrders={() => go('/orders')} onOrder={path => go(path)} onSignIn={() => { setFailure(null); void market.services.auth.signOut().catch(() => {}); }} />
       : <>
         <Text style={{ color: colors.ink, fontSize: 16, lineHeight: 24 }}>{deleteAccountPage.signedInStep}</Text>
-        {hint ? <LeaveInsteadHint hint={hint} onLeave={() => { if (!busy) go('/account'); }} /> : null}
+        {hint ? <LeaveInsteadHint hint={hint} onLeave={() => { if (!busy) go('/profile'); }} /> : null}
         {retryable ? <DeletionRetryNote failure={retryable} /> : null}
         <DestructiveButton label={busy ? copy.busy : retryable ? 'Try again' : copy.confirm} busy={busy} onPress={() => void confirm()} />
         <MarketButton label={copy.keep} variant="secondary" disabled={busy} onPress={() => go('/')} />
