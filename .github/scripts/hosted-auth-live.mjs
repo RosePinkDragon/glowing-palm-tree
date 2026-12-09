@@ -8,7 +8,7 @@ const stringFields = [
   'uri_allow_list', 'hook_send_sms_uri', 'hook_send_sms_secrets',
 ];
 const booleanFields = [
-  'security_captcha_enabled', 'external_email_enabled', 'external_phone_enabled', 'disable_signup',
+  'security_captcha_enabled', 'external_email_enabled', 'external_phone_enabled', 'disable_signup', 'sms_autoconfirm',
   ...hooks.map(name => `hook_${name}_enabled`),
 ];
 
@@ -42,6 +42,9 @@ export async function checkLiveAuth({ env = process.env, fetchImpl = fetch } = {
     || booleanFields.some(field => data[field] !== null && typeof data[field] !== 'boolean')
     || (data.security_captcha_provider !== null && !data.security_captcha_provider.trim())) {
     return ['Hosted Auth configuration has a malformed field.'];
+  }
+  if (data.sms_autoconfirm !== false) {
+    return ['Hosted Auth: require phone confirmations and disable automatic phone confirmation (sms_autoconfirm must be false).'];
   }
   const auth = {
     sms: { enable_signup: data.external_phone_enabled === false ? false : undefined, test_otp: data.sms_test_otp?.trim() ? { present: true } : {}, otp_expiry: data.sms_otp_exp, max_frequency: data.sms_max_frequency },

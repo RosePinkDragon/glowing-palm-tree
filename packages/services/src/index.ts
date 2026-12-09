@@ -624,7 +624,7 @@ function isPublicKey(key: string): boolean {
 
 // JWT claims here are only a local equality guard; the backend verifies the signature,
 // active session and ownership on every RPC. Missing or malformed claims fail closed.
-function sessionIdentity(token: string): { userId: string; sessionId: string } | null {
+function sessionIdentity(token: string): { userId: string; sessionId: string; phone?: string } | null {
   const parts = token.split('.');
   if (parts.length !== 3 || !/^[A-Za-z0-9_-]+$/.test(parts[1])) return null;
   try {
@@ -636,7 +636,7 @@ function sessionIdentity(token: string): { userId: string; sessionId: string } |
     }
     const claims = JSON.parse(decoded);
     return typeof claims.sub === 'string' && claims.sub && typeof claims.session_id === 'string' && claims.session_id
-      ? { userId: claims.sub, sessionId: claims.session_id } : null;
+      ? { userId: claims.sub, sessionId: claims.session_id, ...(typeof claims.phone === 'string' ? { phone: claims.phone } : {}) } : null;
   } catch { return null; }
 }
 
@@ -1031,8 +1031,66 @@ export function createMarketServices(options: ServiceOptions) {
       throw new ServiceError('BUSINESS_LEAVE_FAILED', 'Could not leave this restaurant.', error);
     }
   };
+  const phoneChange = async (action: 'start' | 'confirm', phone: string, code?: string) => {
+    if (audience !== 'customer') throw new ServiceError('CUSTOMER_REQUIRED', 'Phone changes here are for customer accounts.');
+    const destination = settingsPhone(phone, true);
+    if (!destination) throw new ServiceError('GENERIC', 'Enter a valid new mobile number.', undefined, 'INVALID_PHONE');
+    const verificationCode = code?.trim();
+    if (action === 'confirm' && !/^\d{6}$/.test(verificationCode ?? '')) throw new OtpError('WRONG_OR_EXPIRED_CODE');
+    const db = requireClient();
+    const started = generation;
+    const { data, error } = await db.auth.getSession();
+    const accessToken = data.session?.access_token;
+    const identity = accessToken && sessionIdentity(accessToken);
+    if (disposed || generation !== started) throw new ServiceError('SESSION_CHANGED', 'Your session changed. Try again.');
+    if (error || !identity || identity.userId !== data.session?.user.id) throw new ServiceError('SIGN_IN_REQUIRED', 'Sign in to change your number.');
+    let response: Response, reply: { ok?: unknown; error?: unknown; accessToken?: unknown; refreshToken?: unknown } | null;
+    try {
+      response = await fetch(`${url!.replace(/\/+$/, '')}/functions/v1/change-phone`, {
+        method: 'POST',
+        headers: { apikey: key!, authorization: `Bearer ${accessToken}`, 'content-type': 'application/json' },
+        body: JSON.stringify({ action, phone: destination, ...(action === 'confirm' ? { code: verificationCode } : {}) }),
+        signal: AbortSignal.timeout(25_000),
+      });
+      reply = await response.json();
+    } catch { throw new ServiceError('GENERIC', 'Could not change your number. Try again.'); }
+    const current = await db.auth.getSession();
+    const currentIdentity = current.data.session && sessionIdentity(current.data.session.access_token);
+    if (disposed || generation !== started || current.error || currentIdentity?.userId !== identity.userId || currentIdentity.sessionId !== identity.sessionId) {
+      throw new ServiceError('SESSION_CHANGED', 'Your session changed. Try again.');
+    }
+    if (!response.ok) {
+      switch (reply?.error) {
+        case 'number_in_use': throw new ServiceError('GENERIC', 'This number is already in use.', undefined, 'NUMBER_IN_USE');
+        case 'same_number': throw new ServiceError('GENERIC', 'Enter a number different from your current number.', undefined, 'SAME_NUMBER');
+        case 'reauthentication_required': throw new ServiceError('SIGN_IN_REQUIRED', 'Verify your current number before changing it.', undefined, 'REAUTHENTICATION_REQUIRED');
+        case 'sign_in_required': throw new ServiceError('SIGN_IN_REQUIRED', 'Sign in to change your number.');
+        case 'account_unavailable': throw new ServiceError('ACCOUNT_LIFECYCLE_PENDING', 'Your account is unavailable for phone changes.');
+        case 'invalid_code': throw new OtpError('WRONG_OR_EXPIRED_CODE');
+        case 'rate_limited': throw new OtpError('RATE_LIMITED');
+        case 'not_on_whatsapp': throw new OtpError('NOT_ON_WHATSAPP');
+        default: throw new ServiceError('GENERIC', 'Could not change your number. Try again.');
+      }
+    }
+    if (reply?.ok !== true) throw new ServiceError('INVALID_RESPONSE', 'The server did not confirm the phone change request.');
+    return { db, reply, userId: identity.userId, destination };
+  };
   const auth = {
     async session() { const { data, error } = await requireClient().auth.getSession(); fail(error, 'Could not restore session'); return data.session; },
+    async startPhoneChange(phone: string) { await phoneChange('start', phone); },
+    async confirmPhoneChange(phone: string, code: string) {
+      const { db, reply, userId, destination } = await phoneChange('confirm', phone, code);
+      const verified = typeof reply.accessToken === 'string' && sessionIdentity(reply.accessToken);
+      if (!verified || verified.userId !== userId || settingsPhone(verified.phone ?? '', true) !== destination
+        || typeof reply.accessToken !== 'string' || typeof reply.refreshToken !== 'string' || !reply.refreshToken) {
+        throw new ServiceError('INVALID_RESPONSE', 'The server did not confirm the changed number.');
+      }
+      const { data, error } = await db.auth.setSession({ access_token: reply.accessToken, refresh_token: reply.refreshToken });
+      if (error || !data.session || data.user?.id !== userId || settingsPhone(data.user.phone ?? '', true) !== destination) {
+        throw new ServiceError('INVALID_RESPONSE', 'Could not restore your session after the phone change. Sign in with the new number.');
+      }
+      return data.session;
+    },
     // Phone-code login (#50). Customers ask Supabase Auth directly; the Send SMS hook delivers the code on WhatsApp
     // whatever channel is named, so none is. Owners never call Auth to request a code (see requestOwnerCode).
     // `createAccount: false` (the delete-account page, #51) never creates a user. Auth then refuses an unknown number with

@@ -25,10 +25,11 @@ From the same linked machine (if the CLI complains about a missing `env()` value
 ```
 supabase functions deploy request-owner-code
 supabase functions deploy send-sms-hook
+supabase functions deploy change-phone
 supabase functions deploy menu-photos --use-docker
 ```
 
-All three functions are required for the web launch. `request-owner-code` and `send-sms-hook` are required for login. `menu-photos` is required because owners use it to upload dish photos (`packages/services`); run `deno install --frozen` in `supabase/functions/menu-photos` first as its README describes, then deploy it with Docker bundling: Docker must be running, because API-only bundling drops the static `magick.wasm` (`static_files` in `supabase/config.toml`) and the function would fail. The flag is `--use-docker` (check `supabase functions deploy --help` for the Docker bundling flag on your CLI version). `dispatch-notifications` is not part of the web launch (step 5). Their `verify_jwt = false` settings come from `supabase/config.toml` and each function authenticates itself.
+For login, deploy `request-owner-code` and `send-sms-hook`. For phone change, apply the #45 database migration first, deploy the updated `send-sms-hook` second, and deploy `change-phone` third. Complete the phone confirmation and purge checks in steps 5a and 8 before exposing the flow. `menu-photos` is required because owners use it to upload dish photos (`packages/services`); run `deno install --frozen` in `supabase/functions/menu-photos` first as its README describes, then deploy it with Docker bundling: Docker must be running, because API-only bundling drops the static `magick.wasm` (`static_files` in `supabase/config.toml`) and the function would fail. The flag is `--use-docker` (check `supabase functions deploy --help` for the Docker bundling flag on your CLI version). `dispatch-notifications` is not part of the web launch (step 5). Their `verify_jwt = false` settings come from `supabase/config.toml` and each function authenticates itself.
 
 ### 3. Secrets (names only)
 
@@ -53,7 +54,7 @@ Not part of the web launch (native push is tracked in #54): the Firebase secrets
 ### 4. Hosted Auth settings (dashboard only)
 
 1. Authentication → Hooks → **Send SMS**: use `https://<project-ref>.supabase.co/functions/v1/send-sms-hook`, generate the secret and store it as `SEND_SMS_HOOK_SECRET` immediately; enable the hook in that same sitting.
-2. Authentication → Providers → **Phone**: enable; SMS OTP expiry **600** seconds, length 6, resend interval (`max_frequency`) **30** seconds. Keep the project SMS rate limit modest. Then Authentication → Sign In / Providers → **Email**: turn it **off** (and keep **Phone** on); `config.toml` sets `[auth.email] enable_signup = false` and `npm run check:hosted-auth:live` fails if the email provider is on.
+2. Authentication → Providers → **Phone**: enable and require phone confirmations (automatic phone confirmation off); SMS OTP expiry **600** seconds, length 6, resend interval (`max_frequency`) **30** seconds. Keep the project SMS rate limit modest. Then Authentication → Sign In / Providers → **Email**: turn it **off** (and keep **Phone** on); `config.toml` sets `[auth.email] enable_signup = false` and `npm run check:hosted-auth:live` fails if the email provider is on.
 3. Authentication → Bot and Abuse Protection: enable CAPTCHA with **Turnstile** and the secret, at the same time as setting `EXPO_PUBLIC_TURNSTILE_SITE_KEY` in all four Vercel projects (step 7). If only one side is set, every login-code request fails.
 4. Authentication → URL Configuration: Site URL and the four exact production domain roots as Redirect URLs, no broad wildcards.
 
@@ -125,35 +126,37 @@ Locally, run `TELEMETRY_BRAND=ammu-sammu node scripts/check-telemetry-privacy.mj
 
 Use these Supabase dashboard views for server-side timing and errors:
 
-- **Reports** (left menu): the **API** report shows request volume, response times and error rates for REST and Auth; the **Database** report shows load and slow queries; **Edge Functions** reports invocations, errors and execution time for `request-owner-code`, `send-sms-hook` and `menu-photos`.
+- **Reports** (left menu): the **API** report shows request volume, response times and error rates for REST and Auth; the **Database** report shows load and slow queries; **Edge Functions** reports invocations, errors and execution time for `request-owner-code`, `send-sms-hook`, `change-phone`, and `menu-photos`.
 - **Logs** (left menu): **API Gateway** and **Postgres** logs for failing requests (filter on status 4xx/5xx), **Edge Functions** logs per function (**Edge Functions → the function → Logs**) for what a function printed, and **Auth** logs for sign-in problems.
 
 Report names can differ by plan and dashboard version (**confirm in dashboard**). Check them on launch day after the first real orders.
 
 ### 8. Purges (retention)
 
-The baseline has one scheduled-retention purge function, callable only by `service_role` (and by `postgres` in the SQL editor), and nothing schedules it:
+The following purge functions are callable by `service_role` (and by `postgres` in the SQL editor):
 
 - `public.purge_expired_owner_login_attempts()` removes `owner_login_attempts` rows older than 90 days.
+- `public.purge_expired_customer_phone_change_attempts()` removes all phone-change attempts older than two hours, including accounts that never return. Schedule it hourly before enabling phone change.
 
 The customer notification feed purge was dropped with the feed (#306, see [Dropped: customer notification feed](#dropped-customer-notification-feed-306)). If you scheduled a `purge-customer-notifications` pg_cron job on a project, remove it with `select cron.unschedule('purge-customer-notifications');` before applying that migration.
 
-Account deletion (#51) adds a second trusted purge: `public.purge_deleted_customer_order_snapshots()` blanks customer details on orders of deleted accounts once the retention period (a setting, default 365 days) has passed. It also replaces the order's stored checkout request data (`idempotency_key` = the order id, `request_hash` = `purged:<order id>`; both columns are NOT NULL), per migration `20261201160000_purge_order_request_data.sql`. Its schedule and setting are in [Customer account deletion](#customer-account-deletion-51-slice-1-database-and-services).
+Account deletion (#51) adds a separate trusted purge: `public.purge_deleted_customer_order_snapshots()` blanks customer details on orders of deleted accounts once the retention period (a setting, default 365 days) has passed. It also replaces the order's stored checkout request data (`idempotency_key` = the order id, `request_hash` = `purged:<order id>`; both columns are NOT NULL), per migration `20261201160000_purge_order_request_data.sql`. Its schedule and setting are in [Customer account deletion](#customer-account-deletion-51-slice-1-database-and-services).
 
-Optional, pg_cron (enable it in Database → Extensions or Integrations; **confirm in dashboard** that jobs run as `postgres`):
+To use pg_cron, enable it in Database → Extensions or Integrations and **confirm in dashboard** that jobs run as `postgres`:
 
 ```sql
 create extension if not exists pg_cron;
 select cron.schedule('purge-owner-login-attempts', '17 3 * * *', $$select public.purge_expired_owner_login_attempts()$$);
+select cron.schedule('purge-customer-phone-change-attempts', '7 * * * *', $$select public.purge_expired_customer_phone_change_attempts()$$);
 ```
 
-Manual fallback, run now and then (monthly is plenty) in the SQL editor:
+Manual fallback for owner login attempts, run now and then (monthly is plenty) in the SQL editor. Schedule the phone-change purge hourly using pg_cron or another trusted scheduler.
 
 ```sql
 select public.purge_expired_owner_login_attempts();
 ```
 
-It returns the number of rows removed. Until one of these is arranged, retention is not live.
+Each purge returns the number of rows removed.
 
 After scheduling, confirm each job is active and its latest run succeeded. Record the date and result in the release evidence. If using the manual fallback, record each manual run instead.
 
@@ -176,7 +179,9 @@ Do these on the deployed domains before enabling ordering for real customers. Us
 5. CAPTCHA works: with it on, a request without a valid token is refused and a normal one succeeds.
 5a. Verify hosted Auth once on the authorized project in [#295](https://github.com/RosePinkDragon/glowing-palm-tree/issues/295). In the dashboard confirm that there are **no test OTP numbers**, **CAPTCHA is on** with the real Turnstile secret, and the Site URL and redirect URLs are the intended HTTPS production domains. Confirm that **Send SMS** is the only enabled Auth hook, points to `https://<project-ref>.supabase.co/functions/v1/send-sms-hook`, and has a secret matching the function's `SEND_SMS_HOOK_SECRET`. Use `npm run check:hosted-auth:live` for the read-only check and `npm run supabase:config-push -- --project-ref <project-ref>` for config promotion. Use the wrapper's `--db` variant for migrations. Record who checked, when, and the project ref in the owner evidence for #295, #64 and #15. Record secret presence only.
 
-   The Management API must return `sms_test_otp`, `security_captcha_enabled`, `security_captcha_provider`, `security_captcha_secret`, `site_url`, `uri_allow_list`, `hook_send_sms_uri`, and `hook_send_sms_secrets`, plus the integers `sms_otp_exp`, `sms_max_frequency` and `rate_limit_sms_sent` (null means unset), plus the booleans `external_email_enabled`, `external_phone_enabled` and `disable_signup` (email and password login was removed in #50: `external_email_enabled` must be false, and null fails because the email provider defaults on; `disable_signup` must not be true and `external_phone_enabled` must not be false, so a new number can still create its account). It must also return `hook_<name>_enabled` for `send_sms`, `custom_access_token`, `mfa_verification_attempt`, `password_verification_attempt`, `send_email`, `before_user_created`, and `after_user_created`. Missing fields, wrong types, and unrecognized `hook_` fields block promotion. Null means unset. An unset test OTP setting is safe, and unset hook flags count as disabled. The Site URL must be HTTPS, `sms_otp_exp` must be set and at most 600 seconds, `sms_max_frequency` must be set and at least 30 seconds, `rate_limit_sms_sent` may be unset but not above 30 per hour (the same rules apply to `otp_expiry`, `max_frequency` and `rate_limit.sms_sent` in config.toml), and CAPTCHA and Send SMS must be enabled and have their required settings present. Secret checks accept a nonempty redacted value. Confirm in #295 whether the API returns redacted or absent secret values for the authorized project, and verify the configured secrets match in the dashboard and function settings. Record field names and presence only.
+   **Owner launch checklist for phone change (#45).** Confirm in the authorized project that Phone confirmations are on and automatic phone confirmation is off. With automatic confirmation on, a direct `PUT /auth/v1/user {phone}` replaces the number immediately without a code, bypassing the application function and Send SMS hook. Record the dashboard setting and the live check result (`sms_autoconfirm: false`). On an authorized staging project with a synthetic customer, confirm that a direct update cannot change the stored phone before code verification. Check that ordinary OTP sign-in works with a pending change, and that the signed change-hook payload names the new recipient in `sms.phone` and sends only to that number. Record the result without copying a phone number, code, or signed hook payload.
+
+   The Management API must return `sms_test_otp`, `security_captcha_enabled`, `security_captcha_provider`, `security_captcha_secret`, `site_url`, `uri_allow_list`, `hook_send_sms_uri`, and `hook_send_sms_secrets`, plus the integers `sms_otp_exp`, `sms_max_frequency` and `rate_limit_sms_sent` (null means unset), plus the booleans `sms_autoconfirm`, `external_email_enabled`, `external_phone_enabled`, and `disable_signup` (email and password login was removed in #50: `external_email_enabled` must be false, and null fails because the email provider defaults on; `disable_signup` must not be true and `external_phone_enabled` must not be false, so a new number can still create its account). It must also return `hook_<name>_enabled` for `send_sms`, `custom_access_token`, `mfa_verification_attempt`, `password_verification_attempt`, `send_email`, `before_user_created`, and `after_user_created`. Missing fields, wrong types, and unrecognized `hook_` fields block promotion. Null means unset. An unset test OTP setting is safe, and unset hook flags count as disabled. `sms_autoconfirm` must explicitly be false. The Site URL must be HTTPS, `sms_otp_exp` must be set and at most 600 seconds, `sms_max_frequency` must be set and at least 30 seconds, `rate_limit_sms_sent` may be unset but not above 30 per hour (the same rules apply to `otp_expiry`, `max_frequency` and `rate_limit.sms_sent` in config.toml), and CAPTCHA and Send SMS must be enabled and have their required settings present. Secret checks accept a nonempty redacted value. Confirm in #295 whether the API returns redacted or absent secret values for the authorized project, and verify the configured secrets match in the dashboard and function settings. Record field names and presence only.
 
 6. Place an order end to end on each brand (Ammu Sammu and Kokani Dine Inn): sign in, add to cart, checkout inside the delivery area, see it in that brand's admin app, move it through the order statuses. Confirm an address outside 12 km is refused.
 7. Inspect `/firebase-messaging-worker.js` on each domain for the revalidating `Cache-Control` header.
@@ -787,3 +792,46 @@ URI and secret references; sets `site_url` or `additional_redirect_urls` to a no
 this strict checker does not understand (multi-line or single-quoted strings, inline tables, dotted keys, `[[arrays]]`, duplicates, reserved names).
 The committed check inspects the file only; the live check inspects the target Auth settings. Manual verification is covered by launch
 step 5a. It is a required merge gate only once branch protection (#215) is configured.
+
+### Customer phone change (#45)
+
+The customer signs in again with a code to the current number before calling
+`services.auth.startPhoneChange(newPhone)`. The Edge Function checks that the
+current session used OTP less than five minutes ago, the JWT phone still matches
+Auth, and the session still belongs to that account. The code for the new number
+uses the same signed Send SMS hook and WhatsApp template as login.
+`services.auth.confirmPhoneChange(newPhone, code)` uses Auth's `phone_change`
+verification and installs the session returned for the same user. The change
+sends no notification to the old number. Verification retains the user ID, so
+profiles, saved addresses, restaurant links, and order ownership follow the
+account across both apps. Stored order phones remain historical snapshots. Other
+devices keep their normal Supabase session and refresh behavior.
+
+**Before exposing the flow:** deploy the forward migration and both updated Edge
+Functions together. Phone confirmations must be enabled in Auth
+(`phone_autoconfirm: false` from `/auth/v1/settings`), and Phone must be enabled
+with Email disabled. The Edge Function fails closed when these settings differ.
+Keep the signed Send SMS hook enabled and hosted fixed test OTPs disabled.
+The documented OTP hook payload identifies the recipient as `user.phone`; the
+current upstream GoTrue phone confirmation code also populates `sms.phone`
+with the actual recipient. The hook uses the explicit recipient to authorize a
+send to the new number. A disposable GoTrue v2.199.0 instance confirmed the
+recipient fields for login, login during a pending change, and a change request,
+and confirmed that `phone_change` verification keeps the same user ID. That run
+used a synthetic SQL hook. Signed HTTP fixtures cover a login payload that omits
+`sms.phone`. Hosted Auth's actual payload and WhatsApp delivery still need the
+staging check in step 5a. Local fixed-OTP fixtures skip the hook.
+
+**Availability disclosure:** a freshly authenticated customer can distinguish an
+occupied number from an available one. The Edge Function charges every lookup,
+including collisions, against three starts per customer and twelve per trusted
+Cloudflare IP per 15 minutes. A destination can incur up to three admitted
+provider attempts per hour across all accounts, including failed or uncertain
+sends. An admitted send has a 30-second cooldown. The availability RPCs are
+service-role only. The destination and IP use unsalted SHA-256 matching keys:
+numbers and IPv4 addresses are enumerable, so treat the records as sensitive.
+Schedule the hourly purge in step 8 to remove rows older than two hours, even
+when a customer never returns. The signed SMS hook refuses a
+phone-change send without an admission. Supabase Auth's own user-update route
+still applies its native duplicate check before the hook, with its own gateway
+limits. The application rate limit covers the application endpoint.
