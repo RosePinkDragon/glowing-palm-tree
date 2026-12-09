@@ -42,6 +42,11 @@ export function checkAuthRules(auth, { live = false, projectRef } = {}) {
   // The SMS rate limit has a safe default, so unset passes; a set value must not exceed it.
   const sent = auth.rate_limit?.sms_sent;
   if (sent !== undefined && sent !== null && (!Number.isInteger(sent) || sent < 0 || sent > SMS_SENT_RATE_LIMIT_MAX)) problems.push('[auth.rate_limit] sms_sent must be at most ' + SMS_SENT_RATE_LIMIT_MAX + ' per hour.');
+  // Email and password login is removed (#50): email signup and the email provider must be off. Unset fails, because both default to on.
+  const emailOff = auth.email?.enable_signup;
+  if (emailOff !== false) problems.push(live ? "Hosted Auth: the email provider (external_email_enabled) must be disabled." : "[auth.email] enable_signup must be false (email and password login is removed).");
+  // Phone signup is how a new number gets its account, so the global and phone sign-up switches must not be turned off.
+  if (auth.enable_signup === false || auth.sms?.enable_signup === false) problems.push("Sign-up must stay enabled for phone numbers (do not disable [auth] or [auth.sms] enable_signup).");
   const sendSms = auth.hook?.send_sms;
   if (sendSms?.enabled !== true) {
     problems.push('The Send SMS Auth hook must be enabled.');

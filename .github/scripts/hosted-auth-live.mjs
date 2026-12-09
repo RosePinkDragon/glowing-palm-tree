@@ -8,7 +8,7 @@ const stringFields = [
   'uri_allow_list', 'hook_send_sms_uri', 'hook_send_sms_secrets',
 ];
 const booleanFields = [
-  'security_captcha_enabled',
+  'security_captcha_enabled', 'external_email_enabled', 'external_phone_enabled', 'disable_signup',
   ...hooks.map(name => `hook_${name}_enabled`),
 ];
 
@@ -44,8 +44,10 @@ export async function checkLiveAuth({ env = process.env, fetchImpl = fetch } = {
     return ['Hosted Auth configuration has a malformed field.'];
   }
   const auth = {
-    sms: { test_otp: data.sms_test_otp?.trim() ? { present: true } : {}, otp_expiry: data.sms_otp_exp, max_frequency: data.sms_max_frequency },
+    sms: { enable_signup: data.external_phone_enabled === false ? false : undefined, test_otp: data.sms_test_otp?.trim() ? { present: true } : {}, otp_expiry: data.sms_otp_exp, max_frequency: data.sms_max_frequency },
     rate_limit: { sms_sent: data.rate_limit_sms_sent },
+    email: { enable_signup: data.external_email_enabled },
+    enable_signup: data.disable_signup === true ? false : undefined,
     captcha: { enabled: data.security_captcha_enabled, provider: data.security_captcha_provider, secret: data.security_captcha_secret },
     site_url: data.site_url,
     additional_redirect_urls: data.uri_allow_list ? data.uri_allow_list.split(',').map(s => s.trim()) : [],

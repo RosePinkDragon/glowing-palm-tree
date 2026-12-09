@@ -14,7 +14,7 @@ import { useMarket } from './useMarket';
 export function AdminShell({ businessId }: { businessId: BusinessSlug }) {
   const market = useMarket(businessId, 'admin');
   const demo = market.services.mode === 'demo';
-  const signedIn = demo || (market.session && !market.recovery);
+  const signedIn = demo || Boolean(market.session);
   const banner = <>
     {market.notice ? <MarketText>{market.notice}</MarketText> : null}
     {market.error ? <MarketStatus kind="error" title="Could not load management" message={market.error} action={<MarketButton label="Retry" variant="secondary" onPress={() => void market.load()} />} /> : null}
