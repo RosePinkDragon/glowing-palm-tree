@@ -9,7 +9,8 @@ import { AccessiblePanel, capturePanelFocus, restorePanelFocus } from './Accessi
 import { sameIdentity } from './checkout-state';
 import { clearLeaveRequest, cleanupDecision, ensureLeaveRequest, leaveEffects, leaveFailure, leaveRequestIsFinal, leaveTarget, type LeaveFailure } from './leave-model';
 import { useMarketTheme } from './theme';
-import { preferenceKeys } from './preferences-model';
+import { clearLocalUserData, leaveWhileProcessingCopy } from './local-data';
+import { useAttemptCheck } from './useSignOut';
 import type { useMarket } from './useMarket';
 
 type Market = ReturnType<typeof useMarket>;
@@ -26,6 +27,7 @@ export function LeaveRestaurant({ market, businessId, resetCart, signOut, onLeft
   const [open, setOpen] = useState(false), [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState<LeaveFailure | null>(null);
   const [reload, setReload] = useState(0);
+  const checkAttempt = useAttemptCheck(market, businessId);
   const sending = useRef(false), trigger = useRef<HTMLElement | null>(null);
   const kept = useRef<{ generation: string; otherName: string } | null>(null);
   useEffect(() => {
@@ -43,6 +45,11 @@ export function LeaveRestaurant({ market, businessId, resetCart, signOut, onLeft
     sending.current = true; setBusy(true); setFailure(null);
     const started = market.identity.current, storage = AsyncStorage;
     try {
+      // The saved order attempt is looked up on the server, read-only (an order is never placed here). An order still in progress, or an answer we could not get, blocks Leave
+      // (the server also refuses with ACTIVE_ORDERS). Not found or finished: the record is cleared and Leave goes on; a late request would fail BUSINESS_JOIN_REQUIRED once left.
+      const outcome = await checkAttempt(userId, true);
+      if (outcome === 'active' || outcome === 'unverified') { if (sameIdentity(started, market.identity.current)) setFailure({ message: leaveWhileProcessingCopy, retry: true, refresh: false, signIn: false }); return; }
+      if (!sameIdentity(started, market.identity.current)) return;
       const requestId = await ensureLeaveRequest(storage, businessId, userId, shown.generation, () => Crypto.randomUUID());
       const receipt = await market.services.leaveBusiness({ requestId, generation: shown.generation });
       if (!sameIdentity(started, market.identity.current)) return;
@@ -53,7 +60,8 @@ export function LeaveRestaurant({ market, businessId, resetCart, signOut, onLeft
       if (decision !== 'clean') throw new Error('Leave could not be confirmed');
       // Only now is anything removed from this phone; a failure here leaves the request ID so Retry replays the same receipt.
       await resetCart();
-      for (const key of preferenceKeys(businessId, 'customer', userId)) await storage.removeItem(key);
+      // The registry removes this restaurant's cart, order attempt and consent (not the request record: a failure here must replay it). A key that cannot be removed fails the leave before sign-out, so Retry runs it again.
+      if ((await clearLocalUserData(storage, { kind: 'leave', slug: businessId, userId })).length) throw new Error('Leave could not clear this phone');
       await signOut();
       await clearLeaveRequest(storage, businessId, userId).catch(() => {});
       setOpen(false);

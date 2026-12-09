@@ -612,15 +612,18 @@ const prepareCart = async (page, add = true) => {
       assert.equal(dietWrites.at(-1).diet, 'non_veg');
       await adminPage.setViewportSize({ width: 1440, height: 900 });
       await adminPage.screenshot({ path: `dist/browser/${slug}-diet-owner-desktop.png`, fullPage: true });
-      // The business-keyed recovery blocker survives logout; its private detail
-      // is visible only to the account that submitted the immutable attempt.
+      // The business-keyed recovery blocker survives a lost login (cold guest); its private detail is visible only to the account that submitted the immutable
+      // attempt. Signing out clears it after a read-only lookup (#247), so nothing of A's is left for B or for A's next sign-in.
       const savedAttempt = JSON.stringify(attempt);
-      const assertPrivateHidden = async () => {
-        await page.getByText('Order awaiting confirmation', { exact: true }).filter({ visible: true }).waitFor(); // positive content first, so the zero counts below cannot pass on a page that has not rendered (#304)
+      const assertPrivateHidden = async ({ pending = true } = {}) => {
+        // Positive state first, so the zero counts below cannot pass on a page that has not rendered (#304).
+        if (pending) await page.getByText('Order awaiting confirmation', { exact: true }).filter({ visible: true }).waitFor();
+        else await page.waitForFunction(key => localStorage.getItem(key) === null, `market:checkout:${slug}`);
         assert.equal(await page.getByText(privateLine, { exact: true }).filter({ visible: true }).count(), 0);
         assert.equal(await page.getByText(`${slug} private pending dish`, { exact: false }).filter({ visible: true }).count(), 0);
         assert.equal(await page.getByRole('img', { name: 'Vegetarian', exact: true }).count(), 0);
-        assert.equal(await page.evaluate(key => localStorage.getItem(key), `market:checkout:${slug}`), savedAttempt);
+        if (pending) assert.equal(await page.evaluate(key => localStorage.getItem(key), `market:checkout:${slug}`), savedAttempt);
+        else assert.equal(await page.getByText('Order awaiting confirmation', { exact: true }).filter({ visible: true }).count(), 0);
       };
       // Cold guest restore has no auth record, while the old attempt remains.
       await page.evaluate(() => { for (const key of Object.keys(localStorage)) if (key.startsWith('market:https')) localStorage.removeItem(key); });
@@ -634,19 +637,20 @@ const prepareCart = async (page, add = true) => {
       await page.goto(customer.url + '/account', { waitUntil: 'networkidle' });
       await signIn(page);
       await page.getByText(privateLine, { exact: true }).filter({ visible: true }).waitFor();
+      assert.equal(await page.getByRole('img', { name: 'Vegetarian', exact: true }).count(), 1);
+      assert.equal(await page.evaluate(key => localStorage.getItem(key), `market:checkout:${slug}`), savedAttempt);
       await page.getByRole('button', { name: 'Sign out', exact: true }).click();
       await page.getByRole('button', { name: 'Get code', exact: true }).waitFor();
-      await assertPrivateHidden();
+      await assertPrivateHidden({ pending: false });
       await otpSignIn(page, { email: otherUser.email });
       await page.getByRole('button', { name: 'Sign out', exact: true }).waitFor();
-      await assertPrivateHidden();
+      await assertPrivateHidden({ pending: false });
       await page.getByRole('button', { name: 'Sign out', exact: true }).click();
       await page.getByRole('button', { name: 'Get code', exact: true }).waitFor();
       await signIn(page);
-      await page.getByText(privateLine, { exact: true }).filter({ visible: true }).waitFor();
-      assert.equal(await page.getByRole('img', { name: 'Vegetarian', exact: true }).count(), 1);
-      assert.equal(await page.evaluate(key => localStorage.getItem(key), `market:checkout:${slug}`), savedAttempt);
-      console.log(`PASS: ${slug} cold guest/logout/B cannot see pending order details; matching A restores unchanged name, quantity, amount and mark`);
+      await page.getByRole('button', { name: 'Sign out', exact: true }).waitFor();
+      await assertPrivateHidden({ pending: false });
+      console.log(`PASS: ${slug} cold guest cannot see pending order details; matching A restores them; after sign-out nothing of A's is left for B or A`);
       // Owner merchandising persists, sorts deterministically and appears publicly only while available.
       const featureLabel = slug === 'ammu-sammu' ? "Today's special" : 'Signature dish';
       const featureHeading = slug === 'ammu-sammu' ? "Today's special" : 'Signature dishes';

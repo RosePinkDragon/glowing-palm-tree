@@ -41,7 +41,7 @@ async function world(slug, brand) {
   const businessId = `20720000-0000-4000-8000-00000000000${brand + 1}`, orderBase = '20750000-0000-4000-8000-0000000000';
   const business = { id: businessId, slug, name: brand ? 'Kokani Dine Inn' : 'Ammu Sammu', delivery_fee_paise: fee, min_order_paise: 0, is_demo: false, ordering_enabled: true, accepting_orders: true };
   const item = { id: '20740000-0000-4000-8000-000000000001', name: 'Stale fixture meal', description: 'Synthetic fixture', category_id: '20760000-0000-4000-8000-000000000001', menu_categories: { name: 'Meals', sort_order: 0 }, price_paise: price, available: true, is_demo: false, is_featured: false, sort_order: 0, image_url: null };
-  const fx = { rows: [], keys: new Map(), places: [], quotes: [], place: 'placed', errors: [], gates: {} };
+  const fx = { rows: [], keys: new Map(), places: [], quotes: [], place: 'placed', errors: [], gates: {}, expired: false };
   /** The next request of this kind is answered (from what it carried) only once released. */
   const hold = name => { let release, arrive; const gate = { taken: false, released: new Promise(r => { release = r; }), arrived: new Promise(r => { arrive = r; }), release, arrive }; fx.gates[name] = gate; return gate; };
   const pass = async name => { const gate = fx.gates[name]; if (!gate || gate.taken) return; gate.taken = true; gate.arrive(); await gate.released; };
@@ -63,7 +63,7 @@ async function world(slug, brand) {
     const bearer = request.headers().authorization?.replace('Bearer ', '');
     const who = bearer?.includes('.') ? JSON.parse(Buffer.from(bearer.split('.')[1], 'base64url').toString()).sub : null;
     const path = url.pathname;
-    if (path === '/auth/v1/token') { const input = request.postDataJSON(); return json(sessionFor([A, B].find(u => u.email === input.email || u.id === input.refresh_token) ?? A)); }
+    if (path === '/auth/v1/token') { const input = request.postDataJSON(); if (input.refresh_token && fx.expired) return json({ code: 'refresh_token_not_found', error: 'invalid_grant', error_description: 'Invalid Refresh Token: Refresh Token Not Found' }, 400); return json(sessionFor([A, B].find(u => u.email === input.email || u.id === input.refresh_token) ?? A)); }
     if (path === '/auth/v1/user') return json([A, B].find(u => u.id === who) ?? A);
     if (path === '/auth/v1/logout') return route.fulfill({ status: 204, body: '' });
     if (path === '/rest/v1/businesses') return json(business);
@@ -143,23 +143,15 @@ async function receipt(slug, brand, variant) {
     await w.shot(`receipt-${variant}-390`);
     await assertNoLeak(w, variant, { before, allowAttempt: true });
     assert.equal(fx.places.length, sent, 'nothing is re-sent');
-    // A's saved attempt (and its key) is kept for A, untouched by the late response.
-    assert.equal((await w.attempt())?.idempotencyKey, key); assert.equal((await w.attempt())?.userId, A.id);
+    // Signing out cleared A's attempt after a read-only lookup (#247); the late response must not bring it back.
+    assert.equal(await w.attempt(), null, 'the late response did not restore A\'s attempt');
     // After a reload the same holds.
     await page.reload({ waitUntil: 'networkidle' }); await page.waitForTimeout(800);
     assert.equal((await w.body()).includes(secretName), false); assert.equal(new URL(page.url()).pathname.startsWith('/orders/'), false);
-    if (variant !== 'A') { // B, or a guest: nobody who may replay A's attempt
-      await page.goto(`${w.server.url}/cart`, { waitUntil: 'networkidle' });
-      assert.equal(await text('Order awaiting confirmation').count() > 0, true, 'the unconfirmed attempt is still pending');
-      await button('Retry order recovery').click(); await text('Sign in with the account used for this order to recover it.').waitFor();
-      assert.equal(fx.places.length, sent, 'B cannot replay A\'s attempt'); assert.equal((await w.attempt()).idempotencyKey, key);
-    } else {
-      // Same customer again: the old response was not the receipt, so the attempt is recovered by retrying the same request.
-      await page.goto(`${w.server.url}/cart`, { waitUntil: 'networkidle' }); await text('Order awaiting confirmation').waitFor();
-      await button('Retry order recovery').click(); await page.waitForURL(/\/orders\//);
-      assert.equal(fx.places.length, sent + 1); assert.equal(fx.places.at(-1).body.p_idempotency_key, key, 'the retry reuses the saved idempotency key');
-      assert.equal(fx.rows.length, 1, 'one order only'); assert.equal(await w.attempt(), null, 'released once recovered');
-    }
+    // Nothing of A's is left to replay: not for B or a guest, and not for A again (the order is already on the server, so nothing is placed twice).
+    await page.goto(`${w.server.url}/cart`, { waitUntil: 'networkidle' });
+    assert.equal(await text('Order awaiting confirmation').count(), 0, 'no pending attempt is offered after the sign-out');
+    assert.equal(fx.places.length, sent, 'no one can replay A\'s attempt'); assert.equal(await w.attempt(), null); assert.equal(fx.rows.length, 1, 'one order only');
   } catch (error) { await w.shot('failure').catch(() => {}); console.error((await w.body().catch(() => '')).slice(0, 1500)); throw error; }
   finally { await w.context.close(); await w.server.close(); }
 }
@@ -176,7 +168,7 @@ async function revised(slug, brand, variant) {
     await w.shot(`revised-${variant}-390`);
     await assertNoLeak(w, variant, { before, allowAttempt: true, privates: [secretName, 'Delivery fee: ₹20 → ₹30'] });
     assert.equal(fx.places.length, sent, 'nothing is re-sent'); { const cart = await w.cart(); if (variant !== 'guest') assert.equal(cart?.ownerId, (variant === 'B' ? B : A).id); else assert.equal(cart?.ownerId ?? null, null, 'a guest cart has no owner'); assert.deepEqual(cart?.lines ?? [], [], 'the new identity\'s cart holds none of A\'s dishes'); }
-    assert.equal((await w.attempt())?.idempotencyKey, key, 'A\'s attempt is not released by a response for another generation');
+    assert.equal(await w.attempt(), null, 'the response for another generation did not restore the attempt cleared at sign-out (#247)');
     await page.reload({ waitUntil: 'networkidle' }); await page.waitForTimeout(800);
     assert.equal((await w.body()).includes('Review revised order'), false, 'not after a reload either');
   } catch (error) { await w.shot('failure').catch(() => {}); console.error((await w.body().catch(() => '')).slice(0, 1500)); throw error; }
@@ -228,8 +220,37 @@ async function offerQuote(slug, brand, variant) {
   finally { await w.context.close(); await w.server.close(); }
 }
 
+/** The login expires with an order not yet confirmed (nothing is cleaned, unlike a sign-out): the same account recovers it with the same key; a different account finds it cleared (#247). */
+async function expired(slug, brand, variant) {
+  const w = await world(slug, brand), { page, fx, button, text } = w;
+  try {
+    await page.goto(w.server.url, { waitUntil: 'networkidle' }); await w.signIn(A); await w.toMenu(); await w.addAndOpenCart(); await w.fillName(secretName);
+    const read = w.hold('read'); await button('Place order').click(); await w.arrived(read, 'the order read');
+    assert.equal(fx.places.length, 1, 'the order was written for A'); const key = fx.places[0].body.p_idempotency_key;
+    fx.expired = true;
+    await page.evaluate(() => { for (const name of Object.keys(localStorage)) if (/^market:https.*:customer$/.test(name)) { const value = JSON.parse(localStorage.getItem(name)); value.expires_at = Math.floor(Date.now() / 1000) - 60; localStorage.setItem(name, JSON.stringify(value)); } });
+    await page.goto(`${w.server.url}/cart`, { waitUntil: 'networkidle' });
+    await text('Order awaiting confirmation').waitFor();
+    assert.equal((await w.attempt())?.idempotencyKey, key, 'an expired login is not a sign-out: A\'s attempt is kept'); fx.expired = false;
+    const sent = fx.places.length;
+    await page.goto(`${w.server.url}/account`, { waitUntil: 'networkidle' }); await w.signIn(variant === 'B' ? B : A);
+    if (variant === 'B') {
+      await page.waitForFunction(k => localStorage.getItem(k) === null, `market:checkout:${slug}`);
+      await page.goto(`${w.server.url}/cart`, { waitUntil: 'networkidle' });
+      assert.equal(await text('Order awaiting confirmation').count(), 0, 'B is not offered A\'s order'); assert.equal(fx.places.length, sent, 'nothing is sent for B');
+    } else {
+      await page.goto(`${w.server.url}/cart`, { waitUntil: 'networkidle' }); await text('Order awaiting confirmation').waitFor();
+      await button('Retry order recovery').click(); await page.waitForURL(/\/orders\//);
+      assert.equal(fx.places.length, sent + 1); assert.equal(fx.places.at(-1).body.p_idempotency_key, key, 'the retry reuses the saved idempotency key');
+      assert.equal(fx.rows.length, 1, 'one order only'); assert.equal(await w.attempt(), null, 'released once recovered');
+    }
+    assert.deepEqual(fx.errors, []);
+  } catch (error) { await w.shot('failure').catch(() => {}); console.error((await w.body().catch(() => '')).slice(0, 1500)); throw error; }
+  finally { await w.context.close(); await w.server.close(); }
+}
+
 try {
   for (const [brand, slug] of ['ammu-sammu', 'kokani-dine-inn'].entries()) {
-    for (const variant of ['B', 'A', 'guest'].filter(v => !process.env.STALE_VARIANT || v === process.env.STALE_VARIANT)) for (const [name, run] of [['receipt', receipt], ['revised quote', revised], ['order history', history], ['offer quote', offerQuote]].filter(([name]) => (!process.env.STALE_ONLY || name === process.env.STALE_ONLY) && (variant !== 'guest' || GUEST_SCENARIOS.has(name)))) { await run(slug, brand, variant); console.log(`ok ${slug} ${name} A -> ${variant === 'B' ? 'B' : variant === 'A' ? 'guest -> A' : 'guest (signed out)'}`); }
+    for (const variant of ['B', 'A', 'guest'].filter(v => !process.env.STALE_VARIANT || v === process.env.STALE_VARIANT)) for (const [name, run] of [['receipt', receipt], ['revised quote', revised], ['order history', history], ['offer quote', offerQuote], ['expired login', expired]].filter(([name]) => (!process.env.STALE_ONLY || name === process.env.STALE_ONLY) && (variant !== 'guest' || GUEST_SCENARIOS.has(name)))) { await run(slug, brand, variant); console.log(`ok ${slug} ${name} A -> ${variant === 'B' ? 'B' : variant === 'A' ? 'guest -> A' : 'guest (signed out)'}`); }
   }
 } finally { await browser.close(); }

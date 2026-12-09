@@ -152,5 +152,6 @@ test('storage is touched only by the files that were reviewed for it, and only t
     'packages/ui/src/leave-model.ts': ['setItem'], // leave request record
     'packages/ui/src/preferences-model.ts': ['setItem'], // consent
     'packages/ui/src/useNotificationPreferences.ts': ['localStorage'], // reads the consent record on web
+    'packages/ui/src/useSignOut.tsx': ['setItem'], // the last signed-in account
   }, 'a file now touches storage: register what it keeps in local-data.ts, then list it here');
 });

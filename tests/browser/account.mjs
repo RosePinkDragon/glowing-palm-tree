@@ -364,8 +364,9 @@ async function reorderScenarios({ page, context, server, slug, item, rows, fixtu
   await openDrawerOn(other, 'Account options');
   await other.getByRole('button', { name: 'Account options', exact: true }).click(); await other.getByRole('button', { name: 'Log out', exact: true }).first().click();
   identityGate.release(); await page.getByRole('heading', { name: 'Reorder', exact: true }).waitFor({ state: 'hidden' });
-  await page.waitForFunction(key => JSON.parse(localStorage.getItem(key)).ownerId === null, key);
-  assert.deepEqual((await saved()).lines, []); await other.close();
+  // Sign-out removes the cart record (#247); either way nothing of the old account's cart is left.
+  await page.waitForFunction(key => { const raw = localStorage.getItem(key); return raw === null || (JSON.parse(raw).ownerId === null && !JSON.parse(raw).lines.length); }, key);
+  assert.deepEqual((await saved())?.lines ?? [], []); await other.close();
   console.log(`PASS: ${slug} reorder fresh prices/skips, drawer layer/focus, empty/Add/Replace/Cancel, atomic limits/storage, pending checkout, identity and cross-tab races`);
 }
 
