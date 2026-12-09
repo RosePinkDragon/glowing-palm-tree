@@ -89,7 +89,7 @@ BROWSER_CLOCK_OFFSET_DAYS=31 node scripts/browser-journeys.mjs run <shard>      
 BROWSER_CLOCK_OFFSET_DAYS=31 node --import ./tests/browser/clock-offset.mjs tests/browser/<journey>.mjs   # one journey
 ```
 
-31 days crosses a month boundary and, from December, a year boundary. Running a journey by hand needs the `--import`; the environment variable alone does nothing there. The `telemetry` shard downloads from the network and is not clock-sensitive. It is not run in CI with an offset (no workflow change was made).
+31 days crosses a month boundary and, from December, a year boundary. Running a journey by hand needs the `--import`; the environment variable alone does nothing there. The `telemetry` shard downloads from the network and has not been verified with an offset (the download is blocked in the build environment). Nothing runs with an offset in CI (no workflow change was made). A value that is set but not a number fails the run instead of running unshifted.
 
 ## App CI job selection (#231)
 

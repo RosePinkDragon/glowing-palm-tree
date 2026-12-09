@@ -116,8 +116,11 @@ export function runShard(shard, { root, manifest = loadManifest(root), run = def
 }
 
 function defaultRun(entry, root) {
-  // BROWSER_CLOCK_OFFSET_DAYS=<n> shifts every browser context's clock n days later (#134); see tests/browser/README.md.
-  const offset = Number(process.env.BROWSER_CLOCK_OFFSET_DAYS ?? 0) ? ['--import', `./${journeyDirectory}/clock-offset.mjs`] : [];
+  // BROWSER_CLOCK_OFFSET_DAYS=<n> shifts every browser context's clock n days later (#134); see docs/WORKFLOW.md, "Clock-independence run".
+  // A set but non-numeric value (a typo such as "31d") must fail loudly, never run the shard unshifted and report a green pass.
+  const rawOffset = process.env.BROWSER_CLOCK_OFFSET_DAYS;
+  if (rawOffset !== undefined && rawOffset.trim() !== '' && !Number.isFinite(Number(rawOffset))) throw new Error(`BROWSER_CLOCK_OFFSET_DAYS must be a number of days, got "${rawOffset}"`);
+  const offset = Number(rawOffset ?? 0) ? ['--import', `./${journeyDirectory}/clock-offset.mjs`] : [];
   return spawnSync(process.execPath, [...offset, entry.script, ...entry.args], { cwd: root, stdio: 'inherit', env: { ...process.env, ...entry.env } });
 }
 

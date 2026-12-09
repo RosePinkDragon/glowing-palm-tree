@@ -3,7 +3,7 @@
 // relative to the shifted time, exactly as on that later day) and the clock of every browser context it creates (time keeps flowing). Journeys that pin their own
 // fixture instant (context.clock.install({ time }) / page.clock.install({ time })) override it, so a journey that passes with an offset
 // does not depend on the real date. A no-argument context.clock.install() keeps the offset clock and only makes fastForward available.
-// Unset or 0: this file does nothing. See tests/browser/README.md.
+// Unset or 0: this file does nothing. See docs/WORKFLOW.md, "Clock-independence run".
 import { chromium } from 'playwright';
 
 const days = Number(process.env.BROWSER_CLOCK_OFFSET_DAYS ?? 0);
