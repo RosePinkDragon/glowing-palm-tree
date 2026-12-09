@@ -1,7 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { diagnosticCode } from '@market/core';
-import { createMarketServices, mapMenu, mapOrder, OfferError, OtpError, sessionStorageKey, ServiceError } from './index.ts';
+import { mapMenu, mapOrder, OfferError, OtpError, sessionStorageKey, ServiceError } from './index.ts';
+import { createTestMarketServices, signInFixture } from './test-auth.ts';
 
 const slug = 'ammu-sammu' as const;
 test('sessions are separated by business, audience, and backend', () => {
@@ -12,13 +13,13 @@ test('sessions are separated by business, audience, and backend', () => {
   assert.notEqual(key, sessionStorageKey('https://two.example', slug, 'customer'));
 });
 test('demo browsing is labelled and checkout fails closed', async () => {
-  const service = createMarketServices({ businessSlug: slug, audience: 'customer', config: {} });
+  const service = createTestMarketServices({ businessSlug: slug, audience: 'customer', config: {} });
   assert.equal(service.mode, 'demo');
   assert.equal((await service.getBusiness()).orderingEnabled, false);
   assert.equal((await service.getBusiness()).acceptingOrders, false);
   assert.equal((await service.getMenu())[0].isDemo, true);
   await assert.rejects(service.placeOrder({ pricing: { lines: [], delivery_fee_paise: 0, min_order_paise: 0, subtotal_paise: 0, total_paise: 0 }, lines: [], delivery: { name: '', phone: '' }, location: null, savedAddress: { id: '48200000-0000-4000-8000-000000000001', version: 1 }, idempotencyKey: 'key' }), (e: unknown) => e instanceof ServiceError && e.code === 'DEMO_MODE');
-  assert.throws(() => createMarketServices({ businessSlug: slug, audience: 'customer', config: { url: 'https://one.example' } }), /both EXPO_PUBLIC/);
+  assert.throws(() => createTestMarketServices({ businessSlug: slug, audience: 'customer', config: { url: 'https://one.example' } }), /both EXPO_PUBLIC/);
 });
 
 test('photo service binds business and expected pointer, sends bytes, and surfaces server validation', async () => {
@@ -39,9 +40,9 @@ test('photo service binds business and expected pointer, sends bytes, and surfac
     if (action === 'upload') assert.deepEqual([...new Uint8Array(init!.body as ArrayBuffer)],[1,2,3]);
     return Response.json(refuse ? {message:'This photo is damaged. Choose another JPEG, PNG or WebP.'} : {saved:true,cleanupComplete:false},{status:refuse ? 400 : 200});
   };
-  const service = createMarketServices({businessSlug:slug,audience:'admin',config:{url:'https://example.test',anonKey:'sb_publishable_test'}});
+  const service = createTestMarketServices({businessSlug:slug,audience:'admin',config:{url:'https://example.test',anonKey:'sb_publishable_test'}});
   try {
-    await service.auth.signIn('owner@example.test','password');
+    await signInFixture(service, 'owner@example.test','password');
     assert.equal((await service.uploadMenuPhoto(item,new Uint8Array([1,2,3]).buffer)).cleanupComplete,false);
     await service.removeMenuPhoto(item); assert.equal(action,'remove');
     await service.retryMenuPhotoCleanup(); assert.equal(action,'cleanup');
@@ -54,8 +55,8 @@ test('photo service binds business and expected pointer, sends bytes, and surfac
 });
 test('photo service refuses customer and demo writes before making upload requests', async () => {
   const row = {diet:null,id:'dish',name:'Dish',description:'',category_id:'category',menu_categories:{name:'Meals',sort_order:0},price_paise:100,available:true,is_demo:false,is_featured:false,sort_order:0,image_url:null};
-  const demo = createMarketServices({businessSlug:slug,audience:'admin',config:{}});
-  const customer = createMarketServices({businessSlug:slug,audience:'customer',config:{url:'https://example.test',anonKey:'sb_publishable_test'}});
+  const demo = createTestMarketServices({businessSlug:slug,audience:'admin',config:{}});
+  const customer = createTestMarketServices({businessSlug:slug,audience:'customer',config:{url:'https://example.test',anonKey:'sb_publishable_test'}});
   try {
     await assert.rejects(demo.uploadMenuPhoto(mapMenu(row,slug),new ArrayBuffer(1)),(e:unknown) => e instanceof ServiceError && e.code==='DEMO_MODE');
     await assert.rejects(customer.uploadMenuPhoto(mapMenu(row,slug),new ArrayBuffer(1)),/admin account/);
@@ -80,7 +81,7 @@ test('configured backend errors do not fall back to sample data', async () => {
   const original = globalThis.fetch;
   globalThis.fetch = async () => new Response(JSON.stringify({ message: 'database unavailable', code: 'BAD' }), { status: 503, headers: { 'Content-Type': 'application/json' } });
   try {
-    const service = createMarketServices({ businessSlug: slug, audience: 'customer', config: { url: 'https://example.test', anonKey: 'sb_publishable_test' } });
+    const service = createTestMarketServices({ businessSlug: slug, audience: 'customer', config: { url: 'https://example.test', anonKey: 'sb_publishable_test' } });
     await assert.rejects(service.getMenu(), /database unavailable/);
   } finally { globalThis.fetch = original; }
 });
@@ -91,7 +92,7 @@ test('diagnostic codes come from app mappings, including when the server supplie
   const original = globalThis.fetch;
   const body = { code: 'DELIVERY_UNAVAILABLE', message: 'Database error for Asha at Mango Lane', details: 'Mango Lane', hint: '+919876543210' };
   globalThis.fetch = async () => Response.json(body, { status: 400 });
-  const service = createMarketServices({ businessSlug: slug, audience: 'customer', config: { url: 'https://example.test', anonKey: 'sb_publishable_test' } });
+  const service = createTestMarketServices({ businessSlug: slug, audience: 'customer', config: { url: 'https://example.test', anonKey: 'sb_publishable_test' } });
   try {
     await assert.rejects(service.getCategories(), error => {
       assert.ok(error instanceof ServiceError);
@@ -127,17 +128,17 @@ test('realtime invalidates on events and reconnect and cleans up', async () => {
 test('accepts only publishable or legacy anon client keys', () => {
   const jwt = (role: string) => `${Buffer.from('{}').toString('base64url')}.${Buffer.from(JSON.stringify({ role })).toString('base64url')}.signature`;
   for (const key of ['sb_secret_do-not-log', jwt('service_role'), jwt('authenticated'), 'garbage', 'a.!.c']) {
-    assert.throws(() => createMarketServices({ businessSlug: slug, audience: 'customer', config: { url: 'https://example.test', anonKey: key } }), (error: unknown) => error instanceof ServiceError && error.code === 'INVALID_CONFIG' && !error.message.includes(key));
+    assert.throws(() => createTestMarketServices({ businessSlug: slug, audience: 'customer', config: { url: 'https://example.test', anonKey: key } }), (error: unknown) => error instanceof ServiceError && error.code === 'INVALID_CONFIG' && !error.message.includes(key));
   }
   for (const key of ['sb_publishable_test', jwt('anon')]) {
-    const service = createMarketServices({ businessSlug: slug, audience: 'customer', config: { url: 'https://example.test', anonKey: key } });
+    const service = createTestMarketServices({ businessSlug: slug, audience: 'customer', config: { url: 'https://example.test', anonKey: key } });
     assert.equal(service.mode, 'backend'); service.dispose();
   }
 });
 
 test('blocked storage falls back to per-instance memory without an unhandled initialization error', async () => {
   const rejected = { getItem: async () => { throw new Error('blocked'); }, setItem: async () => { throw new Error('blocked'); }, removeItem: async () => { throw new Error('blocked'); } };
-  const service = createMarketServices({ businessSlug: slug, audience: 'customer', config: { url: 'https://example.test', anonKey: 'sb_publishable_test' }, storage: rejected });
+  const service = createTestMarketServices({ businessSlug: slug, audience: 'customer', config: { url: 'https://example.test', anonKey: 'sb_publishable_test' }, storage: rejected });
   assert.equal(await service.auth.session(), null);
   assert.equal(service.persistenceAvailable(), false);
   service.dispose();
@@ -172,18 +173,18 @@ test('SDK channel stops on sign out and dispose, including an in-flight subscrip
   const memory = new Map<string, string>();
   const storage = { getItem: (k: string) => memory.get(k) ?? null, setItem: (k: string, v: string) => { memory.set(k, v); }, removeItem: (k: string) => { memory.delete(k); } };
   try {
-    const service = createMarketServices({ businessSlug: slug, audience: 'customer', config: { url: 'https://example.test', anonKey: 'sb_publishable_test' }, storage });
-    await service.auth.signIn('user@example.test', 'password');
+    const service = createTestMarketServices({ businessSlug: slug, audience: 'customer', config: { url: 'https://example.test', anonKey: 'sb_publishable_test' }, storage });
+    await signInFixture(service, 'user@example.test', 'password');
     await service.subscribeOrders(() => { refreshes++; });
     onStatus?.('SUBSCRIBED'); onEvent?.();
     assert.equal(refreshes, 2);
     await service.auth.signOut();
     assert.equal(removed, 1);
     onEvent?.(); onStatus?.('SUBSCRIBED'); assert.equal(refreshes, 2);
-    await service.auth.signIn('user@example.test', 'password');
+    await signInFixture(service, 'user@example.test', 'password');
     await service.subscribeOrders(() => { refreshes++; });
     userId = 'user2';
-    await service.auth.signIn('other@example.test', 'password');
+    await signInFixture(service, 'other@example.test', 'password');
     assert.equal(removed, 2);
     onEvent?.(); assert.equal(refreshes, 2);
     holdBusiness = true;
@@ -220,8 +221,8 @@ test('admin catalogue mutations use checked membership and tenant-scoped request
     throw new Error(`Unexpected request ${url}`);
   };
   try {
-    const service = createMarketServices({ businessSlug: slug, audience: 'admin', config: { url: 'https://example.test', anonKey: 'sb_publishable_test' }, storage });
-    await service.auth.signIn('admin@example.test', 'password');
+    const service = createTestMarketServices({ businessSlug: slug, audience: 'admin', config: { url: 'https://example.test', anonKey: 'sb_publishable_test' }, storage });
+    await signInFixture(service, 'admin@example.test', 'password');
     const item = { diet: 'egg' as const, name: 'Dish', description: '', categoryId: 'category-main', pricePaise: 100, isAvailable: true, isDemo: true, isFeatured: true, sortOrder: -2 };
     const saved = await service.saveMenuItem(item);
     assert.equal(saved.isFeatured, true); assert.equal(saved.sortOrder, -2);
@@ -251,7 +252,7 @@ test('admin catalogue mutations use checked membership and tenant-scoped request
   } finally { globalThis.fetch = originalFetch; }
 });
 
-test('browser callback waits for explicit code exchange', async () => {
+test('browser session restoration ignores legacy auth callback codes', async () => {
   const originalFetch = globalThis.fetch;
   const windowDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'window');
   const documentDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'document');
@@ -260,24 +261,15 @@ test('browser callback waits for explicit code exchange', async () => {
   const key = sessionStorageKey('https://example.test', slug, 'customer');
   memory.set(`${key}-code-verifier`, JSON.stringify('stored-verifier'));
   const storage = { getItem: (k: string) => memory.get(k) ?? null, setItem: (k: string, v: string) => { memory.set(k, v); }, removeItem: (k: string) => { memory.delete(k); } };
-  const requests: Record<string, unknown>[] = [];
-  const token = `${Buffer.from('{}').toString('base64url')}.${Buffer.from(JSON.stringify({ sub: 'user1', role: 'authenticated', exp: Math.floor(Date.now() / 1000) + 3600 })).toString('base64url')}.signature`;
   Object.defineProperty(globalThis, 'window', { configurable: true, value: { location: { href: 'https://app.example.test/?code=callback-code' }, addEventListener() {}, removeEventListener() {} } });
   Object.defineProperty(globalThis, 'document', { configurable: true, value: { visibilityState: 'visible', addEventListener() {}, removeEventListener() {} } });
   Object.defineProperty(globalThis, 'BroadcastChannel', { configurable: true, value: undefined });
-  globalThis.fetch = async (_input, init) => {
-    requests.push(JSON.parse(String(init?.body)));
-    return Response.json({ access_token: token, refresh_token: 'refresh', expires_in: 3600, token_type: 'bearer', user: { id: 'user1', aud: 'authenticated' } });
-  };
+  let requests = 0;
+  globalThis.fetch = async () => { requests++; throw new Error('Session restoration must ignore the legacy auth URL'); };
   try {
-    const service = createMarketServices({ businessSlug: slug, audience: 'customer', config: { url: 'https://example.test', anonKey: 'sb_publishable_test' }, storage });
+    const service = createTestMarketServices({ businessSlug: slug, audience: 'customer', config: { url: 'https://example.test', anonKey: 'sb_publishable_test' }, storage });
     assert.equal(await service.auth.session(), null);
-    assert.equal(requests.length, 0);
-    assert.ok(memory.has(`${key}-code-verifier`));
-    await service.auth.exchangeCodeForSession('callback-code');
-    assert.equal(requests.length, 1);
-    assert.equal(requests[0].auth_code, 'callback-code');
-    assert.equal(requests[0].code_verifier, 'stored-verifier');
+    assert.equal(requests, 0);
     service.dispose();
   } finally {
     globalThis.fetch = originalFetch;
@@ -296,14 +288,14 @@ test('signout removes a stale stored session after writes fail', async () => {
   globalThis.fetch = async (input) => String(input).includes('/logout') ? new Response(null, { status: 204 }) : Response.json({ access_token: token, refresh_token: 'refresh', expires_in: 3600, token_type: 'bearer', user: { id: 'user1', aud: 'authenticated' } });
   try {
     const options = { businessSlug: slug, audience: 'customer' as const, config: { url: 'https://example.test', anonKey: 'sb_publishable_test' }, storage };
-    const service = createMarketServices(options);
-    await service.auth.signIn('user@example.test', 'password');
+    const service = createTestMarketServices(options);
+    await signInFixture(service, 'user@example.test', 'password');
     assert.ok(memory.has(sessionStorageKey(options.config.url, slug, 'customer')));
     failWrites = true;
-    await service.auth.signIn('user@example.test', 'password');
+    await signInFixture(service, 'user@example.test', 'password');
     assert.equal(service.persistenceAvailable(), false);
     await service.auth.signOut(); service.dispose();
-    const restored = createMarketServices(options);
+    const restored = createTestMarketServices(options);
     assert.equal(await restored.auth.session(), null); restored.dispose();
   } finally { globalThis.fetch = originalFetch; }
 });
@@ -320,15 +312,15 @@ test('device token RPCs accept refreshed credentials only for the initiating use
     requests.push({ url, auth: new Headers(init?.headers).get('Authorization'), body: JSON.parse(String(init?.body)) });
     return Response.json(null);
   };
-  const service = createMarketServices({ businessSlug: slug, audience: 'admin', config: { url: 'https://example.test', anonKey: 'sb_publishable_test' } });
+  const service = createTestMarketServices({ businessSlug: slug, audience: 'admin', config: { url: 'https://example.test', anonKey: 'sb_publishable_test' } });
   try {
-    await service.auth.signIn('person@example.test', 'password');
+    await signInFixture(service, 'person@example.test', 'password');
     await service.registerDeviceToken('device', initial);
-    activeToken = refreshed; await service.auth.signIn('person@example.test', 'password');
+    activeToken = refreshed; await signInFixture(service, 'person@example.test', 'password');
     await service.unregisterDeviceToken('device', initial);
-    activeToken = otherSession; await service.auth.signIn('person@example.test', 'password');
+    activeToken = otherSession; await signInFixture(service, 'person@example.test', 'password');
     await assert.rejects(service.unregisterDeviceToken('device', initial), (e: unknown) => e instanceof ServiceError && e.code === 'SESSION_CHANGED');
-    activeToken = otherUser; activeUser = 'u2'; await service.auth.signIn('other@example.test', 'password');
+    activeToken = otherUser; activeUser = 'u2'; await signInFixture(service, 'other@example.test', 'password');
     await assert.rejects(service.registerDeviceToken('device', initial), (e: unknown) => e instanceof ServiceError && e.code === 'SESSION_CHANGED');
     await assert.rejects(service.registerDeviceToken('device', 'stale'), (e: unknown) => e instanceof ServiceError && e.code === 'SESSION_CHANGED');
     assert.equal(requests.length, 2);
@@ -389,8 +381,8 @@ test('open/closed is read, changed only by owners, and a closed refusal has its 
     throw new Error(`Unexpected request ${url}`);
   };
   try {
-    const owner = createMarketServices({ businessSlug: slug, audience: 'admin', config: { url: 'https://example.test', anonKey: 'sb_publishable_test' }, storage });
-    await owner.auth.signIn('owner@example.test', 'password');
+    const owner = createTestMarketServices({ businessSlug: slug, audience: 'admin', config: { url: 'https://example.test', anonKey: 'sb_publishable_test' }, storage });
+    await signInFixture(owner, 'owner@example.test', 'password');
     assert.equal((await owner.getBusiness()).acceptingOrders, true);
     business = { ...business, accepting_orders: undefined };
     assert.equal((await owner.getBusiness()).acceptingOrders, false, 'missing value fails closed');
@@ -404,9 +396,9 @@ test('open/closed is read, changed only by owners, and a closed refusal has its 
     await assert.rejects(owner.setAcceptingOrders(true), (e: unknown) => e instanceof ServiceError && e.code === 'ADMIN_REQUIRED');
     assert.equal(rpcs.length, 2); owner.dispose();
 
-    const customer = createMarketServices({ businessSlug: slug, audience: 'customer', config: { url: 'https://example.test', anonKey: 'sb_publishable_test' }, storage: { getItem: () => null, setItem: () => {}, removeItem: () => {} } });
+    const customer = createTestMarketServices({ businessSlug: slug, audience: 'customer', config: { url: 'https://example.test', anonKey: 'sb_publishable_test' }, storage: { getItem: () => null, setItem: () => {}, removeItem: () => {} } });
     await assert.rejects(customer.setAcceptingOrders(true), (e: unknown) => e instanceof ServiceError && e.code === 'ADMIN_REQUIRED');
-    await customer.auth.signIn('customer@example.test', 'password');
+    await signInFixture(customer, 'customer@example.test', 'password');
     const item = { id: 'm', businessId: slug, name: 'Dish', description: '', category: 'Main', categoryId: 'category-main', categorySortOrder: 0, pricePaise: 100, isAvailable: true, isDemo: false, isFeatured: false, sortOrder: 0 };
     await assert.rejects(customer.placeOrder({ pricing: { lines: [], delivery_fee_paise: 0, min_order_paise: 0, subtotal_paise: 0, total_paise: 0 }, lines: [{ item, quantity: 1 }], delivery: { name: 'N', phone: '1' }, location: { latitude: 0.5, longitude: 0.5, accuracy: 10, capturedAtISO: new Date().toISOString() }, savedAddress: { id: '48200000-0000-4000-8000-000000000001', version: 1 }, idempotencyKey: 'key' }), (e: unknown) => e instanceof ServiceError && e.code === 'NOT_ACCEPTING_ORDERS');
     customer.dispose();
@@ -444,16 +436,16 @@ test('owner switch fences a held membership check to its initiating owner and au
       }
       throw new Error(`Unexpected owner-session fixture ${url}`);
     };
-    const service = createMarketServices({ businessSlug: slug, audience: 'admin', config: { url: 'https://example.test', anonKey: 'sb_publishable_test' }, storage: { getItem: key => memory.get(key) ?? null, setItem: (key, value) => { memory.set(key, value); }, removeItem: key => { memory.delete(key); } } });
+    const service = createTestMarketServices({ businessSlug: slug, audience: 'admin', config: { url: 'https://example.test', anonKey: 'sb_publishable_test' }, storage: { getItem: key => memory.get(key) ?? null, setItem: (key, value) => { memory.set(key, value); }, removeItem: key => { memory.delete(key); } } });
     try {
-      await service.auth.signIn('owner-a@example.test', 'password');
+      await signInFixture(service, 'owner-a@example.test', 'password');
       const pending = service.setAcceptingOrders(false).then(value => ({ value, error: undefined }), error => ({ value: undefined, error }));
       await membershipArrived;
       if (scenario === 'disposed') service.dispose();
       else {
         if (scenario === 'other-owner') { await service.auth.signOut(); activeUser = 'owner-b'; activeToken = jwt(activeUser, 'session-b', 1); }
         else activeToken = jwt(activeUser, scenario === 'new-session' ? 'session-other' : 'session-a', 2);
-        await service.auth.signIn(`${activeUser}@example.test`, 'password');
+        await signInFixture(service, `${activeUser}@example.test`, 'password');
       }
       release(); const result = await pending;
       if (scenario === 'matching-refresh') {
@@ -469,7 +461,7 @@ test('owner switch fences a held membership check to its initiating owner and au
 
 test('demo diet stays unknown and explicit menu marks map for both restaurants', async () => {
   for (const businessSlug of ['ammu-sammu', 'kokani-dine-inn'] as const) {
-    const service = createMarketServices({ businessSlug, audience: 'customer', config: {} });
+    const service = createTestMarketServices({ businessSlug, audience: 'customer', config: {} });
     assert.equal((await service.getMenu())[0].diet, null);
     for (const diet of ['veg', 'egg', 'non_veg', null] as const) {
       assert.equal(mapMenu({ id: 'm', name: 'Dish', description: null, category_id: 'category-main', menu_categories: { name: 'Main', sort_order: 0 }, price_paise: 100, available: true, is_demo: false, is_featured: false, sort_order: 0, image_url: null, diet }, businessSlug).diet, diet);
@@ -505,7 +497,7 @@ test('checkout passes frozen terms and treats only validated no-order responses 
     if (url.pathname.endsWith('/orders')) return orderReply ? Response.json(orderReply) : Response.json({ message: 'saved details unavailable', code: '22023' }, { status: 400 });
     throw new Error('Unexpected request ' + url);
   };
-  const service = createMarketServices({ businessSlug: slug, audience: 'customer', config: { url: 'https://pricing.example.test', anonKey: 'sb_publishable_test' }, storage: { getItem: () => null, setItem: () => {}, removeItem: () => {} } });
+  const service = createTestMarketServices({ businessSlug: slug, audience: 'customer', config: { url: 'https://pricing.example.test', anonKey: 'sb_publishable_test' }, storage: { getItem: () => null, setItem: () => {}, removeItem: () => {} } });
   try {
     await assert.rejects(service.placeOrder(request), (e: unknown) => e instanceof PricingChangedError && e.pricing.total_paise === 140);
     assert.deepEqual((calls[0] as { p_accepted_pricing: unknown }).p_accepted_pricing, pricing, 'never fetch current business terms to replace accepted prices');
@@ -544,7 +536,7 @@ test('placeOrder preserves the caller’s idempotency key after an uncertain out
     }
     throw new Error('Unexpected request ' + path);
   };
-  const service = createMarketServices({ businessSlug: slug, audience: 'customer', config: { url: 'https://retry.example.test', anonKey: 'sb_publishable_test' }, storage: { getItem: () => null, setItem: () => {}, removeItem: () => {} } });
+  const service = createTestMarketServices({ businessSlug: slug, audience: 'customer', config: { url: 'https://retry.example.test', anonKey: 'sb_publishable_test' }, storage: { getItem: () => null, setItem: () => {}, removeItem: () => {} } });
   try {
     await assert.rejects(service.placeOrder(request), /Synthetic connection lost/);
     assert.equal((await service.placeOrder(request)).id, orderId);
@@ -567,7 +559,7 @@ test('catalog reads scope the business and request stable item ordering', async 
     assert.equal(url.searchParams.get('order'), 'sort_order.asc,name.asc,id.asc');
     return Response.json([]);
   };
-  const service = createMarketServices({ businessSlug: slug, audience: 'customer', config: { url: 'https://example.test', anonKey: 'sb_publishable_test' } });
+  const service = createTestMarketServices({ businessSlug: slug, audience: 'customer', config: { url: 'https://example.test', anonKey: 'sb_publishable_test' } });
   try { assert.deepEqual(await service.getMenu(), []); }
   finally { service.dispose(); globalThis.fetch = original; }
 });
@@ -594,9 +586,9 @@ test('category reads and owner CRUD use current business and report actionable c
     throw new Error('Unexpected request ' + url);
   };
   const memory = new Map<string, string>();
-  const service = createMarketServices({ businessSlug: slug, audience: 'admin', config: { url: 'https://category.example.test', anonKey: 'sb_publishable_test' }, storage: { getItem: key => memory.get(key) ?? null, setItem: (key, value) => { memory.set(key, value); }, removeItem: key => { memory.delete(key); } } });
+  const service = createTestMarketServices({ businessSlug: slug, audience: 'admin', config: { url: 'https://category.example.test', anonKey: 'sb_publishable_test' }, storage: { getItem: key => memory.get(key) ?? null, setItem: (key, value) => { memory.set(key, value); }, removeItem: key => { memory.delete(key); } } });
   try {
-    await service.auth.signIn('owner@example.test', 'password');
+    await signInFixture(service, 'owner@example.test', 'password');
     await assert.rejects(service.saveCategory({ name: ' ', sortOrder: 0 }), /1 to 100/);
     await assert.rejects(service.saveCategory({ name: 'All', sortOrder: 1.5 }), /whole order/);
     const groups = await service.getCategories();
@@ -638,13 +630,13 @@ test('owner reads carry history name snapshots; customer reads request status an
   };
   const memory = new Map<string, string>();
   const storage = { getItem: (key: string) => memory.get(key) ?? null, setItem: (key: string, value: string) => { memory.set(key, value); }, removeItem: (key: string) => { memory.delete(key); } };
-  const owner = createMarketServices({ businessSlug: slug, audience: 'admin', config: { url: 'https://owner.example.test', anonKey: 'sb_publishable_test' }, storage });
-  const customer = createMarketServices({ businessSlug: slug, audience: 'customer', config: { url: 'https://customer.example.test', anonKey: 'sb_publishable_test' }, storage });
+  const owner = createTestMarketServices({ businessSlug: slug, audience: 'admin', config: { url: 'https://owner.example.test', anonKey: 'sb_publishable_test' }, storage });
+  const customer = createTestMarketServices({ businessSlug: slug, audience: 'customer', config: { url: 'https://customer.example.test', anonKey: 'sb_publishable_test' }, storage });
   try {
     const [order] = await owner.getOrders();
     assert.deepEqual(order.history, [{ status: 'placed', createdAtISO: '2026-11-16T10:00:00Z' }, { status: 'accepted', createdAtISO: '2026-11-16T10:01:00Z', actorName: 'Asha Kadam' }, { status: 'preparing', createdAtISO: '2026-11-16T10:02:00Z', actorName: 'Ravi' }]);
     assert.match(selects.admin, /order_status_history\(status,created_at,order_status_actors\(actor_name\)\)/);
-    await customer.auth.signIn('customer@example.test', 'password');
+    await signInFixture(customer, 'customer@example.test', 'password');
     const [own] = await customer.getOrders();
     assert.equal(own.history?.length, 2);
     assert.match(selects.customer, /order_status_history\(status,created_at\)/);
@@ -670,9 +662,9 @@ test('owner menu switches send availability only and reorders map stale lists to
     throw new Error('Unexpected request ' + url);
   };
   const memory = new Map<string, string>();
-  const service = createMarketServices({ businessSlug: slug, audience: 'admin', config: { url: 'https://menu.example.test', anonKey: 'sb_publishable_test' }, storage: { getItem: key => memory.get(key) ?? null, setItem: (key, value) => { memory.set(key, value); }, removeItem: key => { memory.delete(key); } } });
+  const service = createTestMarketServices({ businessSlug: slug, audience: 'admin', config: { url: 'https://menu.example.test', anonKey: 'sb_publishable_test' }, storage: { getItem: key => memory.get(key) ?? null, setItem: (key, value) => { memory.set(key, value); }, removeItem: key => { memory.delete(key); } } });
   try {
-    await service.auth.signIn('owner@example.test', 'password');
+    await signInFixture(service, 'owner@example.test', 'password');
     const item = await service.setMenuItemAvailability('dish-1', false);
     assert.equal(item.isAvailable, false);
     assert.deepEqual(calls[0].body, { available: false }, 'never resend other dish fields');
@@ -710,9 +702,9 @@ test('owner day summary maps the RPC, validates the day and reports lost access'
     return Response.json({ date: '2026-11-10', collected_paise: 43000, delivered_count: 1, outstanding_paise: 31000, outstanding_count: 2, placed_count: 4, cancelled_count: 1, top_dishes: [{ name: 'Misal pav', quantity: 3 }] });
   };
   const memory = new Map<string, string>();
-  const service = createMarketServices({ businessSlug: slug, audience: 'admin', config: { url: 'https://summary.example.test', anonKey: 'sb_publishable_test' }, storage: { getItem: key => memory.get(key) ?? null, setItem: (key, value) => { memory.set(key, value); }, removeItem: key => { memory.delete(key); } } });
+  const service = createTestMarketServices({ businessSlug: slug, audience: 'admin', config: { url: 'https://summary.example.test', anonKey: 'sb_publishable_test' }, storage: { getItem: key => memory.get(key) ?? null, setItem: (key, value) => { memory.set(key, value); }, removeItem: key => { memory.delete(key); } } });
   try {
-    await service.auth.signIn('owner@example.test', 'password');
+    await signInFixture(service, 'owner@example.test', 'password');
     assert.deepEqual(await service.getDailySummary('2026-11-10'), { dateISO: '2026-11-10', collectedPaise: 43000, deliveredCount: 1, outstandingPaise: 31000, outstandingCount: 2, placedCount: 4, cancelledCount: 1, topDishes: [{ name: 'Misal pav', quantity: 3 }] });
     assert.deepEqual(bodies.at(-1), { p_business_slug: slug, p_date: '2026-11-10' });
     await service.getDailySummary();
@@ -738,9 +730,9 @@ test('owner display name reads only the signed-in owner row and falls back to nu
     return Response.json(reply);
   };
   const memory = new Map<string, string>();
-  const service = createMarketServices({ businessSlug: slug, audience: 'admin', config: { url: 'https://name.example.test', anonKey: 'sb_publishable_test' }, storage: { getItem: key => memory.get(key) ?? null, setItem: (key, value) => { memory.set(key, value); }, removeItem: key => { memory.delete(key); } } });
+  const service = createTestMarketServices({ businessSlug: slug, audience: 'admin', config: { url: 'https://name.example.test', anonKey: 'sb_publishable_test' }, storage: { getItem: key => memory.get(key) ?? null, setItem: (key, value) => { memory.set(key, value); }, removeItem: key => { memory.delete(key); } } });
   try {
-    await service.auth.signIn('owner@example.test', 'password');
+    await signInFixture(service, 'owner@example.test', 'password');
     assert.equal(await service.getOwnerDisplayName(), 'Suresh Pawar');
     assert.equal(query?.get('select'), 'display_name');
     assert.equal(query?.get('user_id'), 'eq.name-owner'); assert.equal(query?.get('business_id'), 'eq.tenant-name');
@@ -789,8 +781,8 @@ test('saved addresses: list with server area/distance, versioned save, delete, a
     throw new Error(`Unexpected request ${init?.method} ${url}`);
   };
   try {
-    const customer = createMarketServices({ businessSlug: slug, audience: 'customer', config: { url: 'https://example.test', anonKey: 'sb_publishable_test' }, storage: { getItem: () => null, setItem: () => {}, removeItem: () => {} } });
-    await customer.auth.signIn('customer@example.test', 'password');
+    const customer = createTestMarketServices({ businessSlug: slug, audience: 'customer', config: { url: 'https://example.test', anonKey: 'sb_publishable_test' }, storage: { getItem: () => null, setItem: () => {}, removeItem: () => {} } });
+    await signInFixture(customer, 'customer@example.test', 'password');
     assert.deepEqual(await customer.listAddresses(), [{ id, label: 'home', house: '12', streetArea: 'Station Road', landmark: 'Near temple', latitude: 17.7, longitude: 73.4, locationSource: 'pin', version: 3, updatedAtISO: '2026-11-16T10:00:00Z', inArea: true, distanceM: 1800 }]);
     assert.deepEqual(requests.at(-1)?.body, { p_business_slug: slug }, 'area and distance are for this restaurant');
     listed = [{ id, label: 'home' }];

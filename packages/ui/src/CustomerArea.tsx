@@ -333,7 +333,6 @@ export function CustomerArea({ businessId }: { businessId: BusinessSlug }) {
 
     {!demo && (page === 'Menu' || page === 'Cart') && !menuFailure && !(market.offline && market.catalogError) ? <RestaurantNotice businessId={businessId} business={market.business} ready={market.businessReady} error={market.catalogError} retry={market.load} refused={refused} closedByHours={closedByHours} /> : null}
     {demo ? <MarketCard><MarketText variant="heading">Sample menu</MarketText><MarketText variant="muted">Items and prices shown as examples are for browsing only. Ordering is unavailable.</MarketText></MarketCard> : null}
-    {market.notice ? <MarketText>{market.notice}</MarketText> : null}
     <RemovalAnnouncer text={removal.announcement} />
     <View role="status" accessibilityLiveRegion="polite">{leftNotice || lifecycleNote ? <MarketText>{leftNotice || lifecycleNote}</MarketText> : null}</View>
     {draft.cartError ? <MarketCard><Text accessibilityRole="alert" accessibilityLiveRegion="polite" style={{ color: colors.danger }}>{draft.cartError}</Text><MarketButton label="Retry saved cart" variant="secondary" onPress={() => { void draft.retryCart().catch(() => {}); }} /><MarketButton label="Start new cart" variant="secondary" onPress={() => { void draft.resetCart().catch(() => {}); }} /></MarketCard> : null}

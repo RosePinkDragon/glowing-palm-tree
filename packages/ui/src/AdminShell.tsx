@@ -16,7 +16,6 @@ export function AdminShell({ businessId }: { businessId: BusinessSlug }) {
   const demo = market.services.mode === 'demo';
   const signedIn = demo || Boolean(market.session);
   const banner = <>
-    {market.notice ? <MarketText>{market.notice}</MarketText> : null}
     {market.error ? <MarketStatus kind="error" title="Could not load management" message={market.error} action={<MarketButton label="Retry" variant="secondary" onPress={() => void market.load()} />} /> : null}
   </>;
   const account = !demo ? <AuthPanel key={market.identityVersion} market={market} /> : null;
