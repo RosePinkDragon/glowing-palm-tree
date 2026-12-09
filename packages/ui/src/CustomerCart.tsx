@@ -101,6 +101,11 @@ export function CartPage(p: CartPageProps) {
   const total = p.subtotalPaise + p.deliveryFeePaise - discount;
   const band = statusHeader === 'band';
   const empty = p.cart.length === 0;
+  const change: CartPageProps['change'] = (update, adding) => {
+    const leave = p.addrs.firstAddressLeave.current;
+    if (leave && !adding && update(p.cart).length === 0) leave(() => p.change(update));
+    else p.change(update, adding);
+  };
   const bar = useRef<ComponentRef<typeof View>>(null);
   // The pinned bar can cover a control that takes focus (tabbing); scroll the nearest scrolling ancestor so it stays above the bar.
   const keepAboveBar = (event: { target: unknown }) => {
@@ -126,7 +131,7 @@ export function CartPage(p: CartPageProps) {
       <Card gap={14}>
         <Eyebrow>{voice === 'we' ? 'Dishes' : 'Your items'}</Eyebrow>
         {p.cart.map((line, index) => <View key={line.item.id} style={{ borderTopWidth: index ? 1 : 0, borderTopColor: colors.border, paddingTop: index ? 14 : 0 }}>
-          <CartLineRow line={line} locked={p.locked} orderingAllowed={p.orderingAllowed} demo={p.demo} change={p.change} />
+          <CartLineRow line={line} locked={p.locked} orderingAllowed={p.orderingAllowed} demo={p.demo} change={change} />
         </View>)}
         <Pressable accessibilityRole="button" accessibilityLabel={voice === 'we' ? 'Add more dishes' : 'Add more items'} onPress={p.onBrowse} style={{ minHeight: 48, flexDirection: 'row', alignItems: 'center', gap: 10, borderTopWidth: 1, borderTopColor: colors.border }}>
           <MarketIcon name="plus" color={colors.primary} size={16} />

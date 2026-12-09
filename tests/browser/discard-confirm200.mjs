@@ -85,7 +85,10 @@ try {
       // ---- Owner: dish editor and restaurant settings ----
       const categories = [{ id: uuid('3', 1), name: 'Thalis', sort_order: 0 }, { id: uuid('3', 2), name: 'Snacks', sort_order: 1 }];
       let dishes = [{ id: uuid('4', 1), business_id: businessId, category_id: categories[0].id, name: 'Fish thali', description: 'Synthetic.', diet: 'non_veg', price_paise: 32000, available: true, is_demo: false, is_featured: false, sort_order: 0, image_url: null }];
-      const patches = [], posts = [], saves = [];
+      const patches = [], posts = [], saves = [], photoWrites = [];
+      const photoPath = `${businessId}/${dishes[0].id}/${uuid('6', 1)}/card.webp`;
+      const photoError = 'This photo is damaged. Choose another JPEG, PNG or WebP.';
+      let rejectPhoto = false;
       const business = { id: businessId, slug, name, delivery_fee_paise: 3000, min_order_paise: 15000, is_demo: false, ordering_enabled: true, accepting_orders: true, contact_phone: '+919820044556', whatsapp_phone: null, settings_version: 3, order_prefix: brand ? 'KDI' : 'AMS', service_area_source: 'owner survey', service_area_version: 'radius-12000m', service_area_verified_at: '2026-11-10T00:00:00Z' };
       const rows = () => dishes.map(row => { const category = categories.find(entry => entry.id === row.category_id); return { ...row, menu_categories: { name: category.name, sort_order: category.sort_order } }; });
       const owner = await newContext(slug, 'admin', users[0], admin, async (request, url, json) => {
@@ -97,11 +100,36 @@ try {
         if (url.pathname === '/rest/v1/menu_items') {
           if (method === 'GET') return json(rows());
           const id = url.searchParams.get('id')?.replace(/^eq\./, '');
-          if (method === 'PATCH') { const values = request.postDataJSON(); patches.push({ id, values }); dishes = dishes.map(row => row.id === id ? { ...row, ...values } : row); return json(rows().find(row => row.id === id)); }
+          if (method === 'PATCH') {
+            const values = request.postDataJSON();
+            const current = dishes.find(row => row.id === id);
+            const columns = ['name', 'description', 'category_id', 'price_paise', 'available', 'is_demo', 'is_featured', 'sort_order', 'diet'];
+            const expected = Object.fromEntries(columns.map(column => [column, url.searchParams.get(column)]));
+            patches.push({ id, values, expected });
+            if (columns.some(column => expected[column] !== `eq.${current[column]}`)) return json([]);
+            Object.assign(current, values);
+            return json(rows().filter(row => row.id === id));
+          }
           if (method === 'POST') { const values = request.postDataJSON(); posts.push(values); const row = { image_url: null, ...values, id: uuid('4', 9) }; dishes.push(row); return json(rows().find(entry => entry.id === row.id)); }
+        }
+        if (url.pathname === '/functions/v1/menu-photos') {
+          const headers = request.headers(), action = headers['x-photo-action'];
+          const current = dishes.find(row => row.id === headers['x-menu-item']);
+          assert.equal(headers['x-photo-expected'], current.image_url ?? '');
+          photoWrites.push(action);
+          if (action === 'upload') {
+            assert.deepEqual(request.postDataBuffer(), png);
+            if (rejectPhoto) return json({ message: photoError }, 400);
+            current.image_url = photoPath;
+          } else {
+            assert.equal(action, 'remove');
+            current.image_url = null;
+          }
+          return json({ cleanupComplete: true });
         }
         if (url.pathname === '/rest/v1/rpc/save_restaurant_settings') {
           const body = request.postDataJSON(); saves.push(body);
+          if (body.p_expected_version !== business.settings_version) return json({ code: '40001', message: 'Settings changed' }, 409);
           Object.assign(business, { contact_phone: body.p_contact_phone, whatsapp_phone: body.p_whatsapp_phone, delivery_fee_paise: body.p_delivery_fee_paise, min_order_paise: body.p_min_order_paise, settings_version: business.settings_version + 1 });
           return json({ contact_phone: business.contact_phone, whatsapp_phone: business.whatsapp_phone, delivery_fee_paise: business.delivery_fee_paise, min_order_paise: business.min_order_paise, settings_version: business.settings_version });
         }
@@ -151,6 +179,100 @@ try {
         await button('Edit Fish thali').click(); await price().fill('350'); await button('Save changes').click();
         await heading('Edit dish').waitFor({ state: 'hidden' }); assert.equal(await dialog().count(), 0, 'no prompt after a save');
         assert.equal(patches.length, 1); assert.equal(patches[0].values.price_paise, 35000); assert.equal(await h.asksBeforeUnload(), false);
+        // Another writer wins after the dish opens. The PATCH must match the opened price.
+        await button('Edit Fish thali').click(); await price().fill('375');
+        dishes[0].price_paise = 36000;
+        await button('Save changes').click(); await button('Reload menu').waitFor();
+        await page.getByText('Another owner saved changes. Reload to see the latest.', { exact: true }).waitFor();
+        assert.equal(patches.at(-1).expected.price_paise, 'eq.35000');
+        assert.equal(dishes[0].price_paise, 36000); assert.equal(await price().inputValue(), '375');
+        assert.equal(await button('Save changes').isDisabled(), true);
+        await button('Close').click(); await h.assertAsks();
+        await button('Discard changes').click(); await heading('Edit dish').waitFor({ state: 'hidden' });
+        await button('Edit Fish thali').click(); await price().fill('380'); await button('Save changes').click();
+        await button('Reload menu').click(); await h.assertAsks(); await button('Discard changes').click();
+        await heading('Edit dish').waitFor({ state: 'hidden' });
+        await button('Edit Fish thali').click(); assert.equal(await price().inputValue(), '360');
+
+        const photoHeading = heading('Photo for Fish thali');
+        const photoDialog = () => page.getByRole('dialog').filter({ has: photoHeading });
+        const openPhoto = async label => { await button(label).click(); await photoDialog().waitFor(); };
+        const closePhoto = async () => { await button('Close photo editor').click(); await photoHeading.waitFor({ state: 'hidden' }); };
+        const selectPhoto = async (label, name) => {
+          const chooser = page.waitForEvent('filechooser');
+          await button(label).click(); await (await chooser).setFiles({ name, mimeType: 'image/png', buffer: png });
+          await page.getByText(`Selected: ${name}`, { exact: true }).waitFor();
+          const preview = visible(page.getByRole('img', { name: 'Fish thali', exact: true }));
+          const src = await preview.getAttribute('src');
+          assert.ok(src?.startsWith('blob:'), 'the selected file is previewed');
+          return src;
+        };
+        await openPhoto('Add photo'); await closePhoto(); assert.equal(await dialog().count(), 0);
+        await openPhoto('Add photo');
+        const src = await selectPhoto('Choose photo', 'chosen.png');
+        assert.equal(await h.asksBeforeUnload(), true);
+        await button('Close photo editor').click(); await h.assertAsks(); await button('Keep editing').click();
+        assert.equal(await visible(page.getByRole('img', { name: 'Fish thali', exact: true })).getAttribute('src'), src);
+        await button('Upload photo').click(); await photoHeading.waitFor({ state: 'hidden' });
+        assert.equal(await h.asksBeforeUnload(), false); assert.equal(await dialog().count(), 0);
+        assert.deepEqual(photoWrites, ['upload']); assert.equal(dishes[0].image_url, photoPath);
+
+        await openPhoto('Change photo');
+        const replacement = await selectPhoto('Choose another photo', 'replacement.png');
+        rejectPhoto = true;
+        await button('Replace photo').click(); await page.getByText(photoError, { exact: true }).waitFor();
+        await button('Close photo editor').focus(); await page.keyboard.press('Escape'); await h.assertAsks(); await button('Keep editing').click();
+        await page.getByText(photoError, { exact: true }).waitFor();
+        assert.equal(await visible(page.getByRole('img', { name: 'Fish thali', exact: true })).getAttribute('src'), replacement);
+        assert.equal(dishes[0].image_url, photoPath);
+        await button('Close photo editor').click(); await h.assertAsks(); await button('Discard changes').click();
+        await photoHeading.waitFor({ state: 'hidden' });
+
+        await openPhoto('Change photo'); await button('Remove photo').click();
+        await page.getByText('No photo', { exact: true }).waitFor();
+        await button('Close photo editor').click(); await h.assertAsks(); await button('Discard changes').click();
+        await photoHeading.waitFor({ state: 'hidden' });
+        assert.deepEqual(photoWrites, ['upload', 'upload']); assert.equal(dishes[0].image_url, photoPath);
+        await openPhoto('Change photo'); await button('Remove photo').click();
+        await photoDialog().getByRole('button', { name: 'Save changes', exact: true }).click();
+        await photoHeading.waitFor({ state: 'hidden' });
+        assert.deepEqual(photoWrites, ['upload', 'upload', 'remove']); assert.equal(dishes[0].image_url, null);
+        assert.equal(await h.asksBeforeUnload(), false);
+        // ---- Photo editor opened over a DIRTY dish form (#200): the dish keeps its history entry, the photo editor stacks its own, and Back asks once, innermost first.
+        {
+          const nameField = () => visible(page.getByLabel('Dish name', { exact: true }));
+          const guardOn = async () => (await h.history()).guard;
+          const one = async () => { await h.assertAsks(); assert.equal(await dialog().count(), 1, 'exactly one confirmation'); };
+          await nameField().fill('Fish thali special'); await h.guarded();
+          await openPhoto('Add photo');
+          assert.equal(await guardOn(), true, 'opening the photo editor leaves the dish form guarded');
+          assert.equal(await h.asksBeforeUnload(), true);
+          // Clean photo editor: Back belongs to the dish form, which asks; Keep editing leaves both open.
+          await page.goBack(); await one(); await button('Keep editing').click(); await dialog().waitFor({ state: 'hidden' });
+          await photoHeading.waitFor(); assert.equal(await nameField().inputValue(), 'Fish thali special'); await eventually(guardOn);
+          // Choose a photo: the photo editor stacks its own entry and Back asks about the photo only.
+          await selectPhoto('Choose photo', 'dirty.png'); await eventually(guardOn);
+          await page.goBack(); await one(); await button('Keep editing').click(); await dialog().waitFor({ state: 'hidden' });
+          await photoHeading.waitFor(); await page.getByText('Selected: dirty.png', { exact: true }).waitFor(); await eventually(guardOn);
+          // Close asks; Keep editing; close asks again; Discard drops the photo only.
+          await button('Close photo editor').click(); await one(); await button('Keep editing').click(); await dialog().waitFor({ state: 'hidden' });
+          await page.getByText('Selected: dirty.png', { exact: true }).waitFor();
+          await button('Close photo editor').click(); await one(); await button('Discard changes').click(); await photoHeading.waitFor({ state: 'hidden' });
+          assert.equal(await dialog().count(), 0); assert.equal(await nameField().inputValue(), 'Fish thali special', 'the dish edit survives the photo discard');
+          assert.equal(await h.asksBeforeUnload(), true, 'the dish form is still dirty');
+          await eventually(guardOn); await page.waitForTimeout(800); assert.equal(await guardOn(), true, 'the dish guard still holds its entry');
+          // Back still asks (no lost guard, no double pop), and Keep editing keeps the edit.
+          await page.goBack(); await one(); await button('Keep editing').click(); await dialog().waitFor({ state: 'hidden' });
+          assert.equal(await nameField().inputValue(), 'Fish thali special'); await heading('Edit dish').waitFor(); await eventually(guardOn);
+          // Reopening the photo editor and closing it clean also keeps the dish guarded.
+          await openPhoto('Add photo'); await closePhoto(); await page.waitForTimeout(800);
+          assert.equal(await guardOn(), true); await page.goBack(); await one(); await button('Keep editing').click(); await dialog().waitFor({ state: 'hidden' });
+          // Closing the dish form asks and Discard leaves; nothing is written and the guard entry is gone.
+          await button('Close').click(); await one(); await button('Discard changes').click(); await heading('Edit dish').waitFor({ state: 'hidden' });
+          await eventually(async () => !(await guardOn())); assert.equal(await dialog().count(), 0); assert.equal(await h.asksBeforeUnload(), false);
+          assert.deepEqual(photoWrites, ['upload', 'upload', 'remove'], 'no photo write from the discarded photo');
+        }
+        await button('Edit Fish thali').click(); await heading('Edit dish').waitFor(); await button('Close').click(); await heading('Edit dish').waitFor({ state: 'hidden' });
         // Add dish: empty is clean, typed is dirty.
         await button('Add dish').click(); await heading('Add dish').waitFor(); await button('Close').click(); await heading('Add dish').waitFor({ state: 'hidden' }); assert.equal(await dialog().count(), 0);
         await button('Add dish').click(); await visible(page.getByLabel('Dish name', { exact: true })).fill('Sol kadhi'); await button('Close').click(); await h.assertAsks();
@@ -179,15 +301,27 @@ try {
         await field('Delivery fee').fill('50'); await h.guarded(); await page.goBack(); await h.assertAsks(); await button('Keep editing').click(); await dialog().waitFor({ state: 'hidden' });
         assert.equal(await field('Delivery fee').inputValue(), '50');
         await field('Delivery fee').fill('45'); await button('Back to Settings').click(); await button('Log out').waitFor(); assert.equal(await dialog().count(), 0, 'no prompt once the values match the saved ones');
+        // Another owner saves while these settings are open.
+        await button('Restaurant details').click(); await field('Delivery fee').fill('55');
+        business.delivery_fee_paise = 6000; business.settings_version++;
+        await button('Save changes').click();
+        await page.getByText('Another owner saved changes. Reload to see the latest.', { exact: true }).waitFor();
+        await button('Reload').waitFor(); assert.equal(await button('Save changes').isDisabled(), true);
+        assert.equal(saves.at(-1).p_expected_version, 4); assert.equal(business.delivery_fee_paise, 6000);
+        assert.equal(await field('Delivery fee').inputValue(), '55');
+        await button('Back to Settings').click(); await h.assertAsks(); await button('Discard changes').click();
+        await button('Restaurant details').click(); assert.equal(await field('Delivery fee').inputValue(), '60');
       }
       // ---- Customer: add and edit address ----
       const address = { id: uuid('5', 1), label: 'work', custom_label: null, house: 'Shop 12', street_area: 'Station Road', landmark: null, latitude: 17.73, longitude: 73.4, location_source: 'pin', version: 1, updated_at: '2026-11-15T10:00:00Z', in_area: true, distance_m: 2800 };
-      const writes = []; let gate = null, gateArrived = null;
+      const writes = []; let gate = null, gateArrived = null, firstAddress = false;
       const buyer = await newContext(slug, 'customer', users[1], customer, async (request, url, json) => {
         const method = request.method();
         if (url.pathname === '/rest/v1/businesses') return json({ id: businessId, slug, name, delivery_fee_paise: 2000, min_order_paise: 0, is_demo: false, ordering_enabled: true, accepting_orders: true });
-        if (['/rest/v1/menu_items', '/rest/v1/menu_categories', '/rest/v1/orders'].includes(url.pathname)) return json([]);
-        if (url.pathname === '/rest/v1/rpc/list_addresses') return json([address]);
+        if (url.pathname === '/rest/v1/menu_items') return json(firstAddress ? rows() : []);
+        if (url.pathname === '/rest/v1/menu_categories') return json(firstAddress ? categories : []);
+        if (url.pathname === '/rest/v1/orders') return json([]);
+        if (url.pathname === '/rest/v1/rpc/list_addresses') return json(firstAddress ? [] : [address]);
         if (url.pathname === '/rest/v1/customer_addresses' && method === 'POST') { const body = request.postDataJSON(); writes.push({ method, body }); if (gate) { gateArrived.resolve(); await gate.promise; } return json({ id: uuid('5', 2), version: 1 }, 201); }
         if (url.pathname === '/rest/v1/customer_addresses' && method === 'PATCH') { writes.push({ method, body: request.postDataJSON() }); Object.assign(address, request.postDataJSON(), { version: 2 }); return json([{ id: address.id, version: 2 }]); }
         throw new Error(`Unexpected customer fixture ${method} ${url.pathname}`);
@@ -239,9 +373,39 @@ try {
         await visible(page.getByText('Address saved.', { exact: true })).waitFor(); assert.equal(await dialog().count(), 0, 'no prompt after saving a new address');
         assert.equal(writes.length, 2);
         await eventually(async () => !(await h.history()).guard); await heading('Work').waitFor(); await button('Add address').waitFor();
+
+        firstAddress = true;
+        await page.goto(customer.url, { waitUntil: 'networkidle' });
+        const add = async () => {
+          await button('View details for Fish thali').click();
+          await visible(page.getByRole('button', { name: /^Add ·/ })).click();
+        };
+        const cart = async () => { await button('Cart (1) · View cart').click(); await house().waitFor(); };
+        const back = () => visible(page.getByLabel('Go back', { exact: true }));
+        await add(); await cart();
+        assert.equal(await h.asksBeforeUnload(), false);
+        await back().click(); await page.waitForURL(customer.url + '/'); assert.equal(await dialog().count(), 0);
+        await cart(); await house().fill('Flat 21');
+        assert.equal(await h.asksBeforeUnload(), true);
+        await page.goBack(); await h.assertAsks(); await button('Keep editing').click();
+        await page.waitForURL(/\/cart$/); assert.equal(await house().inputValue(), 'Flat 21');
+
+        const openAddresses = async () => { await button('Account').click(); await button('Saved addresses').click(); };
+        await openAddresses(); await h.assertAsks(); await button('Keep editing').click();
+        assert.equal(await house().inputValue(), 'Flat 21');
+        await eventually(async () => await h.focusedName() === 'Account');
+        await openAddresses(); await h.assertAsks(); await button('Discard changes').click();
+        await page.waitForURL(/\/addresses$/);
+        await back().click(); await house().waitFor(); assert.equal(await house().inputValue(), '', 'a retained cart clears a discarded draft');
+
+        await house().fill('Flat 22'); await button('Remove one Fish thali').click(); await h.assertAsks();
+        await button('Keep editing').click(); assert.equal(await house().inputValue(), 'Flat 22');
+        await button('Remove one Fish thali').click(); await h.assertAsks(); await button('Discard changes').click();
+        await house().waitFor({ state: 'hidden' }); assert.equal(writes.length, 2, 'discarding the inline form writes nothing');
+        assert.equal(await h.asksBeforeUnload(), false);
       }
       assert.deepEqual(errors, []);
-      console.log(`PASS: ${slug} discard confirmation (#200): dish add/edit, restaurant details, address add/edit - clean leaves, dirty asks (button, Escape, browser Back, beforeunload), Keep editing keeps text and focus, Discard leaves, no prompt after save`);
+      console.log(`PASS: ${slug} discard confirmation (#200): dish add/edit, restaurant details, address add/edit - clean leaves, dirty asks (button, Escape, browser Back, beforeunload), Keep editing keeps text and focus, Discard leaves, no prompt after save; photo choose/replace/remove and failed upload; photo editor over a dirty dish form (Back, Keep editing, discard); inline first address navigation/dismissal; concurrent dish/settings changes preserved`);
     } finally { for (const context of contexts) await context.close(); await admin.close(); await customer.close(); }
   }
 } finally { await browser.close(); }
