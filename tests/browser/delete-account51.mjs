@@ -3,6 +3,7 @@ import { mkdir } from 'node:fs/promises';
 import { chromium } from 'playwright';
 import { serveWeb } from '../../scripts/serve-web.mjs';
 import { offerRpcMock } from './offer-mocks.mjs';
+import { openDrawerOn } from './drawer.mjs';
 import { otpSignIn, profileFixture, profilesUnavailable } from './otp-login.mjs';
 
 // #51 in-app "Delete my account", both brands: the quiet row on Edit profile, the warning sheet (what goes now, what the restaurants keep and for how
@@ -90,7 +91,6 @@ async function run(slug, brand) {
   const otp = async user => { await otpSignIn(page, { email: user.email }); await sessionStored(); await button('Get code').waitFor({ state: 'hidden' }); };
   const signIn = async user => { await button('Account').click(); await otp(user); };
   // After a reload the Account button does nothing until the stored session has been restored, so click it again until the drawer is really open.
-  const openDrawerOn = async (target, ready) => { for (let attempt = 0; attempt < 12; attempt++) { await target.getByRole('button', { name: 'Account', exact: true }).filter({ visible: true }).click(); if (await target.getByRole('button', { name: ready, exact: true }).filter({ visible: true }).first().waitFor({ timeout: 1500 }).then(() => true, () => false)) return; } throw new Error(`The account drawer did not open (${ready})`); };
   const openEditProfile = async ({ loaded = true } = {}) => { await openDrawerOn(page, 'Account options'); await button('Account options').click(); await button('Edit profile').click(); if (loaded) await visible(page.getByLabel('Full name', { exact: true })).waitFor(); };
   const entry = () => visible(page.getByRole('button', { name: 'Delete my account, removes it from both apps', exact: true }));
   const openSheet = async () => { await entry().click(); await dialog().getByRole('heading', { name: 'Delete your account?', exact: true }).waitFor(); };

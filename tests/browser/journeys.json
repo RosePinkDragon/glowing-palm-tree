@@ -55,6 +55,7 @@
     ]
   },
   "helpers": {
+    "tests/browser/drawer.mjs": "Shared account-drawer helpers (openDrawerOn, settleControl, openAccountSettings) imported by account, cart, delete-account51, profile45 and smoke so Log out / Account options clicks wait for the slide-in to finish (#304); no entry point of its own.",
     "tests/browser/dish-sheet.mjs": "Shared dish-sheet assertions imported by dish-title203, kokani39, menu39 and photos; no entry point of its own.",
     "tests/browser/offer-mocks.mjs": "Shared offer RPC fixture imported by several journeys; no entry point of its own.",
     "tests/browser/otp-login.mjs": "Shared OTP sign-in fixtures imported by several journeys; no entry point of its own."
