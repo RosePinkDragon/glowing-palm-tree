@@ -794,6 +794,14 @@ step 5a. It is a required merge gate only once branch protection (#215) is confi
 
 ### Customer phone change (#45)
 
+In the apps this is **Change number** on Edit profile (both restaurants, customers
+only). The customer enters the new number; when the server answers
+`reauthentication_required` the screen first asks for a WhatsApp code to the
+current number (a fresh login), then sends the new number its code by itself.
+Resending waits 30 seconds on screen; a rate limit is explained as three codes in
+15 minutes. Cancel leaves the number unchanged and asks first only if something
+was typed.
+
 The customer signs in again with a code to the current number before calling
 `services.auth.startPhoneChange(newPhone)`. The Edge Function checks that the
 current session used OTP less than five minutes ago, the JWT phone still matches

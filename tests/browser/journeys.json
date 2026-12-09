@@ -44,6 +44,8 @@
     "inbox-leave": [
       "tests/browser/cart-undo204.mjs",
       "tests/browser/profile45.mjs",
+      "tests/browser/phone-change45.mjs",
+      "tests/browser/consent-cross-app45.mjs",
       "tests/browser/leave52.mjs",
       "tests/browser/otp50.mjs",
       "tests/browser/owner-otp50.mjs",

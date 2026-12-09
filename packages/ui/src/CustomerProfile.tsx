@@ -1,21 +1,18 @@
 import { useEffect, useRef, useState, type ComponentProps, type ComponentRef, type ReactNode } from 'react';
-import { AccessibilityInfo, findNodeHandle, Modal, Platform, ScrollView, Text, TextInput, View } from 'react-native';
+import { Modal, Pressable, ScrollView, Text, TextInput, View } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
-import { businesses } from '@market/core';
+import { businesses, normalizeIndianMobile } from '@market/core';
 import { MarketButton, MarketField, MarketStatus } from './components';
 import { sameIdentity } from './checkout-state';
 import { initialsOf, needsNameStep, profileFailure, validateProfileName, verifiedPhoneDisplay } from './profile-model';
 import { useMarketFonts, useMarketTheme } from './theme';
 import { DeleteAccount } from './DeleteAccount';
+import { focusNode, PhoneChange } from './PhoneChange';
+import { successNotice } from './phone-change-model';
 import type { useMarket } from './useMarket';
 
 type Market = ReturnType<typeof useMarket>;
 type Input = ComponentRef<typeof TextInput>;
-
-function focusNode(node: unknown) {
-  if (Platform.OS === 'web') (node as HTMLElement | null)?.focus?.();
-  else { const handle = findNodeHandle(node as never); if (handle != null) AccessibilityInfo.setAccessibilityFocus(handle); }
-}
 
 /**
  * The name form shared by Edit profile and the first-login name step. The text starts from `initial` once; later profile refreshes
@@ -64,6 +61,15 @@ export function CustomerProfile({ market, onDone, deletion, leave }: { market: M
   const saved = profile.profile?.fullName ?? '';
   const form = useNameForm(market, saved);
   const phone = verifiedPhoneDisplay(market.session?.user.phone);
+  // Change number (#45): only a customer session of the real backend, with a verified Indian mobile to prove first. The name typed above stays while it is open.
+  const canChangeNumber = market.services.mode === 'backend' && market.services.audience === 'customer' && !!market.session && !!normalizeIndianMobile(market.session.user.phone ?? '');
+  const [changing, setChanging] = useState(false), [changedNote, setChangedNote] = useState('');
+  const changeButton = useRef<ComponentRef<typeof Pressable>>(null);
+  useEffect(() => { setChanging(false); setChangedNote(''); }, [userId, market.identityVersion]);
+  const closeChange = (changed?: string) => {
+    setChanging(false); if (changed) setChangedNote(successNotice(changed));
+    setTimeout(() => focusNode(changeButton.current), 0);
+  };
   const other = Object.values(businesses).map(business => business.name).find(value => value !== restaurant) ?? restaurant;
   const initials = initialsOf(profile.profile?.fullName ?? '');
   const heading = fonts.heading ? { fontFamily: fonts.heading } : { fontWeight: '700' as const };
@@ -73,6 +79,7 @@ export function CustomerProfile({ market, onDone, deletion, leave }: { market: M
   const deleteRow = deletion && backend ? <>{leave}<DeleteAccount market={market} {...deletion} /></> : null;
   if (profile.status === 'idle' || profile.status === 'loading') return <View style={{ gap: 18 }}><MarketStatus kind="loading" title="Loading your profile" />{deleteRow}</View>;
   if (profile.status === 'error') return <View style={{ gap: 18 }}><MarketStatus kind="error" title="We couldn't load your profile" message="Check your connection, then try again." action={<MarketButton label="Retry" onPress={() => void profile.reload()} />} />{deleteRow}</View>;
+  if (changing && canChangeNumber) return <View style={{ gap: 18 }}><PhoneChange market={market} onClose={closeChange} /></View>;
   return <View style={{ gap: 18 }}>
     <View style={{ flexDirection: 'row', alignItems: 'center', gap: 14 }}>
       <View testID="profile-avatar" accessible={false} aria-hidden style={{ width: 60, height: 60, borderRadius: 30, backgroundColor: ammu ? colors.tint : colors.band, alignItems: 'center', justifyContent: 'center' }}><Text style={{ color: ammu ? colors.primary : colors.bandAccent, fontSize: 22, ...heading }}>{initials}</Text></View>
@@ -82,8 +89,10 @@ export function CustomerProfile({ market, onDone, deletion, leave }: { market: M
     <MarketField label="Mobile number" value={phone || 'Phone not added'} editable={false} />
     <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
       <Text style={{ color: colors.positive, fontSize: 14, fontWeight: '700' }}>{phone ? 'Verified' : ''}</Text>
-      <View accessibilityRole="button" accessibilityLabel="Change number, coming soon" accessibilityState={{ disabled: true }} aria-disabled style={{ minHeight: 44, justifyContent: 'center', opacity: 0.6, marginLeft: 'auto' }}><Text style={{ color: colors.muted, fontSize: 14 }}>Change number · coming soon</Text></View>
+      {canChangeNumber ? <Pressable ref={changeButton} accessibilityRole="button" accessibilityLabel="Change number" onPress={() => { setChangedNote(''); setChanging(true); }} style={{ minHeight: 44, justifyContent: 'center', marginLeft: 'auto' }}><Text style={{ color: colors.primary, fontSize: 15, textDecorationLine: 'underline', fontWeight: '700' }}>Change number</Text></Pressable> : null}
     </View>
+    {canChangeNumber ? <Text style={{ color: colors.muted, fontSize: 14, lineHeight: 21 }}>Changing it sends a new code to the new number.</Text> : null}
+    <View role="status" accessibilityLiveRegion="polite">{changedNote ? <Text style={{ color: colors.positive, fontSize: 15, fontWeight: '700' }}>{changedNote}</Text> : null}</View>
     <FailureText text={form.failure} node={form.alert} />
     <View role="status" accessibilityLiveRegion="polite">{form.saved ? <Text style={{ color: colors.positive, fontSize: 15, fontWeight: '700' }}>Your profile is saved.</Text> : null}</View>
     <MarketButton label={form.saving ? 'Saving…' : 'Save changes'} disabled={form.saving} onPress={() => void form.submit()} />

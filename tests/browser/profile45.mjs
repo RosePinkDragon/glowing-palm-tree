@@ -134,7 +134,7 @@ async function run(slug, brand) {
     await signOut(); await afterProfileRead(() => signIn(users[0]));
     assert.equal(await stepTitle().count(), 0, 'a saved name is never asked for again');
 
-    // 3. Edit profile: the saved name, the verified phone (read-only) and a Change number that is not available yet.
+    // 3. Edit profile: the saved name, the verified phone (read-only) and the Change number entry (the flow itself is phone-change45).
     await openEditProfile();
     await page.getByRole('heading', { name: 'Edit profile', exact: true }).first().waitFor().catch(() => {});
     await field('Full name').waitFor();
@@ -142,8 +142,8 @@ async function run(slug, brand) {
     const phone = field('Mobile number');
     assert.equal(await phone.inputValue(), '+91 98765 43210'); assert.equal(await phone.evaluate(node => node.readOnly || node.disabled), true, 'the verified phone cannot be edited here');
     await text('Verified').waitFor();
-    const change = visible(page.getByRole('button', { name: 'Change number, coming soon' })); await change.waitFor();
-    assert.equal(await change.getAttribute('aria-disabled'), 'true', 'Change number is shown as not available yet');
+    const change = visible(page.getByRole('button', { name: 'Change number', exact: true })); await change.waitFor();
+    assert.notEqual(await change.getAttribute('aria-disabled'), 'true', 'Change number is available (#45, C3)');
     await shot('edit-profile-390');
     // Validation first: nothing is sent, the error is shown and focus moves to the field.
     const before = profiles.writes.length;
