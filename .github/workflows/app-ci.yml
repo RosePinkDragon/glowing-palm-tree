@@ -120,6 +120,8 @@ jobs:
         run: npm run check:browser-journeys
       - name: Committed Supabase config is production-safe (#212)
         run: npm run check:hosted-auth
+      - name: Guard Supabase promotion paths
+        run: npm run check:supabase-push
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:
