@@ -30,8 +30,8 @@ for (const [brand, slug] of ['ammu-sammu', 'kokani-dine-inn'].entries()) {
   const server = await serveWeb(`apps/${slug}-customer/dist/web`);
   const business = { id: '39100000-0000-4000-8000-000000000001', slug, name, delivery_fee_paise: 3000, min_order_paise: 15000, is_demo: false, ordering_enabled: true, accepting_orders: true };
   const errors = [];
-  const open = async viewport => {
-    const context = await browser.newContext({ viewport, serviceWorkers: 'block' });
+  const open = async (viewport, touch = false) => {
+    const context = await browser.newContext({ viewport, serviceWorkers: 'block', ...(touch ? { hasTouch: true } : {}) });
     await context.routeWebSocket(/.*/, socket => socket.onMessage(message => {
       const data = JSON.parse(String(message)), array = Array.isArray(data);
       const [join, ref, topic, event, payload] = array ? data : [data.join_ref, data.ref, data.topic, data.event, data.payload];
@@ -64,7 +64,8 @@ for (const [brand, slug] of ['ammu-sammu', 'kokani-dine-inn'].entries()) {
     const own = phones[slug];
     for (const [label, viewport] of [['mobile-390x844', { width: 390, height: 844 }], ['desktop-1280x800', { width: 1280, height: 800 }]]) {
       contacts = { contact_phone: own.contact_phone, whatsapp_phone: own.whatsapp_phone, ordering_enabled: true };
-      const { context, page } = await open(viewport);
+      // Touch context: a desktop-width tablet still has the tel link. The fine-pointer text fallback is covered by dial202.mjs.
+      const { context, page } = await open(viewport, true);
       const strip = page.locator('#prefer-call');
       await strip.getByText('Prefer Call?', { exact: true }).waitFor();
       const call = strip.getByRole('link', { name: `Call ${name}`, exact: true }), chat = strip.getByRole('link', { name: `WhatsApp ${name}`, exact: true });
@@ -84,9 +85,9 @@ for (const [brand, slug] of ['ammu-sammu', 'kokani-dine-inn'].entries()) {
     // Phone only: no WhatsApp. Closed restaurant: still shown. No call number (or an invalid one, or WhatsApp only): hidden, no dead control.
     const hidden = async (value, why) => { contacts = value; const { context, page } = await open({ width: 390, height: 844 }); await page.locator('#regular-menu').waitFor(); assert.equal(await page.locator('#prefer-call').count(), 0, why); assert.equal(await page.getByText('Prefer Call?').count(), 0, why); await context.close(); };
     contacts = { contact_phone: own.contact_phone, whatsapp_phone: null };
-    { const { context, page } = await open({ width: 390, height: 844 }); await page.getByRole('link', { name: `Call ${name}`, exact: true }).waitFor(); assert.equal(await page.getByRole('link', { name: `WhatsApp ${name}`, exact: true }).count(), 0); await context.close(); }
+    { const { context, page } = await open({ width: 390, height: 844 }, true); await page.getByRole('link', { name: `Call ${name}`, exact: true }).waitFor(); assert.equal(await page.getByRole('link', { name: `WhatsApp ${name}`, exact: true }).count(), 0); await context.close(); }
     business.accepting_orders = false; contacts = { contact_phone: own.contact_phone, whatsapp_phone: own.whatsapp_phone };
-    { const { context, page } = await open({ width: 390, height: 844 }); await page.getByRole('link', { name: `Call ${name}`, exact: true }).waitFor(); await context.close(); }
+    { const { context, page } = await open({ width: 390, height: 844 }, true); await page.getByRole('link', { name: `Call ${name}`, exact: true }).waitFor(); await context.close(); }
     business.accepting_orders = true;
     await hidden({ contact_phone: null, whatsapp_phone: own.whatsapp_phone }, 'hidden without a call number');
     await hidden({ contact_phone: '12345', whatsapp_phone: null }, 'hidden for an invalid number');
