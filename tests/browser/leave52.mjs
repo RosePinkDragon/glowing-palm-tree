@@ -211,7 +211,7 @@ try {
       await shot('signed-out');
 
       // 6. Signing in again: Leave is not offered for the left restaurant, and checkout rejoins on request.
-      await otpSignIn(page, { email: 'leave@example.test' }); await page.goto(`${server.url}/profile`, { waitUntil: 'networkidle' }); await signedIn();
+      await otpSignIn(page, { email: 'leave@example.test' }); await page.waitForFunction(k => localStorage.getItem(k) !== null, sessionKey); /* verify finished: navigating earlier can cancel the session write under CI load */ await page.goto(`${server.url}/profile`, { waitUntil: 'networkidle' }); await signedIn();
       await page.waitForTimeout(400);
       assert.equal(await button(`Leave ${name}`).count(), 0, 'a left restaurant offers no Leave');
       await page.goto(server.url, { waitUntil: 'networkidle' });
