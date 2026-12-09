@@ -4,7 +4,7 @@ import { join, relative } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { freezeAttempt } from './checkout-state.ts';
-import { allowedOtherLiterals, checkAttempt, clearLocalUserData, keysFor, leaveWhileProcessingCopy, localDataKinds, signOutAnywayCopy, type AttemptCheck } from './local-data.ts';
+import { allowedOtherLiterals, checkAttempt, clearLocalUserData, clearPreviousAccount, keysFor, leaveWhileProcessingCopy, localDataKinds, signOutAnywayCopy, type AttemptCheck } from './local-data.ts';
 
 const u = 'user-1';
 const slugs = ['ammu-sammu', 'kokani-dine-inn'] as const;
@@ -48,6 +48,22 @@ test('every key a kind builds starts with its registered prefix', () => {
   for (const kind of localDataKinds) for (const slug of slugs) for (const key of kind.keys(slug, u)) assert.ok(key.startsWith(kind.prefix), `${kind.id}: ${key}`);
 });
 
+
+test('a different account signing in clears the previous account, but never what already belongs to the new one (a repeated or torn-down run is safe)', async () => {
+  const memory = (initial: Record<string, string>) => { const data = { ...initial }; return { data, getItem: async (key: string) => data[key] ?? null, removeItem: async (key: string) => { delete data[key]; } }; };
+  const cart = (ownerId: string | null) => JSON.stringify({ version: 1, revision: 1, businessId: 'ammu-sammu', ownerId, lines: [] });
+  const attempt = (userId: string) => JSON.stringify({ userId });
+  const consent = 'market:preferences:v2:ammu-sammu:customer:user-1';
+  const previous = memory({ 'market:cart:ammu-sammu': cart('user-1'), 'market:checkout:ammu-sammu': attempt('user-1'), 'market:own-name:user-1': 'A', [consent]: '{}' });
+  assert.deepEqual(await clearPreviousAccount(previous, 'ammu-sammu', 'user-1', 'user-2'), []);
+  assert.deepEqual(Object.keys(previous.data), [consent], 'the previous account\'s cart, attempt and name go; its consent stays');
+  const started = memory({ 'market:cart:ammu-sammu': cart('user-2'), 'market:checkout:ammu-sammu': attempt('user-2'), 'market:own-name:user-1': 'A' });
+  await clearPreviousAccount(started, 'ammu-sammu', 'user-1', 'user-2');
+  assert.deepEqual(Object.keys(started.data).sort(), ['market:cart:ammu-sammu', 'market:checkout:ammu-sammu'], 'the new account\'s own cart and attempt survive a late or repeated clean-up');
+  const ownerless = memory({ 'market:cart:ammu-sammu': cart(null) });
+  await clearPreviousAccount(ownerless, 'ammu-sammu', 'user-1', 'user-2');
+  assert.deepEqual(Object.keys(ownerless.data), ['market:cart:ammu-sammu'], 'an ownerless cart is nobody\'s');
+});
 
 const attempt = freezeAttempt({ businessId: 'ammu-sammu', userId: u, idempotencyKey: '11111111-1111-4111-8111-111111111111', lines: [], pricing: { lines: [], delivery_fee_paise: 0, min_order_paise: 0, subtotal_paise: 0, total_paise: 0 }, delivery: { name: 'A', phone: '9' }, savedAddress: { id: 'a', version: 1 }, location: null });
 const check = (over: Partial<AttemptCheck> & { stored?: string | null } = {}) => {

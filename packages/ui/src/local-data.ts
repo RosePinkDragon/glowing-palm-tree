@@ -78,6 +78,26 @@ export async function clearLocalUserData(storage: LocalDataStorage, scope: Local
   return failed;
 }
 
+export interface ReadWriteStorage extends LocalDataStorage { getItem(key: string): Promise<string | null> }
+const ownerOf = (raw: string | null, field: 'ownerId' | 'userId'): string | null | undefined => { try { const value = JSON.parse(raw ?? 'null'); return value && typeof value === 'object' ? (value[field] ?? null) : undefined; } catch { return undefined; } };
+/**
+ * A different account has signed in after a login expiry: clear the previous account's personal data (sign-out scope, consent kept). The device-wide cart and
+ * attempt are removed only when they still belong to the previous account, so a run that is torn down and repeated later, or a new account that has already
+ * started a cart or an order, never loses its own. Run this BEFORE recording the new account as the last one: a failure then leaves it to be retried.
+ */
+export async function clearPreviousAccount(storage: ReadWriteStorage, slug: BusinessSlug, previousUserId: string, currentUserId: string): Promise<string[]> {
+  const keep = new Set<string>();
+  const cart = cartKey(slug), attempt = attemptKey(slug);
+  try { const owner = ownerOf(await storage.getItem(cart), 'ownerId'); if (owner === currentUserId || owner === null) keep.add(cart); } catch { keep.add(cart); }
+  try { if (ownerOf(await storage.getItem(attempt), 'userId') === currentUserId) keep.add(attempt); } catch { keep.add(attempt); }
+  const failed: string[] = [];
+  for (const key of keysFor({ kind: 'sign-out', slug, userId: previousUserId })) {
+    if (keep.has(key)) continue;
+    try { await storage.removeItem(key); } catch { failed.push(key); }
+  }
+  return failed;
+}
+
 // #247: before sign-out or leave, an order attempt that was not confirmed is looked up on the server, read-only. Nothing is ever placed here.
 /** The owner-approved offline wording (1 Dec). It is the whole question: the dialog has no separate body. */
 export const signOutAnywayCopy = {

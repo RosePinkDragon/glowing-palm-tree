@@ -43,7 +43,7 @@ try {
     const newScenario = async () => {
       const context = await browser.newContext({ viewport: { width: 390, height: 844 }, serviceWorkers: 'block', permissions: ['geolocation'], geolocation: { ...HOME, accuracy: 12 } });
       const errors = [], orders = [];
-      const fixture = { rows: seed(), mode: 'placed', placed: null, logouts: 0, offline: false, lookups: [], account: { user, session } };
+      const fixture = { rows: seed(), mode: 'placed', placed: null, logouts: 0, offline: false, lookups: [], account: { user, session }, tokenMode: 'ok' };
       // Seeded once per tab (window.name survives a reload; the blank first page cannot hold storage), so a reload after sign-out really starts signed out.
       await context.addInitScript(({ values }) => { if (!location.protocol.startsWith('http') || window.name === 'seeded247') return; window.name = 'seeded247'; for (const [key, value] of Object.entries(values)) localStorage.setItem(key, value); },
         { values: { [sessionKey]: JSON.stringify(session), [ownNameKey]: 'Rohan Sawant', [consentKey]: consentValue } });
@@ -60,7 +60,7 @@ try {
         if (fixture.offline) return route.abort('internetdisconnected'); // blocked network: routed responses would otherwise still arrive
         const json = (value, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(value) });
         const method = request.method();
-        if (url.pathname === '/auth/v1/token') return json(fixture.account.session);
+        if (url.pathname === '/auth/v1/token') return fixture.tokenMode === 'expired' ? json({ code: 'refresh_token_not_found', error: 'invalid_grant', error_description: 'Invalid Refresh Token: Refresh Token Not Found' }, 400) : json(fixture.account.session);
         if (url.pathname === '/auth/v1/user') return json(fixture.account.user);
         if (url.pathname === '/auth/v1/logout') { fixture.logouts++; return route.fulfill({ status: 204 }); }
         if (url.pathname === '/rest/v1/businesses') return json(business);
@@ -200,6 +200,24 @@ try {
         await s.lostAttempt();
         await s.page.reload({ waitUntil: 'networkidle' });
         assert.ok((await snapshot(s)).personalKeys.includes(`market:checkout:${slug}`), 'the same person signing in again keeps the pending attempt');
+        // The login expires: the refresh is refused (400), so the app is signed out by the server's side, with nothing cleaned.
+        s.fixture.tokenMode = 'expired';
+        await s.page.evaluate(key => { const value = JSON.parse(localStorage.getItem(key)); value.expires_at = Math.floor(Date.now() / 1000) - 60; localStorage.setItem(key, JSON.stringify(value)); }, sessionKey);
+        await s.page.reload({ waitUntil: 'networkidle' });
+        await s.page.waitForFunction(key => !localStorage.getItem(key), sessionKey);
+        const expired = await snapshot(s);
+        console.log(`${slug} after the login expired, personal keys: ${expired.personalKeys.join(', ')}`);
+        for (const key of [`market:checkout:${slug}`, ownNameKey, lastUserKey]) assert.ok(expired.personalKeys.includes(key), `the login expiry is not a sign-out: ${key} is kept for the same person`);
+        assert.equal(expired.dump.local[lastUserKey], userId, 'the last account is still the first one');
+        s.fixture.tokenMode = 'ok';
+        // The same person signs back in: the attempt and the name are still there and nothing is cleared. (The cart record: see the note in the report; it is logged, not asserted, because the cart store replaces an owned cart with an empty guest one when the page loads signed out.)
+        console.log(`${slug} cart record after the login expired: ${expired.dump.local[`market:cart:${slug}`] ?? 'none'}`);
+        await s.page.evaluate(([key, value]) => localStorage.setItem(key, value), [sessionKey, JSON.stringify(session)]);
+        await s.page.reload({ waitUntil: 'networkidle' });
+        await s.page.waitForFunction(key => !!localStorage.getItem(key), sessionKey);
+        const again = await snapshot(s);
+        for (const key of [`market:checkout:${slug}`, ownNameKey, lastUserKey]) assert.ok(again.personalKeys.includes(key), `the same account signing back in keeps ${key}`);
+        assert.equal(again.dump.local[lastUserKey], userId);
         const userB = { ...user, id: '48400000-0000-4000-8000-0000000000b2', email: 'second@example.test' };
         const sessionB = { ...session, access_token: `${part({ alg: 'HS256' })}.${part({ sub: userB.id, aud: 'authenticated', role: 'authenticated', session_id: userB.id, exp: Math.floor(Date.now() / 1000) + 3600 })}.fixture`, refresh_token: 'checkout-fixture-b', user: userB };
         s.fixture.account = { user: userB, session: sessionB };

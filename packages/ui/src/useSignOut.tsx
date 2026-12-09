@@ -6,7 +6,7 @@ import type { BusinessSlug } from '@market/core';
 import { MarketButton } from './components';
 import { AccessiblePanel, capturePanelFocus, restorePanelFocus } from './AccessiblePanel';
 import { attemptKey, sameIdentity } from './checkout-state';
-import { checkAttempt, clearLocalUserData, lastUserKey, signOutAnywayCopy, type AttemptCheckResult } from './local-data';
+import { checkAttempt, clearLocalUserData, clearPreviousAccount, lastUserKey, signOutAnywayCopy, type AttemptCheckResult } from './local-data';
 import type { useMarket } from './useMarket';
 
 type Market = ReturnType<typeof useMarket>;
@@ -37,7 +37,7 @@ export function useAccountSwitchCleanup(userId: string | null, authReady: boolea
       try {
         const previous = await AsyncStorage.getItem(lastUserKey(businessId));
         if (!active) return;
-        if (previous && previous !== userId) await clearLocalUserData(AsyncStorage, { kind: 'sign-out', slug: businessId, userId: previous });
+        if (previous && previous !== userId && (await clearPreviousAccount(AsyncStorage, businessId, previous, userId)).length) return; // retried at the next sign-in
         if (active && previous !== userId) await AsyncStorage.setItem(lastUserKey(businessId), userId);
       } catch { /* a blocked storage must never stop signing in; the next sign-in tries again */ }
     })();
