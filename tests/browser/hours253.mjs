@@ -55,7 +55,6 @@ try {
           case '/rest/v1/menu_categories': return json([{ id: item.category_id, name: 'Meals', sort_order: 0 }]);
           case '/rest/v1/customer_businesses': return json([]);
           case '/rest/v1/rpc/list_active_offers': return json([]);
-          case '/rest/v1/rpc/customer_notification_unread_count': return json(0);
           case '/rest/v1/rpc/quote_order': state.quotes++; return state.outside ? json(outsideError, 409) : json({ outcome: 'quoted', pricing: null, offer_error: null, nudge: null });
           case '/rest/v1/rpc/list_addresses': return json([{ id: '25400000-0000-4000-8000-000000000001', label: 'home', custom_label: null, house: 'Flat 3', street_area: 'Bharne Naka', landmark: null, latitude: 0.5, longitude: 0.5, location_source: 'pin', version: 1, updated_at: '2026-12-01T10:00:00Z', in_area: true, distance_m: 1200 }]);
           case '/rest/v1/orders': return json(url.searchParams.has('id') ? state.order ?? historical : [state.order ?? historical]);

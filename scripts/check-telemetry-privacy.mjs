@@ -238,7 +238,6 @@ try {
         case '/rest/v1/menu_items': return json([item]);
         case '/rest/v1/customer_businesses': return json([]);
         case '/rest/v1/profiles': return profilesUnavailable(route);
-        case '/rest/v1/rpc/customer_notification_unread_count': return json(0);
         case '/rest/v1/rpc/list_addresses': return json([address]);
         case '/rest/v1/orders': return json(url.searchParams.has('id') ? placed : placed ? [placed] : []);
         case '/rest/v1/rpc/place_order': {

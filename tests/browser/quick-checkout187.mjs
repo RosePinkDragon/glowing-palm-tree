@@ -51,7 +51,6 @@ async function run(slug, brand, { demo = false } = {}) {
     const offerMock = offerRpcMock(url, json); if (offerMock) return offerMock;
     if (url.pathname === '/rest/v1/rpc/list_addresses') return listFails ? json({ code: 'XX000', message: 'fixture address failure', details: null, hint: null }, 500) : json(rows[who] ?? []);
     if (url.pathname === '/rest/v1/customer_addresses' && request.method() === 'POST') { const row = addressRow(newId, { ...request.postDataJSON(), distance_m: 900 }); rows[who].push(row); return json({ id: newId, version: 1 }, 201); }
-    if (url.pathname === '/rest/v1/rpc/customer_notification_unread_count') return json(0);
     if (url.pathname === '/rest/v1/customer_businesses') return json([]);
     if (url.pathname === '/rest/v1/profiles') return profilesUnavailable(route); // before the first sign-in; afterwards the page-level fixture answers
     if (url.pathname === '/rest/v1/rpc/place_order') {

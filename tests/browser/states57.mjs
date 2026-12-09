@@ -51,7 +51,6 @@ try {
       if (url.pathname === '/rest/v1/menu_categories') return json([meals, drinks]);
       if (url.pathname === '/rest/v1/orders') return json(state.orders);
       if (url.pathname === '/rest/v1/rpc/list_addresses') return json(state.addresses);
-      if (url.pathname === '/rest/v1/rpc/customer_notification_unread_count') return json(0);
       if (url.pathname === '/rest/v1/customer_businesses') return json([]);
       if (url.pathname === '/rest/v1/rpc/place_order') { orderCalls.push(request.postDataJSON()); return json({ code: 'PT500', message: 'must never be called' }, 500); }
       if (url.pathname === '/rest/v1/profiles') return profilesUnavailable(route); // the drawer reads the profile (#45): unavailable here

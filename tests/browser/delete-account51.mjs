@@ -58,7 +58,6 @@ async function run(slug, brand) {
       if (url.searchParams.has('id')) return json(fixture.active.find(row => url.searchParams.get('id') === `eq.${row.id}`) ?? null);
       return json(url.searchParams.get('status')?.startsWith('in.') ? fixture.active : []);
     }
-    if (url.pathname === '/rest/v1/rpc/customer_notification_unread_count') return json(0);
     if (url.pathname === '/rest/v1/customer_businesses') { fixture.linkReads++; return fixture.linksFail ? json({ message: 'boom' }, 500) : json(fixture.links); }
     if (url.pathname === '/rest/v1/rpc/request_account_deletion') {
       rpc.calls.push({ who, body: request.postData() });

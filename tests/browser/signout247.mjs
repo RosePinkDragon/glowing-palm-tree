@@ -72,7 +72,6 @@ try {
         }
         if (url.pathname === '/rest/v1/orders') return json(url.searchParams.has('id') ? fixture.placed : fixture.placed ? [fixture.placed] : []);
         const offerMock = offerRpcMock(url, json); if (offerMock) return offerMock;
-        if (url.pathname === '/rest/v1/rpc/customer_notification_unread_count') return json(0);
         if (url.pathname === '/rest/v1/rpc/list_addresses') return json(fixture.rows);
         if (url.pathname === '/rest/v1/rpc/place_order') {
           const body = request.postDataJSON(); orders.push(body);

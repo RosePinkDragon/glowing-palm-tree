@@ -468,7 +468,6 @@ try {
           return json(result.slice(0, Number(url.searchParams.get('limit'))));
         }
         if (url.pathname === '/rest/v1/customer_businesses') return json([]);
-        if (url.pathname === '/rest/v1/rpc/customer_notification_unread_count') return json(0); // inbox badge (#55)
         if (url.pathname === '/rest/v1/profiles') return json({ code: 'XX000', message: 'fixture profile unavailable', details: null, hint: null }, 503); // #45: this journey is not about profiles
         throw new Error(`Unexpected account request ${url.pathname}`);
       });
