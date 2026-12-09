@@ -107,7 +107,7 @@ export function CustomerNavigation({ market, render, controls, firstAddressLeave
   const linking = {
     prefixes: [Linking.createURL('/')],
     // The notifications list is gone; an old link to it opens the menu instead of the not-found page.
-    getStateFromPath: ((path, options) => getStateFromPath(/^\/notifications\/?(?:[?#].*)?$/.test(path) ? '/' : path, options)) as typeof getStateFromPath,
+    getStateFromPath: ((path, options) => getStateFromPath(/^\/*notifications\/*(?:[?#].*)?$/.test(path) ? '/' : path, options)) as typeof getStateFromPath,
     config: { initialRouteName: 'Menu' as const, screens: { Menu: '', Cart: 'cart', Orders: 'orders', Order: 'orders/:id', Account: 'account', Help: 'help', Privacy: 'privacy', Terms: 'terms', Profile: 'profile', Addresses: 'addresses', DeleteAccount: 'delete-account', Login: 'login', NotFound: '*' } }
   };
   return <SafeAreaProvider><Content.Provider value={{ market, render, deliveryLine, welcome, address: openAddress, account: <AccountControl onDark={statusHeader === 'band'} onPress={openAccount} /> }}>
