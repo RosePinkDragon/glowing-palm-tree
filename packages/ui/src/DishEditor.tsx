@@ -15,6 +15,7 @@ import { parseRupees, rupeesInput } from './admin-model';
 import { AccessiblePanel, capturePanelFocus, restorePanelFocus } from './AccessiblePanel';
 import { dishIsDirty } from './discard-model';
 import { useDiscardGuard } from './DiscardGuard';
+import { preparePhotoForUpload } from './photo-compress';
 
 const message = (error: unknown) => error instanceof Error ? error.message : 'Please try again.';
 const focusById = (id: string) => { if (Platform.OS === 'web' && typeof document !== 'undefined') setTimeout(() => document.getElementById(id)?.focus(), 0); };
@@ -227,7 +228,8 @@ function MenuPhotoEditor({ item: currentItem, services, onSaved, onClose }: {
         if (!selected) throw new Error('Choose a photo first.');
         if (Platform.OS === 'web') {
           if (!selected.file) throw new Error('Choose this photo again.');
-          bytes = await selected.file.arrayBuffer();
+          // Large phone photos are shrunk on the device first (#310); a failed re-encode throws and nothing is uploaded.
+          bytes = await preparePhotoForUpload(selected.file);
         } else {
           const { File } = await import('expo-file-system');
           bytes = await new File(selected.uri).arrayBuffer();
