@@ -56,6 +56,7 @@
     ]
   },
   "helpers": {
+    "tests/browser/clock-offset.mjs": "Clock-independence harness (#134): preloaded by scripts/browser-journeys.mjs when BROWSER_CLOCK_OFFSET_DAYS is set to move every browser context's clock later; no entry point of its own.",
     "tests/browser/drawer.mjs": "Shared account-drawer helpers (openDrawerOn, settleControl, openAccountSettings) imported by account, cart, delete-account51, profile45 and smoke so Log out / Account options clicks wait for the slide-in to finish (#304); no entry point of its own.",
     "tests/browser/dish-sheet.mjs": "Shared dish-sheet assertions imported by dish-title203, kokani39, menu39 and photos; no entry point of its own.",
     "tests/browser/offer-mocks.mjs": "Shared offer RPC fixture imported by several journeys; no entry point of its own.",

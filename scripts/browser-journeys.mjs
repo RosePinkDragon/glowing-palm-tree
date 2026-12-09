@@ -116,7 +116,9 @@ export function runShard(shard, { root, manifest = loadManifest(root), run = def
 }
 
 function defaultRun(entry, root) {
-  return spawnSync(process.execPath, [entry.script, ...entry.args], { cwd: root, stdio: 'inherit', env: { ...process.env, ...entry.env } });
+  // BROWSER_CLOCK_OFFSET_DAYS=<n> shifts every browser context's clock n days later (#134); see tests/browser/README.md.
+  const offset = Number(process.env.BROWSER_CLOCK_OFFSET_DAYS ?? 0) ? ['--import', `./${journeyDirectory}/clock-offset.mjs`] : [];
+  return spawnSync(process.execPath, [...offset, entry.script, ...entry.args], { cwd: root, stdio: 'inherit', env: { ...process.env, ...entry.env } });
 }
 
 function writeReport(shard, outcome, root) {
