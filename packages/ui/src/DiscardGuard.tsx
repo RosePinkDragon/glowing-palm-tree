@@ -14,21 +14,27 @@ const keepId = 'discard-keep-editing';
  * press asks instead of leaving) and the Android hardware Back button. iOS swipe-back cannot be intercepted here;
  * each screen's own Back/close control is covered everywhere.
  */
-export function useDiscardGuard(dirty: boolean, onLeave: () => void, locked = false): { requestLeave: () => void; confirm: ReactElement | null } {
+export function useDiscardGuard(dirty: boolean, onLeave: () => void, locked = false, interceptBack = true): { requestLeave: () => void; requestLeaveTo: (action: () => void, fallbackFocus?: HTMLElement | null) => void; confirm: ReactElement | null } {
   const [asking, setAsking] = useState(false);
   const dirtyRef = useRef(dirty), leaveRef = useRef(onLeave), askingRef = useRef(false), lockedRef = useRef(locked);
-  const trigger = useRef<HTMLElement | null>(null);
+  const pendingLeave = useRef<(() => void) | null>(null);
+  const trigger = useRef<HTMLElement | null>(null), fallback = useRef<HTMLElement | null>(null);
   const entry = useRef(false), unwinding = useRef<Promise<void> | null>(null);
   dirtyRef.current = dirty; leaveRef.current = onLeave; lockedRef.current = locked;
 
   // While a save is in flight every leave request is ignored, like the screens' disabled close buttons.
-  const ask = useCallback(() => {
+  const ask = useCallback((action?: () => void, fallbackFocus?: HTMLElement | null) => {
     if (askingRef.current || lockedRef.current) return;
+    pendingLeave.current = action ?? null; fallback.current = fallbackFocus ?? null;
     trigger.current = capturePanelFocus(); askingRef.current = true; setAsking(true);
   }, []);
-  const requestLeave = useCallback(() => { if (lockedRef.current) return; if (dirtyRef.current) ask(); else leaveRef.current(); }, [ask]);
-  const keep = useCallback(() => { askingRef.current = false; setAsking(false); restorePanelFocus(trigger.current); }, []);
-  const discard = useCallback(() => { askingRef.current = false; setAsking(false); leaveRef.current(); }, []);
+  const requestLeaveTo = useCallback((action: () => void, fallbackFocus?: HTMLElement | null) => { if (lockedRef.current || askingRef.current) return; if (dirtyRef.current) ask(action, fallbackFocus); else action(); }, [ask]);
+  const requestLeave = useCallback(() => requestLeaveTo(() => leaveRef.current()), [requestLeaveTo]);
+  const keep = useCallback(() => { pendingLeave.current = null; askingRef.current = false; setAsking(false); restorePanelFocus(trigger.current?.isConnected ? trigger.current : fallback.current); }, []);
+  const discard = useCallback(() => {
+    const action = pendingLeave.current ?? leaveRef.current;
+    pendingLeave.current = null; askingRef.current = false; setAsking(false); action();
+  }, []);
 
   // Page reload or close (web).
   useEffect(() => {
@@ -41,7 +47,7 @@ export function useDiscardGuard(dirty: boolean, onLeave: () => void, locked = fa
   // Browser Back (web): our history entry exists only while dirty. A Back press pops it; we ask, and put the entry
   // back whenever the form stays (Keep editing, a second Back while asking, or a save in flight), so the next Back asks again.
   useEffect(() => {
-    if (Platform.OS !== 'web' || !dirty) return;
+    if (Platform.OS !== 'web' || !dirty || !interceptBack) return;
     let cancelled = false;
     const push = () => { window.history.pushState({ discardGuard: true }, ''); entry.current = true; };
     const onPop = () => {
@@ -69,16 +75,16 @@ export function useDiscardGuard(dirty: boolean, onLeave: () => void, locked = fa
         unwinding.current = done; window.history.back();
       } else entry.current = false;
     };
-  }, [dirty, ask]);
+  }, [dirty, interceptBack, ask]);
 
   // Android hardware Back.
   useEffect(() => {
-    if (Platform.OS === 'web' || !dirty) return;
+    if (Platform.OS === 'web' || !dirty || !interceptBack) return;
     const subscription = BackHandler.addEventListener('hardwareBackPress', () => { ask(); return true; });
     return () => subscription.remove();
-  }, [dirty, ask]);
+  }, [dirty, interceptBack, ask]);
 
-  return { requestLeave, confirm: asking ? <DiscardConfirm onKeep={keep} onDiscard={discard} /> : null };
+  return { requestLeave, requestLeaveTo, confirm: asking ? <DiscardConfirm onKeep={keep} onDiscard={discard} /> : null };
 }
 
 /** The confirmation. Keep editing is the safe default: it takes focus first, and Escape and the Android back button also choose it. */

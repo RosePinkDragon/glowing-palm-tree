@@ -11,6 +11,7 @@ import { useMarketFonts, useMarketTheme } from './theme';
 import { CustomerTopBar } from './CustomerBrand';
 import { OfflineBar } from './StateScreen';
 import type { useMarket } from './useMarket';
+import type { FirstAddressLeave } from './AddressForm';
 import type { ReorderAction } from './CustomerOrders';
 
 export type CustomerScreen = 'Menu' | 'Cart' | 'Orders' | 'Order' | 'Account' | 'Login' | 'Help' | 'Privacy' | 'Terms' | 'Profile' | 'Addresses' | 'Notifications' | 'DeleteAccount';
@@ -62,7 +63,7 @@ function AccountControl({ onPress, onDark = false }: { onPress: (node: Component
   return <Pressable ref={button} accessibilityRole="button" accessibilityLabel="Account" onPress={() => onPress(button.current)} style={{ minHeight: 48, paddingHorizontal: 18, justifyContent: 'center' }}><Text style={{ color: onDark ? '#FFFFFF' : colors.primary, ...(fonts.bodyBold ? { fontFamily: fonts.bodyBold } : { fontWeight: '700' as const }) }}>Account</Text></Pressable>;
 }
 
-export function CustomerNavigation({ market, render, controls, cartCount, signOut, onReorder, reorderOpen, deliveryLine, welcome, offline = false }: { offline?: boolean; market: Market; render: (page: CustomerScreen, id?: string) => ReactNode; controls: RefObject<Controls | null>; cartCount: number; signOut: () => Promise<void>; onReorder: ReorderAction; reorderOpen: boolean; deliveryLine: string; welcome: ReactNode }) {
+export function CustomerNavigation({ market, render, controls, firstAddressLeave, cartCount, signOut, onReorder, reorderOpen, deliveryLine, welcome, offline = false }: { offline?: boolean; market: Market; render: (page: CustomerScreen, id?: string) => ReactNode; controls: RefObject<Controls | null>; firstAddressLeave: FirstAddressLeave; cartCount: number; signOut: () => Promise<void>; onReorder: ReorderAction; reorderOpen: boolean; deliveryLine: string; welcome: ReactNode }) {
   const navigation = useNavigationContainerRef<Routes>();
   const { colors, name, statusHeader } = useMarketTheme();
   const fonts = useMarketFonts();
@@ -73,7 +74,17 @@ export function CustomerNavigation({ market, render, controls, cartCount, signOu
   const closeDrawer = (restore = true) => { setDrawer(false); if (!restore) return; if (Platform.OS === 'web') restorePanelFocus(opener.current); else setTimeout(() => { const handle = findNodeHandle(nativeOpener.current); if (handle != null) AccessibilityInfo.setAccessibilityFocus(handle); }, 0); };
   useEffect(() => { setDrawer(false); }, [market.identityVersion]);
   controls.current = {
-    go(path) { setDrawer(false); if (navigation.isReady()) { const next = destination(path); const existing = navigation.getRootState()?.routes.some(route => route.name === next.name && (next.name !== 'Order' || (route.params as { id?: string } | undefined)?.id === (next.params as { id?: string } | undefined)?.id)); navigation.dispatch(existing ? StackActions.popTo(next.name, next.params) : CommonActions.navigate(next.name, next.params)); } },
+    go(path) {
+      if (!navigation.isReady()) return;
+      const next = destination(path);
+      const go = () => {
+        setDrawer(false);
+        const existing = navigation.getRootState()?.routes.some(route => route.name === next.name && (next.name !== 'Order' || (route.params as { id?: string } | undefined)?.id === (next.params as { id?: string } | undefined)?.id));
+        navigation.dispatch(existing ? StackActions.popTo(next.name, next.params) : CommonActions.navigate(next.name, next.params));
+      };
+      const leave = firstAddressLeave.current;
+      if (next.name !== 'Cart' && leave) leave(go, drawer ? opener.current : null); else go();
+    },
     login(next) { if (navigation.isReady()) navigation.navigate('Login', { next }); }
   };
   useEffect(() => {
@@ -109,6 +120,11 @@ export function CustomerNavigation({ market, render, controls, cartCount, signOu
     </NavigationContainer>
     {cartCount && !onCart ? <View style={{ padding: 12, backgroundColor: colors.surface, borderTopWidth: 1, borderColor: colors.border }}><MarketButton label={`Cart (${cartCount}) · View cart`} onPress={() => controls.current?.go('/cart')} /></View> : null}
     </View>
-    <AccountDrawer open={drawer} close={closeDrawer} market={market} go={path => controls.current?.go(path)} signOut={signOut} onReorder={onReorder} covered={reorderOpen} />
+    <AccountDrawer open={drawer} close={closeDrawer} market={market} go={path => controls.current?.go(path)} signOut={signOut} requestSignOut={action => {
+      const leave = firstAddressLeave.current;
+      if (!leave) { action(); return; }
+      setDrawer(false);
+      leave(() => { setDrawer(true); action(); }, opener.current);
+    }} onReorder={onReorder} covered={reorderOpen} />
   </Content.Provider></SafeAreaProvider>;
 }

@@ -1477,7 +1477,9 @@ export function createMarketServices(options: ServiceOptions) {
     fail(error, 'Could not delete category');
     if (!data) throw new ServiceError('NOT_FOUND', 'Category was not found. Reload the menu and try again.');
   };
-  const saveMenuItem = async (input: SaveMenuItemInput): Promise<MenuItem> => {
+  // Match the fields the editor can overwrite in the same statement as the update.
+  // The photo has its own conditional write and is outside this patch.
+  const saveMenuItem = async (input: SaveMenuItemInput, expected?: MenuItem): Promise<MenuItem> => {
     if (typeof input.name !== 'string' || !input.name.trim() || input.name.trim().length > 100 ||
         typeof input.categoryId !== 'string' || !input.categoryId.trim() ||
         typeof input.description !== 'string' || input.description.length > 1000 ||
@@ -1492,13 +1494,22 @@ export function createMarketServices(options: ServiceOptions) {
     }
     const db = requireClient(); const business = await requireAdminBusiness();
     const values = { diet: input.diet, name: input.name.trim(), description: input.description.trim(), category_id: input.categoryId, price_paise: input.pricePaise, available: input.isAvailable, is_demo: input.isDemo, is_featured: input.isFeatured, sort_order: input.sortOrder };
-    const query = input.id === undefined
+    let query = input.id === undefined
       ? db.from('menu_items').insert({ ...values, business_id: business.id })
       : db.from('menu_items').update(values).eq('id', input.id).eq('business_id', business.id);
-    const { data, error } = await query.select(menuSelect).single();
+    if (expected) {
+      query = query.eq('name', expected.name).eq('category_id', expected.categoryId).eq('price_paise', expected.pricePaise)
+        .eq('available', expected.isAvailable).eq('is_demo', expected.isDemo).eq('is_featured', expected.isFeatured).eq('sort_order', expected.sortOrder);
+      query = expected.diet == null ? query.is('diet', null) : query.eq('diet', expected.diet);
+      // mapMenu presents a legacy NULL description as the empty string.
+      query = expected.description === '' ? query.or('description.is.null,description.eq.""') : query.eq('description', expected.description);
+    }
+    const result = query.select(menuSelect);
+    const { data, error } = await (expected ? result.maybeSingle() : result.single());
     inactiveSessionError(error);
     if (error?.code === '23503') throw new ServiceError('CATEGORY_MISSING', 'This category is no longer available. Reload the menu and choose a category.', error);
     fail(error, 'Could not save menu item');
+    if (!data && expected) throw new ServiceError('MENU_CHANGED', 'Another owner saved changes. Reload to see the latest.');
     if (!data) throw new ServiceError('NOT_FOUND', 'Menu item was not found in this business.');
     return mapMenu(data as MenuRow, slug, photoBase);
   };

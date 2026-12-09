@@ -4,7 +4,7 @@ import { MarketSwitch } from './MarketSwitch';
 import { MarketGroup, MarketRow } from './MarketList';
 import { getDocumentAsync, type DocumentPickerAsset } from 'expo-document-picker';
 import { dietLabels, type Diet, type MenuItem } from '@market/core';
-import type { MenuCategory, MarketServices } from '@market/services';
+import { ServiceError, type MenuCategory, type MarketServices } from '@market/services';
 import { MarketButton, MarketStatus, MarketText } from './components';
 import { MarketPill } from './MarketChips';
 import { MarketIcon } from './MarketIcons';
@@ -39,6 +39,7 @@ export function DishEditor({ item, items, categories, services, onClose, onSaved
   const [validation, setValidation] = useState(false);
   const [busy, setBusy] = useState<'save' | 'delete' | null>(null);
   const [error, setError] = useState('');
+  const [conflict, setConflict] = useState(false);
   const [deleteError, setDeleteError] = useState('');
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [photoOpen, setPhotoOpen] = useState(false);
@@ -46,22 +47,26 @@ export function DishEditor({ item, items, categories, services, onClose, onSaved
   const [note, setNote] = useState('');
   const [failedPhoto, setFailedPhoto] = useState<string | null>(null);
   const trigger = useRef<HTMLElement | null>(null);
-  // The list reloads after photo changes and reorders; always act on the newest copy.
+  const [openedItem] = useState(item);
+  // The photo and delete controls use the latest list copy. Dish saves compare against the opened snapshot.
   const latest = item ? items.find(entry => entry.id === item.id) ?? item : undefined;
   const errors = dishDraftErrors(draft, categories.map(category => category.id), parseRupees(draft.price));
   const shown: DishDraftErrors = validation ? errors : {};
   const set = (changes: Partial<DishDraft>) => setDraft(current => ({ ...current, ...changes }));
   const category = categories.find(entry => entry.id === draft.categoryId);
   const save = async (next: DishDraft = draft) => {
-    if (busy) return;
+    if (busy || conflict) return;
     const invalid = (Object.keys(fieldIds) as (keyof DishDraftErrors)[]).find(key => errors[key]);
     if (invalid) { setValidation(true); focusById(fieldIds[invalid]); return; }
     setBusy('save'); setError(''); setNote('');
     try {
-      await services.saveMenuItem({ id: draft.id, name: draft.name.trim(), description: draft.description.trim(), categoryId: draft.categoryId, pricePaise: parseRupees(draft.price)!, diet: next.diet, isAvailable: next.isAvailable, isFeatured: next.isFeatured, isDemo: next.isDemo, sortOrder: dishSortOrder(items, draft.categoryId, latest) });
+      await services.saveMenuItem({ id: draft.id, name: draft.name.trim(), description: draft.description.trim(), categoryId: draft.categoryId, pricePaise: parseRupees(draft.price)!, diet: next.diet, isAvailable: next.isAvailable, isFeatured: next.isFeatured, isDemo: next.isDemo, sortOrder: dishSortOrder(items, draft.categoryId, openedItem) }, openedItem);
       setBaseline(next); setDraft(next);
       await onSaved(next.id ? 'Dish saved.' : 'Dish added. Open it again to add a photo.');
-    } catch (e) { setError(message(e)); } finally { setBusy(null); }
+    } catch (e) {
+      setConflict(e instanceof ServiceError && e.code === 'MENU_CHANGED');
+      setError(message(e));
+    } finally { setBusy(null); }
   };
   const remove = async () => {
     if (!latest || busy) return;
@@ -69,7 +74,7 @@ export function DishEditor({ item, items, categories, services, onClose, onSaved
     try { await services.deleteMenuItem(latest.id); await onDeleted(latest.name); }
     catch (e) { setDeleteError(message(e)); } finally { setBusy(null); }
   };
-  const guard = useDiscardGuard(dishIsDirty(baseline, draft), onClose, !!busy);
+  const guard = useDiscardGuard(dishIsDirty(baseline, draft), onClose, !!busy, !photoOpen);
   const closeDelete = () => { setConfirmDelete(false); restorePanelFocus(trigger.current); };
   const closePhoto = () => { setPhotoOpen(false); restorePanelFocus(trigger.current); };
   const photo = latest?.imageUrl?.replace(/\/card\.webp$/, '/detail.webp');
@@ -83,9 +88,15 @@ export function DishEditor({ item, items, categories, services, onClose, onSaved
   return <AccessiblePanel fullScreen title={item ? 'Edit dish' : 'Add dish'} closeDisabled={!!busy} onClose={() => { if (!busy) guard.requestLeave(); }}
     // Errors sit beside Save: the form is taller than a phone screen.
     footer={<>
-      {error ? <MarketStatus kind="error" title="Could not save dish" message={error} action={<MarketButton label="Reload menu" variant="secondary" disabled={!!busy} onPress={() => void reload()} />} /> : null}
+      {error ? <MarketStatus kind="error" title="Could not save dish" message={error} action={<MarketButton label="Reload menu" variant="secondary" disabled={!!busy} onPress={() => {
+        if (!conflict) { void reload(); return; }
+        guard.requestLeaveTo(() => {
+          setBusy('save');
+          void reload().then(loaded => { if (loaded) onClose(); }).finally(() => setBusy(null));
+        });
+      }} />} /> : null}
       {validation && Object.keys(errors).length ? <Text accessibilityRole="alert" style={{ color: colors.danger, fontSize: 14, fontWeight: '700', textAlign: 'center' }}>Check the highlighted fields above.</Text> : null}
-      <MarketButton label={busy === 'save' ? 'Saving…' : item ? 'Save changes' : 'Save dish'} disabled={!!busy || demo} onPress={() => void save()} />
+      <MarketButton label={busy === 'save' ? 'Saving…' : item ? 'Save changes' : 'Save dish'} disabled={!!busy || demo || conflict} onPress={() => void save()} />
     </>}>
     <View style={{ gap: 16 }}>
     {demo ? <MarketText>Sample mode: connect the backend to make menu changes.</MarketText> : null}
@@ -152,7 +163,7 @@ export function DishEditor({ item, items, categories, services, onClose, onSaved
     {draft.isDemo ? <View style={{ gap: 10, padding: 16, borderWidth: 1, borderColor: colors.border, borderRadius: 20, backgroundColor: colors.surface }}>
       <View style={{ flexDirection: 'row' }}><MarketPill tone="outline" label={sampleDishCopy.badge} /></View>
       <MarketText variant="muted">{sampleDishCopy.helper}</MarketText>
-      <MarketButton label={sampleDishCopy.action} variant="secondary" disabled={!!busy || demo} onPress={() => void save(makeRealDish(draft))} />
+      <MarketButton label={sampleDishCopy.action} variant="secondary" disabled={!!busy || demo || conflict} onPress={() => void save(makeRealDish(draft))} />
     </View> : null}
 
     {item ? <Pressable accessibilityRole="button" disabled={demo || !!busy} accessibilityState={{ disabled: demo || !!busy }} onPress={() => { trigger.current = capturePanelFocus(); setDeleteError(''); setConfirmDelete(true); }}
@@ -173,24 +184,25 @@ export function DishEditor({ item, items, categories, services, onClose, onSaved
   </AccessiblePanel>;
 }
 
-function MenuPhotoEditor({ item, services, onSaved, onClose }: {
+function MenuPhotoEditor({ item: currentItem, services, onSaved, onClose }: {
   item: MenuItem; services: MarketServices; onSaved: (message: string) => Promise<void>; onClose: () => void;
 }) {
   const { colors } = useMarketTheme();
+  const [item] = useState(currentItem);
   const [selected, setSelected] = useState<DocumentPickerAsset | null>(null);
-  const [preview, setPreview] = useState<string | undefined>(item.imageUrl);
+  const [removing, setRemoving] = useState(false);
+  const preview = removing ? undefined : selected?.uri ?? item.imageUrl;
   const [busy, setBusy] = useState(false);
   const active = useRef(false);
   const [error, setError] = useState('');
   const [uncertain, setUncertain] = useState(false);
   const [broken, setBroken] = useState(false);
   useEffect(() => {
-    if (!selected) { setPreview(item.imageUrl); return; }
+    if (!selected) return;
     // Expo's web picker already owns a blob URL for this asset.
     const uri = selected.uri;
-    setPreview(uri); setBroken(false);
     return () => { if (Platform.OS === 'web' && uri.startsWith('blob:')) URL.revokeObjectURL(uri); };
-  }, [selected, item.imageUrl]);
+  }, [selected]);
   const choose = async () => {
     if (active.current) return;
     setError('');
@@ -202,16 +214,16 @@ function MenuPhotoEditor({ item, services, onSaved, onClose }: {
         if (Platform.OS === 'web' && asset.uri.startsWith('blob:')) URL.revokeObjectURL(asset.uri);
         setError('Choose a photo up to 5 MB.'); return;
       }
-      setSelected(asset);
+      setSelected(asset); setRemoving(false); setBroken(false);
     } catch { setError('The photo picker could not open. Please try again.'); }
   };
-  const save = async (remove = false) => {
+  const save = async () => {
     if (active.current) return;
     active.current = true; setBusy(true); setError('');
     let sent = false;
     try {
       let bytes: ArrayBuffer | undefined;
-      if (!remove) {
+      if (!removing) {
         if (!selected) throw new Error('Choose a photo first.');
         if (Platform.OS === 'web') {
           if (!selected.file) throw new Error('Choose this photo again.');
@@ -223,9 +235,9 @@ function MenuPhotoEditor({ item, services, onSaved, onClose }: {
         if (!bytes.byteLength || bytes.byteLength > 5 * 1024 * 1024) throw new Error('Choose a photo up to 5 MB.');
       }
       sent = true;
-      const result = remove ? await services.removeMenuPhoto(item) : await services.uploadMenuPhoto(item, bytes!);
-      await onSaved(`${remove ? 'Photo removed.' : 'Photo saved.'}${result.cleanupComplete ? '' : ' Old photos are queued for cleanup; use Retry photo cleanup.'}`);
-      onClose();
+      const result = removing ? await services.removeMenuPhoto(item) : await services.uploadMenuPhoto(item, bytes!);
+      await onSaved(`${removing ? 'Photo removed.' : 'Photo saved.'}${result.cleanupComplete ? '' : ' Old photos are queued for cleanup; use Retry photo cleanup.'}`);
+      setSelected(null); setRemoving(false); onClose();
     } catch (e) {
       setError(e instanceof Error ? e.message : 'The photo could not be saved.');
       // A lost HTTP response may follow a successful attachment. Require a fresh
@@ -233,18 +245,24 @@ function MenuPhotoEditor({ item, services, onSaved, onClose }: {
       setUncertain(sent);
     } finally { active.current = false; setBusy(false); }
   };
-  return <AccessiblePanel title={`Photo for ${item.name}`} onClose={() => { if (!busy) onClose(); }}>
+  const guard = useDiscardGuard(!!selected || removing, onClose, busy);
+  return <AccessiblePanel title={`Photo for ${item.name}`} onClose={guard.requestLeave}>
     <View style={{ height: 200, borderRadius: 14, overflow: 'hidden', backgroundColor: colors.tint, alignItems: 'center', justifyContent: 'center' }}>
       {preview && !broken ? <Image accessibilityLabel={item.name} source={{ uri: preview }} onError={() => setBroken(true)} style={{ width: '100%', height: '100%' }} resizeMode="contain" /> : <MarketText variant="muted">No photo</MarketText>}
     </View>
     <MarketText variant="muted">Use your restaurant’s own JPEG, PNG or WebP, up to 5 MB and 16 megapixels. Photos are checked and resized before saving.</MarketText>
     {selected ? <MarketText>Selected: {selected.name}</MarketText> : null}
     {error ? <MarketStatus kind="error" title="Could not save photo" message={error} /> : null}
-    {uncertain ? <><MarketText>Reload the dish to check its current photo before trying again.</MarketText><MarketButton label="Reload dish photo" disabled={busy} onPress={() => { void onSaved('Current photo reloaded.').then(onClose).catch(() => setError('Could not reload the menu. Close and retry loading it.')); }} /></> : <>
+    {uncertain ? <><MarketText>Reload the dish to check its current photo before trying again.</MarketText><MarketButton label="Reload dish photo" disabled={busy} onPress={() => guard.requestLeaveTo(() => {
+      active.current = true; setBusy(true);
+      void onSaved('Current photo reloaded.').then(onClose).catch(() => setError('Could not reload the menu. Close and retry loading it.'))
+        .finally(() => { active.current = false; setBusy(false); });
+    })} /></> : <>
       <MarketButton label={selected || item.imageUrl ? 'Choose another photo' : 'Choose photo'} variant="secondary" disabled={busy} onPress={() => void choose()} />
-      <MarketButton label={busy ? 'Saving photo…' : item.imageUrl ? 'Replace photo' : 'Upload photo'} disabled={busy || !selected} onPress={() => void save()} />
-      {item.imageUrl ? <MarketButton label="Remove photo" variant="secondary" disabled={busy} onPress={() => void save(true)} /> : null}
+      <MarketButton label={busy ? 'Saving photo…' : removing ? 'Save changes' : item.imageUrl ? 'Replace photo' : 'Upload photo'} disabled={busy || (!selected && !removing)} onPress={() => void save()} />
+      {item.imageUrl && !removing ? <MarketButton label="Remove photo" variant="secondary" disabled={busy} onPress={() => { setSelected(null); setRemoving(true); setError(''); }} /> : null}
     </>}
-    <MarketButton label={busy ? 'Please wait…' : 'Close photo editor'} variant="secondary" disabled={busy} onPress={onClose} />
+    <MarketButton label={busy ? 'Please wait…' : 'Close photo editor'} variant="secondary" disabled={busy} onPress={guard.requestLeave} />
+    {guard.confirm}
   </AccessiblePanel>;
 }
