@@ -29,7 +29,10 @@
     "check:browser-journeys": "node scripts/browser-journeys.mjs check",
     "test:browser-journeys": "node --test --test-isolation=none scripts/browser-journeys.test.mjs",
     "coverage": "node scripts/coverage.mjs",
-    "test:browser": "node tests/browser/smoke.mjs"
+    "test:browser": "node tests/browser/smoke.mjs",
+    "check:hosted-auth:live": "node .github/scripts/hosted-auth-live.mjs",
+    "supabase:config-push": "node .github/scripts/supabase-push.mjs",
+    "check:supabase-push": "node .github/scripts/push-guard.mjs"
   },
   "dependencies": {
     "expo": "~58.0.25",
