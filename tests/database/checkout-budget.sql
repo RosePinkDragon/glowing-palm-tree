@@ -26,7 +26,7 @@ begin
       if sqlerrm <> 'invalid delivery details' then raise; end if;
     end;
   end loop;
-  for n in 1..20 loop
+  for n in 1..50 loop
     result := public.place_order('ammu-sammu',items,jsonb_set(delivery,'{phone}',to_jsonb(valid[1 + ((n-1) % array_length(valid,1))])),null,md5('budget-'||n)::uuid,quote);
     if n=1 then first_id := result->>'id'; end if;
     perform public.test_assert(result->>'outcome'='placed', 'within budget');
@@ -38,7 +38,7 @@ begin
   perform public.test_assert(public.place_order('ammu-sammu',items,jsonb_set(delivery,'{phone}',to_jsonb(valid[1])),null,first_key,quote)->>'id'=first_id,'retry works at limit');
   begin
     perform public.place_order('ammu-sammu',items,jsonb_set(delivery,'{phone}',to_jsonb(valid[1])),null,md5('budget-over')::uuid,quote);
-    raise exception 'budget allowed the 21st distinct order';
+    raise exception 'budget allowed the 51st distinct order';
   exception when sqlstate 'PT429' then
     if sqlerrm <> 'order submission limit reached' then raise; end if;
   end;
@@ -53,7 +53,7 @@ begin
   perform public.test_assert(public.test_budget_outbox_count() = outbox_before, 'retry and refused order do not enqueue notifications');
 end $$;
 reset role;
-select public.test_assert((select count(*)=20 from public.orders where customer_id='30000000-0000-4000-8000-000000000099' and business_id='10000000-0000-4000-8000-000000000001'), 'budget refusal created no order');
+select public.test_assert((select count(*)=50 from public.orders where customer_id='30000000-0000-4000-8000-000000000099' and business_id='10000000-0000-4000-8000-000000000001'), 'budget refusal created no order');
 select public.test_assert(not exists(select 1 from public.orders where idempotency_key=md5('budget-over')::uuid), 'refused key was not inserted');
 -- A cancelled order still consumes a slot for its original customer and restaurant.
 update public.orders set status='cancelled' where idempotency_key=md5('budget-1')::uuid;
@@ -63,13 +63,18 @@ create function public.test_budget_order(p_key uuid, p_phone text default '98765
   from (values ('[{"menu_item_id":"20000000-0000-4000-8000-000000000001","quantity":1}]'::jsonb)) v(items)
 $$;
 create function public.test_budget_denied(p_key uuid) returns void language plpgsql as $$
-declare detail text;
+declare detail text; hint text; message text;
 begin
   perform public.test_budget_order(p_key);
   raise exception 'order was accepted at the budget limit';
 exception when sqlstate 'PT429' then
-  get stacked diagnostics detail = pg_exception_detail;
+  get stacked diagnostics detail = pg_exception_detail, hint = pg_exception_hint, message = message_text;
   if detail is distinct from 'ORDER_RATE_LIMITED' then raise; end if;
+  -- The refusal wording says nothing about accounts, phones or other customers, and carries no digits or ids (#216 criterion 6).
+  if message <> 'order submission limit reached' or message ~* '(account|customer|phone|exist|regist|link|[0-9])'
+     or coalesce(hint, '') <> '' or detail !~ '^[A-Z_]+$' then
+    raise exception 'budget denial wording discloses something: % / %', message, detail;
+  end if;
 end $$;
 
 set local role authenticated;
@@ -92,7 +97,7 @@ exception when insufficient_privilege then null;
 end $$;
 reset role;
 set local role service_role;
-select public.test_assert(public.manage_order_budget('ammu-sammu','30000000-0000-4000-8000-000000000099') @> '{"used":20,"limit":20}',
+select public.test_assert(public.manage_order_budget('ammu-sammu','30000000-0000-4000-8000-000000000099') @> '{"used":50,"limit":50}',
   'service reports the enforced limit and counts cancelled orders');
 select set_config('test.other_budget',public.manage_order_budget('ammu-sammu','30000000-0000-4000-8000-000000000001')::text,true);
 select public.test_assert((public.manage_order_budget('ammu-sammu','30000000-0000-4000-8000-000000000099',true)->>'used')::int=0,
@@ -102,7 +107,7 @@ select public.test_assert(public.manage_order_budget('ammu-sammu','30000000-0000
 select public.test_assert((public.manage_order_budget('kokani-dine-inn','30000000-0000-4000-8000-000000000099')->>'used')::int=1,
   'reset leaves the other restaurant budget unchanged');
 reset role;
-select public.test_assert((select count(*)=20 and count(*) filter (where status='cancelled')=1
+select public.test_assert((select count(*)=50 and count(*) filter (where status='cancelled')=1
   from public.orders where customer_id='30000000-0000-4000-8000-000000000099' and business_id='10000000-0000-4000-8000-000000000001'),
   'reset preserves orders and cancelled status');
 set local role authenticated;
@@ -128,8 +133,8 @@ select '10000000-0000-4000-8000-000000000001',address.customer_id,'Old customer'
 from (values ('74000000-0000-4000-8000-000000000096'::uuid,interval '60 minutes'),
              ('74000000-0000-4000-8000-000000000097'::uuid,interval '59 minutes')) fixture(address_id,age)
 join public.customer_addresses address on address.id=fixture.address_id
-cross join generate_series(1,20) n;
-select public.test_assert(offers_private.order_budget_count(customer_id,business_id,min(created_at)+interval '59 minutes')=20
+cross join generate_series(1,50) n;
+select public.test_assert(offers_private.order_budget_count(customer_id,business_id,min(created_at)+interval '59 minutes')=50
   and offers_private.order_budget_count(customer_id,business_id,min(created_at)+interval '60 minutes')=0,
   'the budget counts an order at exactly 59 minutes and excludes it at exactly 60 minutes')
 from public.orders where customer_id='30000000-0000-4000-8000-000000000096' group by customer_id,business_id;
