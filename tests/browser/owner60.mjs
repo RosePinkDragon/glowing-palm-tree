@@ -27,7 +27,7 @@ try {
     let nextSave = 'ok', gate = null, memberships = 0;
     const contexts = [];
     const open = async (url, audience, user) => {
-      const context = await browser.newContext({ viewport: { width: 390, height: 844 }, serviceWorkers: 'block' }); contexts.push(context);
+      const context = await browser.newContext({ viewport: { width: 390, height: 844 }, serviceWorkers: 'block', hasTouch: true }); contexts.push(context);
       await context.addInitScript(({ slug, audience, value }) => { localStorage.setItem(`market:https%3A%2F%2Fmarket-fixture.supabase.co:${slug}:${audience}`, JSON.stringify(value)); }, { slug, audience, value: session(user) });
       await context.routeWebSocket(/.*/, socket => socket.onMessage(message => {
         const data = JSON.parse(String(message)), array = Array.isArray(data);
