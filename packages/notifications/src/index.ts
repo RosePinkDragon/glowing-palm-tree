@@ -244,7 +244,14 @@ export function createMessaging(port: MessagingPort, backend: TokenBackend) {
     /** Call before signing out or switching accounts, while backend authentication remains valid. */
     disable(): Promise<void> {
       ++epoch;
-      return run(async () => { await clear(); await port.deleteToken(); });
+      // The local push token is always dropped, even when the server cannot be reached to remove it: the server row stays owned (so a later disable retries it)
+      // and the dispatcher deletes a token the provider reports as UNREGISTERED on the next send.
+      return run(async () => {
+        let failure: unknown, failed = false;
+        try { await clear(); } catch (error) { failure = error; failed = true; }
+        await port.deleteToken();
+        if (failed) throw failure;
+      });
     },
     onHint(refresh: () => void): () => void { return port.onHint(refresh); }
   };

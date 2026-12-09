@@ -106,20 +106,3 @@ export function deletionFailure(error: unknown): DeletionFailure {
   if (classifyFailure(error) === 'offline') return { kind: 'offline', title: "You're offline", message: 'Connect to the internet and try again. It is safe to repeat.', retry: true };
   return { kind: 'retry', title: "We couldn't delete your account", message: 'Something went wrong on our side. Please try again. It is safe to repeat.', retry: true };
 }
-
-export interface KeyStorage { removeItem(key: string): Promise<void> }
-/** Removes this phone's saved data for the account. A key that cannot be removed (blocked or full storage) never stops the rest or the sign-out; the failures are returned. */
-export async function clearLocalKeys(storage: KeyStorage, keys: readonly string[]): Promise<string[]> {
-  const failed: string[] = [];
-  for (const key of new Set(keys)) { try { await storage.removeItem(key); } catch { failed.push(key); } }
-  return failed;
-}
-
-/**
- * Which keys to clear. The cart and the checkout attempt are one per restaurant on the device, not per account: they go only when the account
- * being deleted is still the one signed in (or nobody is). If another account has signed in meanwhile they are that account's now, so only the
- * deleted account's own keys go.
- */
-export function keysToClear(deviceWide: readonly string[], accountScoped: readonly string[], requesterId: string, currentUserId: string | null): string[] {
-  return currentUserId === null || currentUserId === requesterId ? [...deviceWide, ...accountScoped] : [...accountScoped];
-}

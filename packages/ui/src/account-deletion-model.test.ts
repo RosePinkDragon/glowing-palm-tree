@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { ServiceError } from '@market/services';
 import { leaveInsteadHint, type LeaveLink } from './leave-model.ts';
-import { ORDER_RECORD_RETENTION_COPY, accountPendingCopy, blockedOrderLabels, blockedPageNote, blockingOrderLink, clearLocalKeys, leaveInsteadCopy, deleteAccountCopy, deleteAccountPage, deletedNotice, pageDeletedNotice, deletionFailure, keysToClear } from './account-deletion-model.ts';
+import { ORDER_RECORD_RETENTION_COPY, accountPendingCopy, blockedOrderLabels, blockedPageNote, blockingOrderLink, leaveInsteadCopy, deleteAccountCopy, deleteAccountPage, deletedNotice, pageDeletedNotice, deletionFailure } from './account-deletion-model.ts';
 
 test('the warning names both restaurants, the retention copy once, and says it cannot be undone', () => {
   const copy = deleteAccountCopy('Ammu Sammu', 'Kokani Dine Inn');
@@ -48,21 +48,6 @@ test('every failure maps to its own friendly copy, never server text', () => {
   for (const error of [code('ACCOUNT_HAS_ACTIVE_ORDER'), code('ONLY_OWNER'), code('SIGN_IN_REQUIRED'), code('ACCOUNT_DELETION_FAILED', { message: 'internal' }), 'string', null]) {
     const failure = deletionFailure(error); assert.doesNotMatch(`${failure.title} ${failure.message}`, /raw server text|internal|private/);
   }
-});
-
-test('clearing the phone removes every key, once, and a blocked key neither stops the rest nor throws', async () => {
-  const removed: string[] = [];
-  const failed = await clearLocalKeys({ removeItem: async key => { if (key === 'b') throw new Error('blocked'); removed.push(key); } }, ['a', 'b', 'c', 'a']);
-  assert.deepEqual(removed, ['a', 'c']);
-  assert.deepEqual(failed, ['b']);
-  assert.deepEqual(await clearLocalKeys({ removeItem: async () => {} }, []), []);
-});
-
-test('another account that signed in meanwhile keeps the device-wide cart and checkout attempt', () => {
-  const wide = ['market:cart:a', 'market:checkout:a'], own = ['market:leave:a:u1', 'market:own-name:u1'];
-  assert.deepEqual(keysToClear(wide, own, 'u1', 'u1'), [...wide, ...own], 'still the same account: everything');
-  assert.deepEqual(keysToClear(wide, own, 'u1', null), [...wide, ...own], 'nobody signed in: everything');
-  assert.deepEqual(keysToClear(wide, own, 'u1', 'u2'), own, 'a different account: only the deleted account\'s own keys');
 });
 
 const link = (slug: LeaveLink['businessSlug'], state: LeaveLink['state'] = 'active'): LeaveLink => ({ businessSlug: slug, businessName: slug === 'ammu-sammu' ? 'Ammu Sammu' : 'Kokani Dine Inn', generation: '11111111-1111-4111-8111-111111111111', state });
