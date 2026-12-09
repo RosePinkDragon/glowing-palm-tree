@@ -75,8 +75,9 @@ async function checkConsentSwitches(page, useEnter = false) {
   }, preferenceKey);
   await page.reload({ waitUntil: 'networkidle' });
   await page.getByRole('button', { name: 'Account', exact: true }).click();
+  await page.getByRole('dialog').filter({ visible: true }).first().waitFor(); // #304: let the drawer open, then wait for the button to stop moving
   const settings = page.getByRole('button', { name: 'Account settings', exact: true });
-  if (await settings.count()) await settings.click();
+  if (await settings.count()) { await settleControl(page, 'Account settings'); await settings.click(); }
   await waitReady('Usage analytics', true);
   await waitReady('Crash reports', true);
 }
