@@ -54,14 +54,14 @@ do $$ declare current_status text; detail text; begin
 end $$;
 -- Force a mid-cleanup failure: the entire transaction (including pending and token deletion) rolls back.
 create function public.test_leave_fail() returns trigger language plpgsql as $$ begin raise exception 'synthetic cleanup failure' using errcode='P0001'; end $$;
-create trigger test_leave_fail before delete on public.customer_notifications for each row execute function public.test_leave_fail();
+create trigger test_leave_fail before update on public.customer_businesses for each row when (new.state='left') execute function public.test_leave_fail();
 set local role authenticated;
 do $$ begin
  begin perform public.leave_business('ammu-sammu','b5210000-0000-4000-a000-000000000001',(select generation from public.customer_businesses where customer_id=auth.uid() and business_id='10000000-0000-4000-8000-000000000001')); raise exception 'failure injection unused' using errcode='XX000'; exception when raise_exception then null; end;
 end $$;
 reset role;
 select public.test_assert(exists(select 1 from public.device_tokens where token='remove') and (select state='active' from public.customer_businesses where customer_id='b5210000-0000-4000-8000-000000000001' and business_id='10000000-0000-4000-8000-000000000001') and not exists(select 1 from customer_lifecycle_private.leave_requests),'cleanup failure rolled back all work');
-drop trigger test_leave_fail on public.customer_notifications;
+drop trigger test_leave_fail on public.customer_businesses;
 set local role authenticated;
 insert into receipt select public.leave_business('ammu-sammu','b5210000-0000-4000-a000-000000000001',(select generation from public.customer_businesses where customer_id=auth.uid() and business_id='10000000-0000-4000-8000-000000000001'));
 select public.test_assert(public.leave_business('ammu-sammu','b5210000-0000-4000-a000-000000000001',((select value from receipt)->>'generation')::uuid)=(select value from receipt),'lost-response retry returns identical receipt');
@@ -72,7 +72,8 @@ reset role;
 select public.test_assert((select count(*)=3 from public.device_tokens where token like 'keep-%'),'admin/other business/other user tokens untouched');
 select public.test_assert(not exists(select 1 from public.device_tokens where token='remove') and not exists(select 1 from public.notification_outbox where order_id='b5210000-0000-4000-9000-000000000001' and completed_at is null),'customer token and pending jobs removed');
 select public.test_assert((select count(*)=1 from public.notification_outbox where order_id='b5210000-0000-4000-9000-000000000001' and completed_at is not null and device_token_id is null),'completed push audit retained');
-select public.test_assert(not exists(select 1 from public.customer_notifications where user_id='b5210000-0000-4000-8000-000000000001'),'feed purged');
+select public.test_assert(to_regclass('public.customer_notifications') is null and to_regprocedure('public.purge_customer_notifications(uuid,uuid,timestamptz)') is null and to_regprocedure('public.record_customer_notification()') is null and to_regprocedure('public.list_customer_notifications(text,integer,timestamptz,uuid)') is null and to_regprocedure('public.mark_customer_notification_read(text,uuid)') is null and to_regprocedure('public.mark_all_customer_notifications_read(text)') is null and to_regprocedure('public.customer_notification_unread_count(text)') is null and to_regprocedure('public.purge_expired_customer_notifications()') is null and to_regprocedure('public.protect_customer_notification_read()') is null,'notification feed objects are dropped (#306)');
+select public.test_assert(not exists(select 1 from pg_trigger where tgrelid='public.orders'::regclass and tgname='record_customer_notification') and exists(select 1 from pg_trigger where tgrelid='public.orders'::regclass and tgname='queue_order_notification' and not tgisinternal),'order push trigger remains, the feed trigger is gone');
 select public.test_assert((select state='left' from public.customer_businesses where customer_id='b5210000-0000-4000-8000-000000000001' and business_id='10000000-0000-4000-8000-000000000001'),'left marker retained');
 create temp table after_preserved as select 'order',to_jsonb(o) from public.orders o union all select 'item',to_jsonb(i) from public.order_items i union all select 'history',to_jsonb(h) from public.order_status_history h union all select 'actor',to_jsonb(a) from public.order_status_actors a union all select 'address',to_jsonb(a) from public.customer_addresses a union all select 'member',to_jsonb(m) from public.business_memberships m;
 select public.test_assert(not exists((select * from after_preserved except all select * from preserved)
@@ -84,7 +85,6 @@ do $$ declare detail text; begin
  perform public.register_device_token('ammu-sammu','customer','later-generation');
 end $$;
 reset role;
-insert into public.customer_notifications(user_id,business_id,order_id,event_status,title,body) values('b5210000-0000-4000-8000-000000000001','10000000-0000-4000-8000-000000000001','b5210000-0000-4000-9000-000000000001','delivered','Later','Later');
 set local role authenticated;
 do $$ declare detail text; begin
  begin perform public.leave_business('ammu-sammu',gen_random_uuid(),((select value from receipt)->>'generation')::uuid); raise exception 'stale new request accepted';
@@ -92,5 +92,5 @@ do $$ declare detail text; begin
 end $$;
 select public.test_assert(public.leave_business('ammu-sammu','b5210000-0000-4000-a000-000000000001',((select value from receipt)->>'generation')::uuid)=(select value from receipt),'old retry after rejoin returns old receipt');
 reset role;
-select public.test_assert(exists(select 1 from public.device_tokens where token='later-generation') and exists(select 1 from public.customer_notifications where body='Later') and (select state='active' and generation<>(select (value->>'generation')::uuid from receipt) from public.customer_businesses where customer_id='b5210000-0000-4000-8000-000000000001' and business_id='10000000-0000-4000-8000-000000000001'),'old retry cannot erase rejoin');
+select public.test_assert(exists(select 1 from public.device_tokens where token='later-generation') and (select state='active' and generation<>(select (value->>'generation')::uuid from receipt) from public.customer_businesses where customer_id='b5210000-0000-4000-8000-000000000001' and business_id='10000000-0000-4000-8000-000000000001'),'old retry cannot erase rejoin');
 rollback;

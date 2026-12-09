@@ -35,7 +35,6 @@ create function public.t_data(n integer) returns jsonb language sql security def
     'profiles',(select count(*) from public.profiles where user_id=public.t_user(n)),
     'addresses',(select count(*) from public.customer_addresses where customer_id=public.t_user(n)),
     'tokens',(select count(*) from public.device_tokens where user_id=public.t_user(n)),
-    'notifications',(select count(*) from public.customer_notifications where user_id=public.t_user(n)),
     'relationships',(select count(*) from public.customer_businesses where customer_id=public.t_user(n)),
     'leave_requests',(select count(*) from customer_lifecycle_private.leave_requests where customer_id=public.t_user(n)),
     'code_attempts',(select count(*) from offers_private.code_attempts where customer_id=public.t_user(n)),
@@ -54,7 +53,7 @@ insert into customer_lifecycle_private.leave_requests(customer_id,request_id,bus
 insert into offers_private.code_attempts(customer_id,business_id) select public.t_user(n),'10000000-0000-4000-8000-000000000001' from generate_series(1,2) n;
 insert into public.checkout_pricing_rejections(customer_id,business_id,idempotency_key,request_hash,pricing)
   select public.t_user(n),'10000000-0000-4000-8000-000000000001',gen_random_uuid(),'h','{}' from generate_series(1,2) n;
--- Orders: customer 1 has a delivered and a cancelled order (the notification trigger adds a feed row each), customer 2 one delivered, 6 one placed, 9 none yet.
+-- Orders: customer 1 has a delivered and a cancelled order, customer 2 one delivered, 6 one placed, 9 none yet.
 select public.t_order(1,1,'1','delivered'), public.t_order(2,1,'2','cancelled'), public.t_order(3,2,'1','delivered'), public.t_order(4,6,'1','placed');
 update public.orders set kitchen_distance_m=500 where id='51000000-0000-4000-9000-000000000001';
 insert into public.order_items(order_id,name,unit_price_paise,quantity,line_total_paise) select id,'Dish',100,1,100 from public.orders where customer_id in (public.t_user(1),public.t_user(2));
@@ -124,7 +123,7 @@ create temp table first_call(r jsonb); grant all on first_call to authenticated;
 insert into first_call select public.request_account_deletion();
 reset role;
 select public.test_assert((select r->>'state'='deletion_pending' and (r->>'customer_id')::uuid=public.t_user(1) from first_call),'confirmation names the account and state');
-select public.test_assert(public.t_data(1)=jsonb_build_object('profiles',0,'addresses',0,'tokens',0,'notifications',0,'relationships',0,'leave_requests',0,'code_attempts',0,'rejections',0,'orders',0,'redemptions',0,'memberships',0),'all active data removed, nothing still linked to the account');
+select public.test_assert(public.t_data(1)=jsonb_build_object('profiles',0,'addresses',0,'tokens',0,'relationships',0,'leave_requests',0,'code_attempts',0,'rejections',0,'orders',0,'redemptions',0,'memberships',0),'all active data removed, nothing still linked to the account');
 select public.test_assert((select count(*)=2 and count(*) filter (where customer_id is null and customer_deleted_at is not null and customer_deleted_at>=now()-interval '1 minute' and customer_pii_purged_at is null)=2 from public.orders where id in ('51000000-0000-4000-9000-000000000001','51000000-0000-4000-9000-000000000002')),'orders kept, unlinked and stamped');
 select public.test_assert((select customer_name='Customer 1' and customer_phone='9876500001' and delivery_address_line='Line 1' and latitude=19.03 and total_paise=150 from public.orders where id='51000000-0000-4000-9000-000000000001'),'snapshots and totals kept until the retention period ends');
 select public.test_assert((select count(*)=2 from public.order_items where order_id in ('51000000-0000-4000-9000-000000000001','51000000-0000-4000-9000-000000000002')),'order items kept');
@@ -156,7 +155,7 @@ select public.t_as(1);
 set local role authenticated;
 select public.test_assert((select r from first_call)=public.request_account_deletion(),'the repeat call still returns the original confirmation');
 reset role;
-select public.test_assert(public.t_data(1)=jsonb_build_object('profiles',0,'addresses',0,'tokens',0,'notifications',0,'relationships',0,'leave_requests',0,'code_attempts',0,'rejections',0,'orders',0,'redemptions',0,'memberships',0),'a repeat call removes data that landed after the first pass');
+select public.test_assert(public.t_data(1)=jsonb_build_object('profiles',0,'addresses',0,'tokens',0,'relationships',0,'leave_requests',0,'code_attempts',0,'rejections',0,'orders',0,'redemptions',0,'memberships',0),'a repeat call removes data that landed after the first pass');
 
 -- 3. A pending account can do nothing, even with a fresh live session: no profile, no address, no checkout, no restaurant link.
 select public.t_fails(1,$q$insert into public.profiles(full_name) values ('Back again')$q$,'PT409','ACCOUNT_LIFECYCLE_PENDING');
@@ -256,7 +255,6 @@ select public.transition_order('51000000-0000-4000-9000-000000000007','out_for_d
 select public.transition_order('51000000-0000-4000-9000-000000000007','delivered',4);
 reset role;
 select public.test_assert((select count(*)=2 and count(*) filter (where status='cancelled')=1 and count(*) filter (where status='delivered')=1 from public.orders where id in ('51000000-0000-4000-9000-000000000006','51000000-0000-4000-9000-000000000007')),'the owner finished both orders after the customer vanished');
-select public.test_assert(not exists(select 1 from public.customer_notifications where order_id in ('51000000-0000-4000-9000-000000000006','51000000-0000-4000-9000-000000000007')),'no feed row for a customer who no longer exists');
 
 update public.orders set customer_deleted_at=now() where id in ('51000000-0000-4000-9000-000000000006','51000000-0000-4000-9000-000000000007');
 

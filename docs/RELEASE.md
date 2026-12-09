@@ -132,31 +132,28 @@ Report names can differ by plan and dashboard version (**confirm in dashboard**)
 
 ### 8. Purges (retention)
 
-The baseline has exactly two purge functions, both callable only by `service_role` (and by `postgres` in the SQL editor), and nothing schedules them:
+The baseline has one scheduled-retention purge function, callable only by `service_role` (and by `postgres` in the SQL editor), and nothing schedules it:
 
 - `public.purge_expired_owner_login_attempts()` removes `owner_login_attempts` rows older than 90 days.
-- `public.purge_expired_customer_notifications()` removes customer notification feed rows older than 30 days (reads already hide them).
 
-`public.purge_customer_notifications(...)` is internal to the leave-restaurant flow; do not schedule it.
+The customer notification feed purge was dropped with the feed (#306, see [Dropped: customer notification feed](#dropped-customer-notification-feed-306)). If you scheduled a `purge-customer-notifications` pg_cron job on a project, remove it with `select cron.unschedule('purge-customer-notifications');` before applying that migration.
 
-Account deletion (#51) adds a third trusted purge: `public.purge_deleted_customer_order_snapshots()` blanks customer details on orders of deleted accounts once the retention period (a setting, default 365 days) has passed. It also replaces the order's stored checkout request data (`idempotency_key` = the order id, `request_hash` = `purged:<order id>`; both columns are NOT NULL), per migration `20261201160000_purge_order_request_data.sql`. Its schedule and setting are in [Customer account deletion](#customer-account-deletion-51-slice-1-database-and-services).
+Account deletion (#51) adds a second trusted purge: `public.purge_deleted_customer_order_snapshots()` blanks customer details on orders of deleted accounts once the retention period (a setting, default 365 days) has passed. It also replaces the order's stored checkout request data (`idempotency_key` = the order id, `request_hash` = `purged:<order id>`; both columns are NOT NULL), per migration `20261201160000_purge_order_request_data.sql`. Its schedule and setting are in [Customer account deletion](#customer-account-deletion-51-slice-1-database-and-services).
 
 Optional, pg_cron (enable it in Database → Extensions or Integrations; **confirm in dashboard** that jobs run as `postgres`):
 
 ```sql
 create extension if not exists pg_cron;
 select cron.schedule('purge-owner-login-attempts', '17 3 * * *', $$select public.purge_expired_owner_login_attempts()$$);
-select cron.schedule('purge-customer-notifications', '27 3 * * *', $$select public.purge_expired_customer_notifications()$$);
 ```
 
 Manual fallback, run now and then (monthly is plenty) in the SQL editor:
 
 ```sql
 select public.purge_expired_owner_login_attempts();
-select public.purge_expired_customer_notifications();
 ```
 
-Each returns the number of rows removed. Until one of these is arranged, retention is not live.
+It returns the number of rows removed. Until one of these is arranged, retention is not live.
 
 After scheduling, confirm each job is active and its latest run succeeded. Record the date and result in the release evidence. If using the manual fallback, record each manual run instead.
 
@@ -164,7 +161,7 @@ After scheduling, confirm each job is active and its latest run succeeded. Recor
 select distinct on (job.jobname) job.jobname, job.active, run.status, run.end_time
 from cron.job job
 left join cron.job_run_details run on run.jobid = job.jobid
-where job.jobname in ('purge-owner-login-attempts', 'purge-customer-notifications')
+where job.jobname in ('purge-owner-login-attempts')
 order by job.jobname, run.start_time desc nulls last;
 ```
 
@@ -295,31 +292,14 @@ Release-readiness gate after the push (runbook steps 1 and 9):
 1. Verify seed and reference data, security (RLS, tenant isolation, grants, Supabase advisers), roles and memberships, the `menu-images` storage bucket, Realtime publications, and the critical flows (checkout, order transitions, notifications).
 2. If the baseline push must be abandoned on a project that has received no real data, discard the project and create a new one; do not edit the baseline.
 
-## Customer notification feed (#55 backend)
+## Dropped: customer notification feed (#306)
 
-The baseline writes one private customer feed entry per order status event in the same
-transaction as the order. It is independent of push consent, device count and push retries.
-The feed is deliberately excluded from Realtime, including DELETE events. Restaurant
-owners cannot read the feed for their restaurant, even if they also placed an order.
-The customer apps no longer have a notifications screen (#306); order status is shown on the order details page and in Your orders. The feed's server objects are dropped by the #306 migration.
+The customer apps no longer have a notifications list; order status is shown on the order details page and in Your orders. Migration `20261209150000_drop_customer_notification_feed.sql` drops everything the list alone used:
 
-Customer reads hide rows older than 30 days. A trusted server caller can execute
-`public.purge_expired_customer_notifications()` to delete expired rows; it returns the
-number removed and retries safely. EXECUTE is granted only to `service_role`, never
-anon or authenticated clients. **There is no pg_cron installation, automatic cleanup,
-remote schedule, or live retention job in this change.** The owner explicitly limited
-this backend delivery to a trusted-callable cleanup function. A future separately
-authorized operator must arrange and verify regular invocation before claiming that
-scheduled retention is live. Never put a service-role key in an app.
+- table `public.customer_notifications` (with its policies, grants, indexes and unique constraint), the trigger `record_customer_notification` on `orders` and the table triggers `protect_customer_notification_read` and `require_active_session`;
+- functions `record_customer_notification`, `protect_customer_notification_read`, `list_customer_notifications`, `mark_customer_notification_read`, `mark_all_customer_notifications_read`, `customer_notification_unread_count`, `purge_expired_customer_notifications` and `purge_customer_notifications`.
 
-For the later #51/#52 lifecycle stages, the trusted-only
-`public.purge_customer_notifications(user_id, business_id, created_before)` removes
-one customer's entries through a durable cutoff; NULL business means both restaurants.
-Call it under the shared lifecycle lock using the original request's persisted start
-cutoff, so a retried leave cannot erase a later rejoin's entries. Account deletion also
-has an `auth.users` delete cascade. These hooks do not implement account deletion or
-restaurant leave: those issues must integrate and test their own staged cleanup.
-No remote Supabase project is linked or changed by these repository changes.
+Why it is safe: only the removed trigger wrote the table and only the removed RPCs read it, and no client code calls them after #306. Push is untouched: the `queue_order_notification` trigger, `notification_outbox`, `device_tokens` and their functions stay (`tests/database/notifications.sql` still proves order updates queue push jobs). `leave_business` and `clear_account_active_data` are re-created in the same migration without their `purge_customer_notifications` call and otherwise unchanged (same lock order, definer rights and grants), so leaving a restaurant and deleting an account still clear everything else they cleared before. The migration uses no CASCADE, so an unexpected dependent object fails it instead of disappearing.
 
 ## Firebase, analytics, and notifications
 
@@ -492,9 +472,8 @@ session. This prevents inversion against Auth deletion cascading through session
 The existing checkout authentication contract is unchanged; join validates the live session.
 Account `deletion_pending` blocks both paths. History remains readable through existing RLS.
 
-Active sessions (#213): the checkout, order, owner and notification-marker RPCs call `customer_lifecycle_private.require_active_session`
-(first lock in the order above). Direct authenticated writes (menu items and categories, offers, saved addresses, profiles and the notification
-read marker) check `session_rls_private.require_active_session()` before matching target rows or running row triggers and again in their
+Active sessions (#213): the checkout, order and owner RPCs call `customer_lifecycle_private.require_active_session`
+(first lock in the order above). Direct authenticated writes (menu items and categories, offers, saved addresses and profiles) check `session_rls_private.require_active_session()` before matching target rows or running row triggers and again in their
 RLS policies. The STABLE lookup takes no row locks. A sign-out that commits after the lookup can still overlap an in-flight direct write. Both checks raise
 42501 `invalid session` with detail `INVALID_SESSION`, which services map to `SIGN_IN_REQUIRED`. `device_tokens` has the same write
 checks ready for a future grant. Clients currently write tokens through RPCs.
@@ -512,7 +491,7 @@ microseconds on a statement or RPC that already costs milliseconds and a network
 keep the same primary key; confirm it before the first real deploy with `select indexdef from pg_indexes where schemaname = 'auth' and tablename = 'sessions'`. Numbers are observations on one machine, not budgets.
 
 PR B, only after A merges, supplies the leave request/receipt, last-business and active-order
-checks, cleanup and `purge_customer_notifications` call. Its order transitions must share
+checks and cleanup. Its order transitions must share
 this account lock before locking orders. It must preserve order snapshots and shared saved
 addresses, fence old retries by generation, and document the device-local cart/preferences
 cleanup and local sign-out handoff. PR A exposes no leave or pending-state mutation API;
@@ -529,8 +508,7 @@ A new request with an old generation is rejected. No implicit rejoin is allowed 
 
 Leave holds users → sessions → accounts → business locks, checks non-final orders and
 another active relationship, then atomically marks pending, removes only customer tokens
-and pending push jobs for this business, calls `purge_customer_notifications` with the
-original cutoff, marks the retained row left, and saves its receipt. Admin tokens and
+and pending push jobs for this business, marks the retained row left, and saves its receipt. Admin tokens and
 memberships, other businesses, shared addresses and all order/history snapshots remain.
 Completed push audit rows are retained with their removed token reference set null. Token
 rows are locked in ID order before jobs. The dispatcher unregistered path also locks the
@@ -541,7 +519,7 @@ Future multi-transaction lifecycle work must preserve the same lock/state/genera
 
 `transition_order` acquires the customer's lifecycle lock before business/order locks.
 Thus a non-final transition still blocks leave; a committed final transition is included
-in the leave cutoff and feed purge. Customer token registration uses the same lock and
+in the leave cutoff. Customer token registration uses the same lock and
 refuses pending/left relationships; admin registration remains independent. Work already
 handed to an external push provider cannot be recalled; removing its job invalidates later
 lease completion and destination lookup. No external provider or Auth deletion is called.
@@ -631,7 +609,7 @@ Added by the forward-only migration `20261126210000_account_deletion.sql` (it mu
 **What `public.request_account_deletion()` does** (customers only; invoker wrapper over a private SECURITY DEFINER function, `search_path=''`; one transaction, so it either does everything or nothing). Lock order: users KEY SHARE, sessions SHARE (the active-session check), the account row FOR UPDATE, then each owned restaurant FOR NO KEY UPDATE in id order (the same per-restaurant owner lock #59 reuses), then token, order and other rows. `place_order`, `join_business`, `leave_business`, token registration and `transition_order` take the same account lock, so an order cannot slip in while deletion starts.
 
 - Refused, changing nothing: a dead session (`INVALID_SESSION`), an order that is not delivered or cancelled (`PT409`, `ACCOUNT_HAS_ACTIVE_ORDER`), and being the only usable owner of any restaurant (`PT409`, `ONLY_OWNER`). A co-owner whose own account is already pending does not count as another owner.
-- Removed at once: profile, saved addresses, device tokens and their pending push jobs (completed audit rows keep a null token reference), customer notifications (`purge_customer_notifications`), restaurant relationships, leave requests, offer code attempts, pricing-rejection replay rows, the owner membership, and the owner's name on past order history ("Former owner"; `changed_by` set null).
+- Removed at once: profile, saved addresses, device tokens and their pending push jobs (completed audit rows keep a null token reference), restaurant relationships, leave requests, offer code attempts, pricing-rejection replay rows, the owner membership, and the owner's name on past order history ("Former owner"; `changed_by` set null).
 - Kept for the restaurants: orders with their items and history, and offer redemptions, all with `customer_id` null. `orders.customer_id`, `offer_redemptions.customer_id` and `order_status_history.changed_by` are now `ON DELETE SET NULL`, so even a direct `delete from auth.users` no longer fails. Owners still see these orders (the RLS policy tests `customer_id = auth.uid()`, which is never true for null); no customer does.
 - The account is marked `deletion_pending` with `deletion_requested_at`. A pending account is refused by checkout, join, leave, token registration and every RLS write behind the active-session helper (`PT409`, `ACCOUNT_LIFECYCLE_PENDING`), so signing in again with the same phone cannot recreate a profile, address or order. Calling it again returns the same confirmation and changes nothing.
 
@@ -681,7 +659,7 @@ Migration `20261126220000_finish_account_deletions.sql` adds two service_role-on
 
 **Data that outlives the request until the Auth user is removed or purged.** The Auth system tables (identities with the phone, sessions, audit log entries) still hold the person until the Auth user is deleted, and `owner_login_attempts.phone` keeps a number for up to 90 days (section 8 purge). Run the finisher promptly and set an SLA or an alert on accounts that stay in `list_accounts_pending_auth_deletion()` for more than a day or two (for example a daily check that the list is empty or its oldest `requested_at` is recent).
 
-**Retention (placeholder pending the lawyer, #195; DPDP Rule 8(3)).** When the link is cut (by the RPC or by the foreign key action) a trigger stamps `orders.customer_deleted_at`; the retention clock runs from that stamp, per order. `public.purge_deleted_customer_order_snapshots()` (service_role and the SQL editor only; returns the number purged) blanks the name, phone, address line and parts, saved-address reference, latitude, longitude and both distances of orders that are delivered or cancelled and whose stamp is older than the period, once (an order still in progress is never purged, however old, so a customer removed by a direct Auth delete cannot lose details the owner still needs; the owner can finish such an order, and `record_customer_notification` skips the feed row when there is no customer), and stamps `customer_pii_purged_at`. Amounts, items, status, order number and times stay. CHECK constraints keep those fields required for every order that is not purged, and require them blank on a purged one.
+**Retention (placeholder pending the lawyer, #195; DPDP Rule 8(3)).** When the link is cut (by the RPC or by the foreign key action) a trigger stamps `orders.customer_deleted_at`; the retention clock runs from that stamp, per order. `public.purge_deleted_customer_order_snapshots()` (service_role and the SQL editor only; returns the number purged) blanks the name, phone, address line and parts, saved-address reference, latitude, longitude and both distances of orders that are delivered or cancelled and whose stamp is older than the period, once (an order still in progress is never purged, however old, so a customer removed by a direct Auth delete cannot lose details the owner still needs; the owner can finish such an order), and stamps `customer_pii_purged_at`. Amounts, items, status, order number and times stay. CHECK constraints keep those fields required for every order that is not purged, and require them blank on a purged one.
 
 - The period is one row: `customer_lifecycle_private.retention_settings.order_snapshot_retention`, default `365 days`, read at purge time, so changing it needs no code or migration. Change it in the SQL editor: `update customer_lifecycle_private.retention_settings set order_snapshot_retention = interval '540 days';` (it must be at least 1 day). A longer period holds orders back; a shorter one makes older ones due on the next run.
 - Schedule it like the other purges in section 8 (see "Delete-account page, purge schedule and Play Console" below; nothing is scheduled by this change, so retention is not live until you do): `select cron.schedule('purge-deleted-customer-order-snapshots', '37 3 * * *', $$select public.purge_deleted_customer_order_snapshots()$$);` or run `select public.purge_deleted_customer_order_snapshots();` in the SQL editor now and then.
