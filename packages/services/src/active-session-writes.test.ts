@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createMarketServices, ServiceError, type OfferInput } from './index.ts';
+import { ServiceError, type OfferInput } from './index.ts';
+import { createTestMarketServices, signInFixture } from './test-auth.ts';
 
 // #213 slice B. The database refuses an unexpired JWT whose Auth session is gone with 42501 + detail INVALID_SESSION, from
 // the RPCs and now from the row-level-security write policies too. Every owner and customer write path must turn that into
@@ -16,7 +17,7 @@ const refusals: Record<Refusal, Record<string, string | null> | null> = {
 };
 
 /** Signed in as an owner or a customer; every write or RPC request is answered with the chosen refusal. */
-async function withService(audience: 'admin' | 'customer', run: (service: ReturnType<typeof createMarketServices>, refuse: (kind: Refusal) => void, writes: () => string[]) => Promise<void>) {
+async function withService(audience: 'admin' | 'customer', run: (service: ReturnType<typeof createTestMarketServices>, refuse: (kind: Refusal) => void, writes: () => string[]) => Promise<void>) {
   const original = globalThis.fetch, user = audience === 'admin' ? 'session-owner' : 'session-customer';
   let refusal: Refusal = 'none';
   const seen: string[] = [];
@@ -32,10 +33,10 @@ async function withService(audience: 'admin' | 'customer', run: (service: Return
     throw new Error(`unexpected success path: ${path}`);
   };
   const memory = new Map<string, string>();
-  const service = createMarketServices({ businessSlug: slug, audience, config: { url: 'https://session-writes.example.test', anonKey: 'sb_publishable_test' },
+  const service = createTestMarketServices({ businessSlug: slug, audience, config: { url: 'https://session-writes.example.test', anonKey: 'sb_publishable_test' },
     storage: { getItem: key => memory.get(key) ?? null, setItem: (key, value) => { memory.set(key, value); }, removeItem: key => { memory.delete(key); } } });
   try {
-    await service.auth.signIn('person@example.test', 'password');
+    await signInFixture(service, 'person@example.test', 'password');
     await run(service, kind => { refusal = kind; seen.length = 0; }, () => seen);
   } finally { service.dispose(); globalThis.fetch = original; }
 }

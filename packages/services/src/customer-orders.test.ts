@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createMarketServices, ServiceError, type OrderCursor, type OrderPageOptions } from './index.ts';
+import { ServiceError, type OrderCursor, type OrderPageOptions } from './index.ts';
+import { createTestMarketServices, signInFixture } from './test-auth.ts';
 
 const customerA = '20000000-0000-4000-8000-000000000001';
 const customerB = '20000000-0000-4000-8000-000000000002';
@@ -16,7 +17,7 @@ const row = (n: number, status = 'delivered', createdAt = timestamp, customer = 
   order_status_history: [{ status, created_at: createdAt }],
 });
 type Row = ReturnType<typeof row>;
-type Service = ReturnType<typeof createMarketServices>;
+type Service = ReturnType<typeof createTestMarketServices>;
 const code = (expected: string) => (error: unknown) => error instanceof ServiceError && error.code === expected;
 
 /** Exercise the installed SDK's outgoing requests, with a deterministic HTTP fixture. */
@@ -81,14 +82,14 @@ async function fixture(run: (f: {
   };
   const create = (audience: 'customer' | 'admin' = 'customer', slug: 'ammu-sammu' | 'kokani-dine-inn' = 'ammu-sammu') => {
     const values = new Map<string, string>();
-    const service = createMarketServices({ businessSlug: slug, audience, config: { url: 'https://customer-orders.test', anonKey: 'sb_publishable_test' }, storage: {
+    const service = createTestMarketServices({ businessSlug: slug, audience, config: { url: 'https://customer-orders.test', anonKey: 'sb_publishable_test' }, storage: {
       getItem: k => values.get(k) ?? null, setItem: (k, v) => { values.set(k, v); }, removeItem: k => { values.delete(k); },
     } });
     services.push(service); return service;
   };
   const service = create();
   try {
-    await service.auth.signIn('customer@example.test', 'synthetic-password');
+    await signInFixture(service, 'customer@example.test', 'synthetic-password');
     await run({ service, rows, queries, create, failOrders: () => { ordersFail = true; }, hold: async path => {
       heldPath = path;
       blocked = new Promise<void>(resolve => { unblock = resolve; });
@@ -138,7 +139,7 @@ test('active orders page independently of history and exclude terminal orders fo
     assert.deepEqual([...first.orders, ...last.orders].map(o => o.id), [4, 3, 2, 1].map(orderId));
     assert.equal(last.nextCursor, null);
     const otherRestaurant = create('customer', 'kokani-dine-inn');
-    await otherRestaurant.auth.signIn('customer@example.test', 'synthetic-password');
+    await signInFixture(otherRestaurant, 'customer@example.test', 'synthetic-password');
     assert.deepEqual((await otherRestaurant.getActiveOrders()).orders.map(o => o.id), [orderId(7)]);
   });
 });
@@ -179,7 +180,7 @@ test('customer APIs fail closed in guest, admin and demo contexts and propagate 
     await assert.rejects(service.getOrderHistory(), /Synthetic order load failure/);
     await assert.rejects(service.getCustomerOrder(orderId(1)), /Synthetic order load failure/);
   });
-  const demo = createMarketServices({ businessSlug: 'ammu-sammu', audience: 'customer', config: {} });
+  const demo = createTestMarketServices({ businessSlug: 'ammu-sammu', audience: 'customer', config: {} });
   try {
     await assert.rejects(demo.getOrderHistory(), code('DEMO_MODE'));
     await assert.rejects(demo.getActiveOrders(), code('DEMO_MODE'));
@@ -197,7 +198,7 @@ test('in-flight customer reads reject after sign-out, account switches, or dispo
         const rejected = assert.rejects(request, code('SESSION_CHANGED'));
         const release = await waiting;
         if (action === 'signout') await service.auth.signOut();
-        else if (action === 'switch') await service.auth.signIn('other@example.test', 'synthetic-password');
+        else if (action === 'switch') await signInFixture(service, 'other@example.test', 'synthetic-password');
         else service.dispose();
         release(); await rejected;
       });
@@ -227,7 +228,7 @@ test('a delayed read from A is rejected after A signs out and signs in again', a
       const rejected = assert.rejects(request, code('SESSION_CHANGED'));
       const release = await waiting;
       await service.auth.signOut();
-      await service.auth.signIn('customer@example.test', 'synthetic-password');
+      await signInFixture(service, 'customer@example.test', 'synthetic-password');
       release();
       await rejected;
       assert.equal((await service.getCustomerOrder(orderId(1)))?.id, orderId(1));
