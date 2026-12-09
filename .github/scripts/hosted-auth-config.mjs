@@ -1,3 +1,4 @@
+import { checkAuthRules } from './hosted-auth-rules.mjs';
 import { readFileSync, writeFileSync, mkdirSync, rmSync, symlinkSync, realpathSync } from 'node:fs';
 import { resolve, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -58,42 +59,21 @@ export function parseToml(text) {
     if (!pair) fail();
     const key = name(pair[1]);
     if (key in table) fail();
-    table[key] = value(pair[2]);
+    try { table[key] = value(pair[2]); } catch { fail(); }
   });
   return root;
 }
 
-function badUrl(raw) {
+// Parse the committed file, then apply the shared policy.
+export function checkHostedAuthConfig(text, { projectRef } = {}) {
   try {
-    const url = new URL(String(raw));
-    return url.protocol !== 'https:' || /^(localhost|127(\.\d+){3}|0\.0\.0\.0|\[?::1\]?|host\.docker\.internal|.+\.local)$/i.test(url.hostname);
-  } catch { return true; }
-}
-// Returns a list of problems for the committed (hosted-targeted) default; never includes values from the file.
-export function checkHostedAuthConfig(text) {
-  let config;
-  try { config = parseToml(text); } catch (error) { return [error.message]; }
-  const problems = [];
-  const auth = config.auth ?? {};
-  const testOtp = auth.sms?.test_otp;
-  if (testOtp && Object.keys(testOtp).length) problems.push('[auth.sms.test_otp] has entries; fixed OTPs must not be in the committed config.');
-  const captcha = auth.captcha;
-  if (!captcha || captcha.enabled !== true) problems.push('[auth.captcha] enabled must be true in the committed config.');
-  else {
-    if (captcha.secret !== 'env(SUPABASE_AUTH_CAPTCHA_SECRET)') problems.push('[auth.captcha] secret must be env(SUPABASE_AUTH_CAPTCHA_SECRET).');
-    if (!captcha.provider) problems.push('[auth.captcha] provider is missing.');
-  }
-  for (const [hookName, hook] of Object.entries(auth.hook ?? {})) {
-    if (typeof hook !== 'object' || hook === null || Array.isArray(hook) || (hook.enabled !== undefined && hook.enabled !== false)) {
-      problems.push(`[auth.hook.${hookName}] must be disabled (enabled = false) in the committed config; local hooks live in supabase/config.local.toml.`);
+    const config = parseToml(text);
+    if (Object.values(config.remotes ?? {}).some(remote => remote?.auth !== undefined)) {
+      return ['Remote-specific Auth overrides cannot be checked for promotion.'];
     }
+    return checkAuthRules(config.auth ?? {}, { projectRef });
   }
-  if (auth.site_url !== undefined && badUrl(auth.site_url)) problems.push('[auth] site_url must be an https URL on a non-local host.');
-  if (auth.additional_redirect_urls !== undefined) {
-    const urls = auth.additional_redirect_urls;
-    if (!Array.isArray(urls) || urls.some(badUrl)) problems.push('[auth] additional_redirect_urls must be https URLs on non-local hosts.');
-  }
-  return problems;
+  catch (error) { return [error.message]; }
 }
 
 const GENERATED_HEADER = '# GENERATED, LOCAL ONLY. Do not link or push this workdir.\n';
@@ -142,7 +122,7 @@ if (invoked) {
   if (mode === 'check') {
     const problems = checkHostedAuthConfig(readFileSync(file ? resolve(file) : join(REPO_ROOT, 'supabase/config.toml'), 'utf8'));
     if (problems.length) { console.error(`Unsafe committed supabase/config.toml:\n- ${problems.join('\n- ')}`); process.exit(1); }
-    console.log('Committed supabase/config.toml is production-safe (no test OTPs, CAPTCHA on, hooks disabled).');
+    console.log('Committed supabase/config.toml is production-safe (no test OTPs, CAPTCHA on, only Send SMS enabled).');
   } else if (mode === 'local') {
     console.log(`Generated ${generateLocalWorkdir()}\nRun: supabase start --workdir .supabase-local`);
   } else { console.error('Usage: hosted-auth-config.mjs check [file] | local'); process.exit(2); }

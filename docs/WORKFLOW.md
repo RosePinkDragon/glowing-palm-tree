@@ -61,6 +61,31 @@ Checked on 30 November 2026:
 
 To re-check: read `GET /repos/RosePinkDragon/glowing-palm-tree/rulesets/28394332` and `GET /repos/RosePinkDragon/glowing-palm-tree/rules/branches/main`, then confirm the rules above and that a PR with pending or red checks cannot merge.
 
+## Browser journey enforcement (#206)
+
+`tests/browser/journeys.json` is the single source of truth for Browser QA. Its `shards` map names the journeys each App CI `suites` shard runs; the matrix in `.github/workflows/app-ci.yml` only lists shard names, and every shard job runs `node scripts/browser-journeys.mjs run <shard>`. To add a journey, add one line to a shard in the manifest. Nothing else is needed, so two PRs that add journeys to the same shard touch only that list.
+
+Every executable file in `tests/browser` must be accounted for exactly once:
+
+| Class | Where | Rule |
+| --- | --- | --- |
+| Required gate | a shard in `shards` | CI runs it and fails on a non-zero exit, a signal or a spawn error. The runner still runs the rest of the shard, then fails it. |
+| Helper | `helpers` | Imported by journeys, no entry point of its own (`dish-sheet`, `offer-mocks`, `otp-login`). A written reason is required. |
+| Optional/manual | `manual` | Documented manual-only script. A written reason is required. Currently empty. |
+| Obsolete | deleted | Delete the file and its entry. A listed file that does not exist fails the check. |
+
+`npm run check:browser-journeys` (run in the `quality` job, by `npm test`, and by every shard before it runs) fails with the orphan's path and the fix when a journey file is not in the manifest, when a listed journey is missing or contains a `skip`, `todo` or `only` marker, when a shard is empty or a journey is listed twice, or when the manifest and the CI matrix name different shards. `scripts/browser-journeys.test.mjs` covers each failure with fixture directories.
+
+The eight journeys that earlier reviews called unrun (`account`, `addresses48`, `closed58`, `owner-menu`, `owner48`, `owner53name`, `owner58`, `owner60`) were in fact imported at the end of `smoke.mjs`, so the old smoke shard ran them (about 594 s locally per the #205 baseline, against a 10-minute job limit). They now form the `account-owner` shard and the `smoke` shard passes `--without-standalone-journeys`. Plain `node tests/browser/smoke.mjs` still runs them all for local use. Each shard writes `dist/browser/shard-<name>.json` (per-journey result and seconds) next to its screenshots, uploads it as `browser-evidence-<shard>` even on failure, and prints the table in the job summary.
+
+Local timings on one machine with system Chrome, both shards running at once: smoke 206 s plus quick-checkout 40 s, delete-account 100-115 s and delete-account-web 61 s; `account-owner` 350 s (account 187 s, addresses48 24 s, closed58 37 s, owner-menu 24 s, owner48 11 s, owner53name 9 s, owner58 47 s, owner60 11 s). Treat these as indicative and profile the shards in CI.
+
 ## App CI job selection (#231)
 
 App CI starts with a `changes` job (`.github/scripts/ci-changes.mjs`) that compares the PR merge commit with the base tip and sets flags: `app`, `browser`, `db`, `functions` and `scripts`. Docs-only changes skip every job; script-only changes run only `quality`; database changes run only `postgis-rls`; function changes run only `dispatcher`; app changes run `quality`, `export`, `build` and the browser `suites`. Pushes to `main`, manual runs, workflow, `package.json` and lockfile changes, and any path the script does not recognise run everything. The `ci` job always runs and is the one App CI check to require: it passes when jobs were skipped as unneeded and fails when a needed job failed, was cancelled or did not run. `Delivery policy` and `policy` run on every PR. `npm run coverage` runs the Node suites once with coverage (report only, no threshold) and writes a table to the job summary and `coverage/*.lcov`, uploaded as the `coverage` artifact.
+
+## Supabase promotion (#212)
+
+Set `SUPABASE_PROJECT_REF` and `SUPABASE_ACCESS_TOKEN` in the environment on a trusted machine. Run `npm run supabase:config-push -- --project-ref <project-ref>` for config, or `npm run supabase:config-push -- --db --project-ref <project-ref>` for migrations after linking the same project. Both checks must pass before the CLI runs. Send SMS must be the only enabled Auth hook. For config promotion, set `SUPABASE_AUTH_HOOK_SEND_SMS_SECRET` and `SUPABASE_AUTH_CAPTCHA_SECRET` to the dashboard secrets. The wrapper derives the hook URL from the checked project ref and rejects project dotenv Auth overrides during config promotion. Never commit credentials or project refs.
+
+The CI guard checks npm scripts, Markdown, workflows and shell scripts for bare Supabase promotion commands. To name a forbidden command in Markdown, use a standalone “Do not run” sentence with the command in backticks, followed by `<!-- push-guard: allow-prose -->` on the same line. The marker has no effect in code blocks or executable files.

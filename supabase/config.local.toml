@@ -1,6 +1,6 @@
 # Local development and browser fixtures only (#212). NOT applied to hosted projects: `npm run supabase:local-config`
 # merges these values over supabase/config.toml into a git-ignored workdir for `supabase start`. Keep this file out of
-# any `supabase config push` flow (that command is never used for this repository).
+# the hosted promotion flow.
 
 # These numbers skip the hook and always accept 123456, so no WhatsApp message is sent. Fictional numbers.
 # Keys are the number with country code, without +.
@@ -15,8 +15,8 @@
 [auth.captcha]
 enabled = false
 
-# Local functions address. The secret comes from SUPABASE_AUTH_HOOK_SEND_SMS_SECRET in supabase/.env.local
-# (v1,whsec_<base64>); pass the same value as SEND_SMS_HOOK_SECRET to `supabase functions serve --env-file`.
+# Disable delivery when running the local stack with fixed test OTPs. Override the hosted URI reference
+# so generating a local workdir does not require a hosted project ref.
 [auth.hook.send_sms]
-enabled = true
+enabled = false
 uri = "http://host.docker.internal:54321/functions/v1/send-sms-hook"

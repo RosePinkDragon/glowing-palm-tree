@@ -3,6 +3,9 @@ import { Platform, Pressable, Text, TextInput, View } from 'react-native';
 import { RESEND_COOLDOWN_SECONDS, codeFieldValue, cooldownDeadline, cooldownRemaining, formatAccountPhone, formatCountdown, formatPhone, isCompleteCode, isOtpErrorCode, normalizeIndianMobile, otpErrorCopy, phoneFieldError, phoneFieldValue, type OtpErrorCode } from '@market/core';
 import { ServiceError } from '@market/services';
 import { MarketButton, MarketCard, MarketField, MarketText } from './components';
+import { MarketRow } from './MarketList';
+import { MarketSwitch } from './MarketSwitch';
+import { crashReportsCopy, usageAnalyticsCopy } from './preferences-model';
 import { messageOf, useMarket } from './useMarket';
 import { useMarketFonts, useMarketTheme } from './theme';
 import { sameIdentity } from './checkout-state';
@@ -181,9 +184,14 @@ import type { useNotificationPreferences } from './useNotificationPreferences';
 export function NotificationPreferences({ settings }: { settings: ReturnType<typeof useNotificationPreferences> }) {
   return <View style={{ gap: 12 }}>
     <MarketText variant="heading">Your preferences</MarketText>
-    <MarketText>Help us improve the app with usage analytics and error reports. This stays off unless you turn it on, and you can turn it off at any time.</MarketText>
-    <MarketButton variant="secondary" disabled={!settings.ready || settings.busy} label={settings.prefs.analytics ? 'Turn analytics off' : 'Turn analytics on'} onPress={() => void settings.setAnalytics(!settings.prefs.analytics)} />
+    <MarketRow title="Usage analytics" detail={usageAnalyticsCopy} end={
+      <MarketSwitch label="Usage analytics" hint={usageAnalyticsCopy} value={settings.prefs.analytics} disabled={!settings.ready} onValueChange={enabled => void settings.setAnalytics(enabled)} />
+    } />
     <View accessibilityLiveRegion="polite" role="status"><MarketText>{settings.analyticsMessage}</MarketText></View>
+    <MarketRow title="Crash reports" detail={crashReportsCopy} end={
+      <MarketSwitch label="Crash reports" hint={crashReportsCopy} value={settings.prefs.crashReports} disabled={!settings.ready} onValueChange={enabled => void settings.setCrashReports(enabled)} />
+    } />
+    <View accessibilityLiveRegion="polite" role="status"><MarketText>{settings.crashReportsMessage}</MarketText></View>
     <MarketText>Receive notifications about updates to your orders.</MarketText>
     <MarketButton variant="secondary" disabled={!settings.ready || settings.busy} label={settings.prefs.push ? 'Turn notifications off' : 'Turn notifications on'} onPress={() => settings.setPush(!settings.prefs.push)} />
     <View accessibilityLiveRegion="polite" role="status"><MarketText>{settings.pushMessage}</MarketText></View>

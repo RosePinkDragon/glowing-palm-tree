@@ -105,7 +105,7 @@ async function run(slug, brand) {
     // This phone's saved data for the account: both restaurants' keys, the old own-name copy and the account's preferences and leave request.
     const uid = encodeURIComponent(users[0].id);
     await page.evaluate(([slugA, slugB, id]) => {
-      localStorage.setItem(`market:own-name:${id}`, 'Asha Patil'); localStorage.setItem(`market:preferences:${slugA}:customer:${id}`, '{"analytics":false,"push":false}');
+      localStorage.setItem(`market:own-name:${id}`, 'Asha Patil'); localStorage.setItem(`market:preferences:${slugA}:customer:${id}`, '{"analytics":false,"push":false}'); localStorage.setItem(`market:preferences:v2:${slugA}:customer:${id}`, '{"analytics":false,"crashReports":false,"push":false}');
       localStorage.setItem(`market:leave:${slugA}:${id}`, '{"version":1}'); localStorage.setItem(`market:checkout:${slugB}`, 'x'); localStorage.setItem(`market:cart:${slugB}`, 'x');
     }, [slug, otherSlug, uid]);
 
