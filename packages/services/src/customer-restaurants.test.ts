@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createMarketServices, ServiceError } from './index.ts';
+import { ServiceError } from './index.ts';
+import { createTestMarketServices, signInFixture } from './test-auth.ts';
 
 const user = '52100000-0000-4000-8000-000000000001', sid = '52100000-0000-4000-9000-000000000001';
 const ammu = '10000000-0000-4000-8000-000000000001', kokani = '10000000-0000-4000-8000-000000000002';
@@ -8,7 +9,7 @@ const gen = (n: number) => `52100000-0000-4000-a000-00000000000${n}`;
 const jwt = (id = user) => `${Buffer.from('{}').toString('base64url')}.${Buffer.from(JSON.stringify({ sub: id, session_id: sid, role: 'authenticated', exp: Math.floor(Date.now() / 1000) + 3600 })).toString('base64url')}.sig`;
 const link = (business: string, slug: string, name: string, n: number, state = 'active') => ({ business_id: business, generation: gen(n), state, businesses: { slug, name } });
 
-async function run(rows: unknown, work: (service: ReturnType<typeof createMarketServices>, urls: URL[]) => Promise<void>, options: { audience?: 'customer' | 'admin'; status?: number } = {}) {
+async function run(rows: unknown, work: (service: ReturnType<typeof createTestMarketServices>, urls: URL[]) => Promise<void>, options: { audience?: 'customer' | 'admin'; status?: number } = {}) {
   const original = globalThis.fetch, urls: URL[] = [];
   globalThis.fetch = async (input) => {
     const url = new URL(String(input)), name = url.pathname.split('/').at(-1);
@@ -17,8 +18,8 @@ async function run(rows: unknown, work: (service: ReturnType<typeof createMarket
     throw new Error(`unexpected ${url.pathname}`);
   };
   const storage = new Map<string, string>();
-  const service = createMarketServices({ audience: options.audience ?? 'customer', businessSlug: 'ammu-sammu', config: { url: 'https://list.test', anonKey: 'sb_publishable_test' }, storage: { getItem: k => storage.get(k) ?? null, setItem: (k, v) => { storage.set(k, v); }, removeItem: k => { storage.delete(k); } } });
-  try { await service.auth.signIn('c@example.test', 'synthetic-password'); await work(service, urls); } finally { service.dispose(); globalThis.fetch = original; }
+  const service = createTestMarketServices({ audience: options.audience ?? 'customer', businessSlug: 'ammu-sammu', config: { url: 'https://list.test', anonKey: 'sb_publishable_test' }, storage: { getItem: k => storage.get(k) ?? null, setItem: (k, v) => { storage.set(k, v); }, removeItem: k => { storage.delete(k); } } });
+  try { await signInFixture(service, 'c@example.test', 'synthetic-password'); await work(service, urls); } finally { service.dispose(); globalThis.fetch = original; }
 }
 const code = (value: string) => (error: unknown) => error instanceof ServiceError && error.code === value;
 

@@ -1,7 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { isOpenNow } from '@market/core';
-import { createMarketServices, mapOpeningHours, mapRestaurantSettingsView, OpeningHoursValidationError, OutsideHoursError, ServiceError } from './index.ts';
+import { mapOpeningHours, mapRestaurantSettingsView, OpeningHoursValidationError, OutsideHoursError, ServiceError } from './index.ts';
+import { createTestMarketServices, signInFixture } from './test-auth.ts';
 
 const jwt = (sub = 'owner', sessionId = 'session') => `${Buffer.from('{}').toString('base64url')}.${Buffer.from(JSON.stringify({ sub, session_id: sessionId, role: 'authenticated', exp: Math.floor(Date.now() / 1000) + 3600 })).toString('base64url')}.sig`;
 const itemId = '25300000-0000-4000-8000-000000000001';
@@ -26,8 +27,8 @@ async function fixture(audience: 'admin' | 'customer', hours: { opens_at: string
     if (state.rpcBody !== undefined) return Response.json(state.rpcBody, { status: state.rpcStatus });
     return Response.json({ opens_at: body.p_opens_at === null ? null : String(body.p_opens_at).slice(0, 5), closes_at: body.p_closes_at === null ? null : String(body.p_closes_at).slice(0, 5), settings_version: body.p_expected_version + 1 });
   };
-  const service = createMarketServices({ businessSlug: 'ammu-sammu', audience, config: { url: 'https://hours.example.test', anonKey: 'sb_publishable_test' } });
-  await service.auth.signIn('user@example.test', 'password');
+  const service = createTestMarketServices({ businessSlug: 'ammu-sammu', audience, config: { url: 'https://hours.example.test', anonKey: 'sb_publishable_test' } });
+  await signInFixture(service, 'user@example.test', 'password');
   return { service, state, cleanup: () => { service.dispose(); globalThis.fetch = original; } };
 }
 const refusal = (hint: string | null) => ({ code: 'PT409', message: 'restaurant is outside its opening hours', details: 'OUTSIDE_HOURS', hint });
@@ -47,7 +48,7 @@ test('getBusiness and the settings read return the hours as HH:MM, and isOpenNow
   try { assert.equal((await none.service.getBusiness()).openingHours, null); } finally { none.cleanup(); }
   const midnight = await fixture('customer', { opens_at: '11:00:00', closes_at: '00:00:00' });
   try { assert.deepEqual((await midnight.service.getBusiness()).openingHours, { opensAt: '11:00', closesAt: '00:00' }); } finally { midnight.cleanup(); }
-  const demo = createMarketServices({ businessSlug: 'kokani-dine-inn', audience: 'customer', config: {} });
+  const demo = createTestMarketServices({ businessSlug: 'kokani-dine-inn', audience: 'customer', config: {} });
   assert.equal((await demo.getBusiness()).openingHours, null);
   demo.dispose();
 });
@@ -114,7 +115,7 @@ test('saveOpeningHours validates before any request and maps the server refusals
     await assert.rejects(customer.service.saveOpeningHours({ opensAt: '09:00', closesAt: '19:30', expectedVersion: 3 }), (error: unknown) => error instanceof ServiceError && error.code === 'ADMIN_REQUIRED');
     assert.equal(customer.state.rpc.length, 0);
   } finally { customer.cleanup(); }
-  const demo = createMarketServices({ businessSlug: 'ammu-sammu', audience: 'admin', config: {} });
+  const demo = createTestMarketServices({ businessSlug: 'ammu-sammu', audience: 'admin', config: {} });
   await assert.rejects(demo.saveOpeningHours({ opensAt: '09:00', closesAt: '19:30', expectedVersion: 3 }), (error: unknown) => error instanceof ServiceError && error.code === 'DEMO_MODE');
   demo.dispose();
 });

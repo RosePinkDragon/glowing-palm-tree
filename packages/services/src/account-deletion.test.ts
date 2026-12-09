@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createMarketServices, ServiceError } from './index.ts';
+import { ServiceError } from './index.ts';
+import { createTestMarketServices, signInFixture } from './test-auth.ts';
 
 const customerA = '20000000-0000-4000-8000-000000000001';
 const customerB = '20000000-0000-4000-8000-000000000002';
@@ -8,9 +9,9 @@ const stamp = '2026-11-26T10:00:00.123456+00:00';
 const code = (expected: string) => (error: unknown) => error instanceof ServiceError && error.code === expected;
 
 /** The real SDK against a deterministic HTTP fixture of the auth endpoints and the request_account_deletion RPC. */
-async function fixture(run: (f: { service: ReturnType<typeof createMarketServices>; create: (audience?: 'customer' | 'admin') => ReturnType<typeof createMarketServices>;
+async function fixture(run: (f: { service: ReturnType<typeof createTestMarketServices>; create: (audience?: 'customer' | 'admin') => ReturnType<typeof createTestMarketServices>;
   calls: { body: unknown; headers: Headers }[]; answer: (response: Response | (() => Response)) => void }) => Promise<void>) {
-  const originalFetch = globalThis.fetch, calls: { body: unknown; headers: Headers }[] = [], services: ReturnType<typeof createMarketServices>[] = [];
+  const originalFetch = globalThis.fetch, calls: { body: unknown; headers: Headers }[] = [], services: ReturnType<typeof createTestMarketServices>[] = [];
   let next: (() => Response) | undefined;
   const token = (id: string) => `${Buffer.from('{}').toString('base64url')}.${Buffer.from(JSON.stringify({ sub: id, role: 'authenticated', exp: Math.floor(Date.now() / 1000) + 3600 })).toString('base64url')}.signature`;
   const userFrom = (headers: HeadersInit | undefined) => {
@@ -31,13 +32,13 @@ async function fixture(run: (f: { service: ReturnType<typeof createMarketService
   };
   const create = (audience: 'customer' | 'admin' = 'customer') => {
     const values = new Map<string, string>();
-    const service = createMarketServices({ businessSlug: 'ammu-sammu', audience, config: { url: 'https://account-deletion.test', anonKey: 'sb_publishable_test' }, storage: {
+    const service = createTestMarketServices({ businessSlug: 'ammu-sammu', audience, config: { url: 'https://account-deletion.test', anonKey: 'sb_publishable_test' }, storage: {
       getItem: k => values.get(k) ?? null, setItem: (k, v) => { values.set(k, v); }, removeItem: k => { values.delete(k); } } });
     services.push(service); return service;
   };
   const service = create();
   try {
-    await service.auth.signIn('customer@example.test', 'synthetic-password');
+    await signInFixture(service, 'customer@example.test', 'synthetic-password');
     await run({ service, create, calls, answer: r => { next = typeof r === 'function' ? r : () => r; } });
   } finally { for (const s of services) s.dispose(); globalThis.fetch = originalFetch; }
 }
@@ -86,7 +87,7 @@ test('guests and the owner app fail closed without calling the RPC', async () =>
   await fixture(async ({ create, calls }) => {
     await assert.rejects(create().requestAccountDeletion(), code('SIGN_IN_REQUIRED'));
     const admin = create('admin');
-    await admin.auth.signIn('owner@example.test', 'synthetic-password');
+    await signInFixture(admin, 'owner@example.test', 'synthetic-password');
     await assert.rejects(admin.requestAccountDeletion(), code('CUSTOMER_REQUIRED'));
     assert.equal(calls.length, 0);
   });
