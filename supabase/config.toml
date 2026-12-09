@@ -15,12 +15,17 @@ verify_jwt = false
 [functions.send-sms-hook]
 verify_jwt = false
 
+# Auth.getUser verifies the bearer before the handler can make a privileged request.
+[functions.change-phone]
+verify_jwt = false
+
 # Phone login by one-time code (#50). Codes are sent by the send_sms hook below, as a WhatsApp authentication
 # template through MSG91, so no SMS provider is configured here. Needs a Supabase CLI that knows
 # `otp_expiry` under [auth.sms] (3.x). Hosted projects: set the same values in the dashboard, see docs/RELEASE.md.
 [auth.sms]
 enabled = true
-enable_confirmations = false
+# GoTrue can bypass the phone_change code when this is off.
+enable_confirmations = true
 template = "Your code is {{ .Code }}"
 # Minimum time before another code can be requested for the same number (the apps show this as a cooldown).
 max_frequency = "30s"

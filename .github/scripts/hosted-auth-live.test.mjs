@@ -5,7 +5,7 @@ import { checkHostedAuthConfig } from './hosted-auth-config.mjs';
 import { checkLiveAuth } from './hosted-auth-live.mjs';
 const env = { SUPABASE_PROJECT_REF: 'abcdefghijklmnopqrst', SUPABASE_ACCESS_TOKEN: 'fake-token' };
 const uri = `https://${env.SUPABASE_PROJECT_REF}.supabase.co/functions/v1/send-sms-hook`;
-const safe = { external_email_enabled: false, external_phone_enabled: true, disable_signup: false, sms_test_otp: '', sms_otp_exp: 600, sms_max_frequency: 30, rate_limit_sms_sent: 30, security_captcha_enabled: true, security_captcha_provider: 'turnstile', security_captcha_secret: 'fake-secret', site_url: 'https://example.org', uri_allow_list: 'https://example.org', hook_custom_access_token_enabled: false, hook_mfa_verification_attempt_enabled: false, hook_password_verification_attempt_enabled: false, hook_send_sms_enabled: true, hook_send_sms_uri: uri, hook_send_sms_secrets: 'fake-hook-secret', hook_send_email_enabled: false, hook_before_user_created_enabled: false, hook_after_user_created_enabled: false };
+const safe = { external_email_enabled: false, external_phone_enabled: true, sms_autoconfirm: false, disable_signup: false, sms_test_otp: '', sms_otp_exp: 600, sms_max_frequency: 30, rate_limit_sms_sent: 30, security_captcha_enabled: true, security_captcha_provider: 'turnstile', security_captcha_secret: 'fake-secret', site_url: 'https://example.org', uri_allow_list: 'https://example.org', hook_custom_access_token_enabled: false, hook_mfa_verification_attempt_enabled: false, hook_password_verification_attempt_enabled: false, hook_send_sms_enabled: true, hook_send_sms_uri: uri, hook_send_sms_secrets: 'fake-hook-secret', hook_send_email_enabled: false, hook_before_user_created_enabled: false, hook_after_user_created_enabled: false };
 const check = (data, opts = {}) => checkLiveAuth({ env, fetchImpl: async () => ({ ok: true, json: async () => data }), ...opts });
 test('safe response passes without network', async () => assert.deepEqual(await check(safe), []));
 test('unsafe settings fail without leaking values', async () => {
@@ -151,4 +151,13 @@ test('phone sign-up must stay on in both checks (a new number creates its accoun
   assert.ok((await check({ ...safe, disable_signup: true })).length);
   assert.ok((await check({ ...safe, external_phone_enabled: false })).length);
   assert.deepEqual(await check({ ...safe, disable_signup: null, external_phone_enabled: null }), []);
+});
+
+test('hosted phone confirmations must be required', async () => {
+  assert.deepEqual(await check({ ...safe, sms_autoconfirm: false }), []);
+  for (const value of [true, null]) {
+    assert.match((await check({ ...safe, sms_autoconfirm: value })).join(' '), /sms_autoconfirm must be false/);
+  }
+  const { sms_autoconfirm: _removed, ...missing } = safe;
+  assert.match((await check(missing)).join(' '), /missing a required field/);
 });
