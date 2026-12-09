@@ -79,7 +79,7 @@ test('failed backend removal is retained for a retry', async () => {
   await assert.rejects(messaging.disable(), /offline/);
   fail = false;
   await messaging.disable();
-  assert.deepEqual(calls, ['remove', 'remove', 'delete']);
+  assert.deepEqual(calls, ['remove', 'delete', 'remove', 'delete'], 'the local token is dropped even when the server removal fails');
 });
 
 test('web analytics fails closed without verified stream policy before SDK initialization', async () => {
