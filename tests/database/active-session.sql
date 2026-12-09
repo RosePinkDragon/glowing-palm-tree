@@ -1,6 +1,6 @@
 \set ON_ERROR_STOP on
 -- Active-session authorization (#213 slice A). A JWT can stay unexpired after its Auth session was signed out (row
--- deleted) or expired (not_after in the past). The checkout, owner, offer and notification-marker RPCs must then refuse and
+-- deleted) or expired (not_after in the past). The checkout, owner and offer RPCs must then refuse and
 -- leave the database untouched. Also: missing, null, malformed and another user's session_id, and the happy path
 -- including an idempotent checkout retry. Self-contained; rolls back. Every identity here sets request.jwt.claims
 -- explicitly, so the fixture's implicit session is never used.
@@ -53,8 +53,7 @@ create function public.t_state() returns jsonb language sql security definer set
     'accepting', (select accepting_orders from public.businesses where slug='ammu-sammu'),
     'accepting_changes', (select count(*) from public.accepting_orders_changes),
     'item_sort', (select jsonb_agg(jsonb_build_array(id,sort_order) order by id) from public.menu_items where category_id='21300000-0000-4000-8000-0000000000c1'),
-    'category_sort', (select jsonb_agg(jsonb_build_array(id,sort_order) order by id) from public.menu_categories where business_id='10000000-0000-4000-8000-000000000001'),
-    'notifications', (select coalesce(jsonb_agg(jsonb_build_array(id,read_at) order by id),'[]') from public.customer_notifications where user_id=public.t_user(1))) $$;
+    'category_sort', (select jsonb_agg(jsonb_build_array(id,sort_order) order by id) from public.menu_categories where business_id='10000000-0000-4000-8000-000000000001')) $$;
 -- Redemptions are owner-readable only, so count them with definer rights.
 create function public.t_redemptions() returns bigint language sql security definer set search_path = '' as $$ select count(*) from public.offer_redemptions $$;
 create function public.t_cart() returns jsonb language sql stable as $$
@@ -81,9 +80,8 @@ end $$;
 -- Every protected RPC, each as its proper actor (1 customer, 3 owner), and the database must be unchanged afterwards.
 -- The two orders are placed in the happy-path section below.
 create function public.t_refuse_all(mode text) returns void language plpgsql as $$
-declare before_state jsonb := public.t_state(); o2 uuid := public.t_order(2); n1 uuid;
+declare before_state jsonb := public.t_state(); o2 uuid := public.t_order(2);
 begin
-  select id into n1 from public.customer_notifications where user_id=public.t_user(1) order by id limit 1;
   perform public.t_denied(1, mode, 'select public.t_place(3, current_setting(''t.accepted_quote'')::jsonb)');                -- a new checkout
   perform public.t_denied(1, mode, 'select public.t_place(1, current_setting(''t.accepted_quote'')::jsonb)');                -- a retry of an order that already exists
   perform public.t_denied(1, mode, $q$select public.place_order('ammu-sammu',public.t_cart(),public.test_delivery('Session'),null,'21300000-0000-4000-9000-000000000004',current_setting('t.accepted_quote')::jsonb,null)$q$);
@@ -94,8 +92,6 @@ begin
   perform public.t_denied(3, mode, 'select public.set_accepting_orders(''ammu-sammu'',false)');
   perform public.t_denied(3, mode, 'select public.reorder_menu_items(''ammu-sammu'',''21300000-0000-4000-8000-0000000000c1'',array[''21300000-0000-4000-8000-0000000000d2'',''21300000-0000-4000-8000-0000000000d1'']::uuid[])');
   perform public.t_denied(3, mode, 'select public.reorder_menu_categories(''ammu-sammu'',(select array_agg(id order by sort_order desc,id) from public.menu_categories where business_id=''10000000-0000-4000-8000-000000000001''))');
-  perform public.t_denied(1, mode, format('select public.mark_customer_notification_read(''ammu-sammu'',%L::uuid)', n1));
-  perform public.t_denied(1, mode, 'select public.mark_all_customer_notifications_read(''ammu-sammu'')');
   perform public.test_assert(public.t_state() = before_state, 'refused calls (' || mode || ') leave the database unchanged');
 end $$;
 
@@ -135,9 +131,6 @@ do $$ declare d text; begin
     if not (sqlstate='42501' and sqlerrm='business unavailable' and coalesce(d,'')='') then raise; end if; end;
 end $$;
 select public.t_as(1);
-select public.test_assert((select count(*)>=1 from public.customer_notifications where user_id=public.t_user(1)), 'the customer has notifications to mark');
-select public.test_assert(public.mark_customer_notification_read('ammu-sammu',(select id from public.customer_notifications where user_id=public.t_user(1) order by id limit 1)), 'marking one read works with an active session');
-select public.test_assert(public.mark_all_customer_notifications_read('ammu-sammu')>=0, 'marking all read works with an active session');
 
 -- 2. Claims that never name an active session of the caller. ------------------------------------------------------
 select public.t_refuse_all('missing');

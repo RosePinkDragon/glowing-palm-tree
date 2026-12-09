@@ -4,15 +4,7 @@ The seed is demonstration data (it uses the order prefixes `AMS` and `KDI`; real
 
 The run applies every file in `supabase/migrations` (the single pre-release baseline, #131) once per PostGIS layout: `all_fresh` (a fresh install) and `all_existing` (PostGIS already in `public`). It then applies `seed.sql` and `helpers.sql` and runs every suite and the concurrent races against that schema. Suites that share `final-fixture.sql` (isolation, checkout, notifications, notification-routing, accepting-orders, pricing) run in that order. Orders are always placed through a saved address (`customer_addresses` row plus `address_id`/`address_version`) with the exact accepted-pricing quote from `test_quote`. There is no upgrade path to test before the first persistent deployment; after it, add upgrade checks for each forward-only migration.
 
-`customer-notifications.sql` checks every event, placement and source-event replay,
-push retries/device independence, transaction rollback, RLS/column permissions,
-all four RPCs, owner/dual-role denial, restaurant isolation, keyset ties and
-microseconds, monotonic read markers, and trusted expiry/lifecycle cleanup.
-`customer-notifications-races.sh` is sourced in both final-schema layouts. It
-observes real lock waits for concurrent placement replay and stale-version
-transitions, then checks persisted order/event counts and the losing result.
-The feed stays outside Realtime. Cleanup is callable only by trusted code; these
-tests install no pg_cron and configure no scheduler or remote Supabase project.
+The customer notification feed (`customer_notifications`, its RPCs and the order trigger) was dropped by #306. `leave-business.sql` asserts the objects are gone and that the order push trigger remains, and `notifications.sql` still proves order updates queue `notification_outbox` rows. `leave-business.sql`, `account-deletion.sql` and their race suites still check that leaving a restaurant and deleting an account clear the same other data as before.
 
 `owner-display-name.sql` verifies the private definer/public invoker boundary,
 minimal grants, self/restaurant scope, active sessions, the unchanged Unicode

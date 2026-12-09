@@ -14,7 +14,8 @@ relationship_sql >/dev/null <<'SQL'
 insert into auth.users(id) values ('35200000-0000-4000-8000-000000000009');
 insert into auth.sessions(id,user_id) values ('35200000-0000-4000-8000-000000000009','35200000-0000-4000-8000-000000000009');
 insert into public.customer_addresses(customer_id,label,house,street_area,latitude,longitude,location_source) values ('35200000-0000-4000-8000-000000000009','home','Lifecycle house','Lifecycle road',0.5,0.5,'pin');
-update public.businesses set accepting_orders=true where slug='ammu-sammu';
+update public.businesses set is_demo=false,ordering_enabled=true,accepting_orders=true,delivery_fee_paise=0,min_order_paise=0 where slug='ammu-sammu';
+update public.menu_items set is_demo=false,available=true,price_paise=15000 where id='20000000-0000-4000-8000-000000000001';
 SQL
 relationship_auth="set role authenticated; select set_config('request.jwt.claim.sub','35200000-0000-4000-8000-000000000009',false); select set_config('request.jwt.claims','{\"session_id\":\"35200000-0000-4000-8000-000000000009\"}',false);"
 relationship_place() {
