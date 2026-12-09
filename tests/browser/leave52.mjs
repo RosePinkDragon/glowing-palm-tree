@@ -3,9 +3,9 @@ import { mkdir } from 'node:fs/promises';
 import { chromium } from 'playwright';
 import { serveWeb } from '../../scripts/serve-web.mjs';
 import { offerRpcMock } from './offer-mocks.mjs';
-import { otpSignIn, profilesUnavailable } from './otp-login.mjs';
+import { answerProfile, otpSignIn } from './otp-login.mjs';
 
-// #52 customer screen slice: "Leave [restaurant]" in Account settings, in both brands. Real customer exports and the
+// #52 customer screen slice: "Leave [restaurant]" on Edit profile, above Delete my account, in both brands. Real customer exports and the
 // installed SDK, with deterministic synthetic HTTP (the leave/join/place_order RPCs are fixtures).
 const api = 'https://market-fixture.supabase.co';
 const userId = '52600000-0000-4000-8000-000000000001';
@@ -54,7 +54,7 @@ try {
       assert.equal(url.origin, api, 'no third-party requests');
       const json = (value, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(value) });
       const offerMock = offerRpcMock(url, json); if (offerMock) return offerMock;
-      if (url.pathname === '/rest/v1/profiles') return profilesUnavailable(route); // the drawer reads the profile (#45): unavailable here
+      if (url.pathname === '/rest/v1/profiles') return answerProfile({ mode: 'live', names: { [userId]: 'Rohan Sawant' }, reads: [], writes: [] }, route); // Edit profile (#45) shows the saved name
       const rpc = url.pathname.replace('/rest/v1/rpc/', ''), method = request.method();
       if (url.pathname === '/auth/v1/token') return json(session);
       if (url.pathname === '/auth/v1/user') return json(user);
@@ -105,29 +105,34 @@ try {
     const text = value => visible(page.getByText(value, { exact: true }));
     const shot = async file => { await page.waitForTimeout(500); return page.screenshot({ path: `${shots}/${slug}-leave-${file}.png` }); };
     const stored = key => page.evaluate(k => localStorage.getItem(k), key);
-    const signedIn = () => page.waitForFunction(() => document.body.innerText.includes('Your account'));
+    const signedIn = () => page.waitForFunction(() => document.body.innerText.includes('Delete my account')); // Edit profile is on screen (the row shows whatever the profile read answers)
     try {
       // 1. One restaurant: the option is hidden (customer-business read happens, nothing is offered).
-      await page.goto(`${server.url}/account`, { waitUntil: 'networkidle' }); await signedIn();
-      await text('Sign out').waitFor();
+      await page.goto(`${server.url}/profile`, { waitUntil: 'networkidle' }); await signedIn();
+      await text('Delete my account').waitFor();
       await page.waitForTimeout(400);
       assert.equal(await button(`Leave ${name}`).count(), 0, 'hidden while linked to one restaurant only');
       assert.equal(await visible(page.getByText(/Your account stays for the/)).count(), 0);
 
-      // 2. Two restaurants, reached through the drawer's Account settings: shown with the other restaurant's real name.
+      // 2. Two restaurants, reached through the drawer's Edit profile: shown with the other restaurant's real name, above Delete my account.
       fixture.links = [link(slug), link(otherSlug)];
       await page.goto(server.url, { waitUntil: 'networkidle' });
-      await button('Account').click(); await button('Account settings').click(); await signedIn();
+      await button('Account').click(); await button('Account options').click(); await button('Edit profile').click(); await signedIn();
       const leave = button(`Leave ${name}`); await leave.waitFor();
       const v2Before = JSON.parse(await stored(prefV2Key)); assert.ok(v2Before, 'the seeded split record is present before Leave');
       assert.ok(v2Before.analytics === true && v2Before.crashReports === true, 'both split consents are on before Leave');
       await text(`Your account stays for the ${other} app`).waitFor();
       const box = await leave.boundingBox(); assert.ok(box.height >= 44 && box.width >= 44, 'Leave is at least 44px');
-      assert.ok((await text('Sign out').boundingBox()).y < box.y, 'Leave sits below Sign out, ahead of any later Delete my account');
-      await leave.evaluate(node => node.scrollIntoView({ block: 'center' })); await shot('account');
-      await page.setViewportSize({ width: 1280, height: 800 }); await shot('account-desktop');
+      const deleteRow = await text('Delete my account').boundingBox();
+      assert.ok((await button('Save changes').boundingBox()).y < box.y && box.y + box.height <= deleteRow.y, 'Leave sits below Save changes and directly above Delete my account');
+      await leave.evaluate(node => node.scrollIntoView({ block: 'center' })); await shot('edit-profile');
+      await page.setViewportSize({ width: 1280, height: 800 }); await shot('edit-profile-desktop');
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true, 'no horizontal overflow at 1280');
       await page.setViewportSize({ width: 390, height: 844 });
+      // The Account page no longer carries it.
+      await page.goto(`${server.url}/account`, { waitUntil: 'networkidle' }); await text('Sign out').waitFor(); await page.waitForTimeout(400);
+      assert.equal(await button(`Leave ${name}`).count(), 0, 'the Account page offers no Leave any more');
+      await page.goto(`${server.url}/profile`, { waitUntil: 'networkidle' }); await signedIn(); await leave.waitFor();
 
       // 3. The sheet: honest list, focus on its heading, Escape/Cancel return focus to the trigger.
       await leave.focus(); await page.keyboard.press('Enter');
@@ -206,7 +211,7 @@ try {
       await shot('signed-out');
 
       // 6. Signing in again: Leave is not offered for the left restaurant, and checkout rejoins on request.
-      await otpSignIn(page, { email: 'leave@example.test' }); await signedIn();
+      await otpSignIn(page, { email: 'leave@example.test' }); await page.goto(`${server.url}/profile`, { waitUntil: 'networkidle' }); await signedIn();
       await page.waitForTimeout(400);
       assert.equal(await button(`Leave ${name}`).count(), 0, 'a left restaurant offers no Leave');
       await page.goto(server.url, { waitUntil: 'networkidle' });
