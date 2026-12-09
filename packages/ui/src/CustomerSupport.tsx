@@ -9,6 +9,7 @@ import { MarketIcon } from './MarketIcons';
 import { useFamilies } from './DishAction';
 import { useMarketTheme } from './theme';
 import { businessContactLinks, supportConfig } from './support-model';
+import { PhoneText, useDialMode } from './PhoneAction';
 import { useSupportOrders } from './useSupportOrders';
 import { orderName } from './CustomerOrderStatus';
 import { sameIdentity, type Identity } from './checkout-state';
@@ -30,9 +31,10 @@ function SupportHeading({ children, hidden = false }: { children: string; hidden
   return <Text ref={heading} accessibilityRole="header" aria-level={1} {...(Platform.OS === 'web' ? { tabIndex: -1 } as object : {})} style={hidden ? srOnly : { color: colors.ink, fontSize: 30, lineHeight: 38, fontWeight: '700' }}>{children}</Text>;
 }
 function ContactActions({ business, loading }: { business: ReturnType<typeof useMarket>['business']; loading: boolean }) {
-  const { colors } = useMarketTheme();
+  const { colors, name } = useMarketTheme();
   const [error, setError] = useState('');
   const links = businessContactLinks(business);
+  const dial = useDialMode(links.call);
   const open = async (url: string) => {
     setError('');
     try { await Linking.openURL(url); }
@@ -46,7 +48,7 @@ function ContactActions({ business, loading }: { business: ReturnType<typeof use
   </Pressable>;
   return <View style={{ gap: 10 }}>
     <View nativeID="support-contacts" style={{ flexDirection: 'row', gap: 10 }}>
-      {links.call ? action('Call restaurant', 'Call', 'phone', true, false, () => void open(links.call!)) : null}
+      {links.call ? dial === 'text' ? <PhoneText href={links.call} restaurant={name} /> : action('Call restaurant', 'Call', 'phone', true, false, () => void open(links.call!)) : null}
       {links.whatsapp ? action('WhatsApp restaurant', 'WhatsApp', 'chat', false, false, () => void open(links.whatsapp!)) : null}
     </View>
     {!links.call ? <MarketText variant="muted">{loading ? 'Loading contact details…' : 'Phone support isn\u2019t available right now'}</MarketText> : null}
