@@ -190,10 +190,10 @@ Do these on the deployed domains before enabling ordering for real customers. Us
    select name, (metadata->>'size')::int as bytes
    from storage.objects
    where bucket_id = 'menu-images'
-     and (name !~ '/(card|detail)\.webp$' or (metadata->>'size')::int > 307200);
+     and (name !~ '/(card|detail)\.webp$' or (metadata->>'size')::int > 1048576);
    ```
 
-   Any row is a photo that did not come through the function, for example one uploaded by hand during setup. Open that dish in the owners' app, choose **Change photo** and upload the photo again. The function re-encodes it and queues the old files for cleanup; then use **Retry photo cleanup** in the owner menu.
+   Any row is a photo that did not come through the function, for example one uploaded by hand during setup. Open that dish in the owners' app, choose **Replace photo** (or **Choose another photo**) and upload the photo again. The function re-encodes it and queues the old files for cleanup; then use **Retry photo cleanup** in the owner menu.
 9. With both privacy settings and push off, confirm the browser sends zero Firebase Analytics or Sentry requests. Enable **Usage analytics** and complete a test checkout. Confirm the analytics event reaches its dashboard and a test error sends nothing to Sentry. Turn analytics off and confirm queued sends stop and the browser clears its `_ga` cookies. Enable **Crash reports**, send a test error and confirm Sentry receives it and Analytics receives no requests. Turn crash reports off and confirm no queued reports go out. Verify that checkout makes zero requests to `firebaselogging.googleapis.com` and `firebaselogging-pa.googleapis.com`.
 9a. On each of the four deployed sites, open DevTools, enable **Preserve log** in Console and Network, and reload. Confirm the document response has the `Content-Security-Policy` header and the Console reports no CSP violations while doing the following:
    - Sign in through Turnstile on both customer sites and both owner sites.
