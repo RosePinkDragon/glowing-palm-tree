@@ -2,23 +2,24 @@
 -- Owners check and reset a customer's checkout budget (#216, criterion 5). Self-contained; everything rolls back.
 -- Users: 1 A owns Ammu Sammu; 2 B owns Kokani Dine Inn; 3 C is a customer of BOTH restaurants (50 Ammu orders, 3 Kokani orders);
 -- 4 D is a Kokani-only customer; 5 U has an account and no restaurant; 6 L left Ammu; 7 P is pending deletion (linked to Ammu);
--- 8 R owns Ammu (rate limit); 9 S owns Ammu (old attempts, then removed).
+-- 8 R owns Ammu (rate limit); 9 S owns Ammu (old attempts, then removed); 10 owns Ammu but is pending deletion; 11 and 12 own Ammu
+-- (lock checks).
 begin;
 create function public.ob_user(n integer) returns uuid language sql immutable as $$ select ('21600000-0000-4000-8000-'||lpad(n::text,12,'0'))::uuid $$;
 -- Run as role r (and user n when not null); returns the answer, or raises what the statement raised.
-create function public.ob_call(r text, n integer, fn text, slug text, phone text) returns jsonb language plpgsql as $$
+create function public.ob_call(r text, n integer, fn text, slug text, phone text, p_claims text default '') returns jsonb language plpgsql as $$
 declare answer jsonb;
 begin
   perform set_config('request.jwt.claim.sub', coalesce(public.ob_user(n)::text,''), false);
-  perform set_config('request.jwt.claims','',false);
+  perform set_config('request.jwt.claims', p_claims, false);
   execute format('set local role %I', r);
   begin execute format('select public.%I($1,$2)', fn) into answer using slug, phone; exception when others then reset role; raise; end;
   reset role; return answer;
 end $$;
-create function public.ob_fails(r text, n integer, fn text, slug text, phone text, state text, what text) returns void language plpgsql as $$
+create function public.ob_fails(r text, n integer, fn text, slug text, phone text, state text, what text, p_claims text default '') returns void language plpgsql as $$
 declare d text; m text;
 begin
-  begin perform public.ob_call(r, n, fn, slug, phone); raise exception 'accepted: % % %', r, n, fn;
+  begin perform public.ob_call(r, n, fn, slug, phone, p_claims); raise exception 'accepted: % % %', r, n, fn;
   exception when others then
     get stacked diagnostics d = pg_exception_detail; m = sqlerrm;
     if m like 'accepted:%' then raise; end if;
@@ -33,18 +34,21 @@ create function public.ob_used(slug text, n integer) returns integer language sq
 
 insert into auth.users(id,phone) values
  (public.ob_user(1),'919800000001'),(public.ob_user(2),'919800000002'),(public.ob_user(3),'919800000003'),(public.ob_user(4),'919800000004'),
- (public.ob_user(5),'919800000005'),(public.ob_user(6),'919800000006'),(public.ob_user(7),'919800000007'),(public.ob_user(8),'919800000008'),(public.ob_user(9),'919800000009');
+ (public.ob_user(5),'919800000005'),(public.ob_user(6),'919800000006'),(public.ob_user(7),'919800000007'),(public.ob_user(8),'919800000008'),(public.ob_user(9),'919800000009'),(public.ob_user(10),'919800000010'),(public.ob_user(11),'919800000011'),(public.ob_user(12),'919800000012');
 delete from public.business_memberships;
 insert into public.business_memberships(business_id,user_id,role,display_name) values
  ('10000000-0000-4000-8000-000000000001',public.ob_user(1),'admin','Owner A'),
  ('10000000-0000-4000-8000-000000000002',public.ob_user(2),'admin','Owner B'),
  ('10000000-0000-4000-8000-000000000001',public.ob_user(8),'admin','Owner R'),
- ('10000000-0000-4000-8000-000000000001',public.ob_user(9),'admin','Owner S');
+ ('10000000-0000-4000-8000-000000000001',public.ob_user(9),'admin','Owner S'),
+ ('10000000-0000-4000-8000-000000000001',public.ob_user(10),'admin','Owner P'),
+ ('10000000-0000-4000-8000-000000000001',public.ob_user(11),'admin','Owner T'),
+ ('10000000-0000-4000-8000-000000000001',public.ob_user(12),'admin','Owner U');
 insert into public.customer_businesses(customer_id,business_id,state) values
  (public.ob_user(3),'10000000-0000-4000-8000-000000000001','active'),(public.ob_user(3),'10000000-0000-4000-8000-000000000002','active'),
  (public.ob_user(4),'10000000-0000-4000-8000-000000000002','active'),(public.ob_user(6),'10000000-0000-4000-8000-000000000001','left'),
  (public.ob_user(7),'10000000-0000-4000-8000-000000000001','active');
-insert into customer_lifecycle_private.accounts(customer_id,state) values (public.ob_user(7),'deletion_pending') on conflict (customer_id) do update set state='deletion_pending';
+insert into customer_lifecycle_private.accounts(customer_id,state) values (public.ob_user(7),'deletion_pending'),(public.ob_user(10),'deletion_pending') on conflict (customer_id) do update set state='deletion_pending';
 insert into public.customer_addresses(id,customer_id,label,house,street_area,latitude,longitude,location_source)
  values ('74216000-0000-4000-8000-000000000003',public.ob_user(3),'home','House','Road',0.5,0.5,'pin');
 -- 50 Ammu orders and 3 Kokani orders for C, placed just now (the budget trigger lets exactly 50 in).
@@ -92,6 +96,52 @@ do $$ declare fn text; begin
 end $$;
 select public.test_assert(not exists(select 1 from offers_private.owner_budget_attempts where actor_id in (public.ob_user(2),public.ob_user(3),public.ob_user(5))), 'refused callers never reach the rate limit or the lookup');
 select public.test_assert(not exists(select 1 from offers_private.owner_budget_audit) and not exists(select 1 from offers_private.order_budget_resets), 'refusals changed nothing');
+
+-- An owner whose own account is pending deletion is refused identically for an unknown number and for a linked customer, before the lookup.
+do $$ declare fn text; begin
+  foreach fn in array array['owner_check_order_budget','owner_reset_order_budget'] loop
+    perform public.ob_fails('authenticated',10,fn,'ammu-sammu','9800000099','42501','OWNER_ACCESS_REQUIRED');
+    perform public.ob_fails('authenticated',10,fn,'ammu-sammu','9800000003','42501','OWNER_ACCESS_REQUIRED');
+    perform public.ob_fails('authenticated',10,fn,'ammu-sammu','9800000004','42501','OWNER_ACCESS_REQUIRED');
+  end loop;
+end $$;
+select public.test_assert(not exists(select 1 from offers_private.owner_budget_attempts where actor_id=public.ob_user(10)), 'an ineligible owner never reaches the rate limit or the lookup');
+select public.test_assert(not exists(select 1 from offers_private.owner_budget_audit) and not exists(select 1 from offers_private.order_budget_resets), 'ineligible owners changed nothing');
+
+-- Sessions: an ended, forged, foreign or malformed session is refused with INVALID_SESSION for both functions, before anything else.
+insert into auth.sessions(id,user_id,not_after) values ('21600000-0000-4000-8000-0000000000e1', public.ob_user(1), now() - interval '1 hour');
+do $$ declare fn text; claims text; begin
+  foreach fn in array array['owner_check_order_budget','owner_reset_order_budget'] loop
+    foreach claims in array array[
+      '{"session_id":"21600000-0000-4000-8000-0000000000e1"}',                                       -- ended
+      '{"session_id":"21600000-0000-4000-8000-0000000000e2"}',                                       -- forged: no such session
+      '{"session_id":"' || auth.implicit_session(public.ob_user(2)) || '"}',                         -- another user's live session
+      '{"session_id":"not-a-uuid"}', '{"role":"authenticated"}'] loop                                -- malformed, missing
+      perform public.ob_fails('authenticated',1,fn,'ammu-sammu','9800000003','42501','INVALID_SESSION',claims);
+      perform public.ob_fails('authenticated',1,fn,'ammu-sammu','9800000099','42501','INVALID_SESSION',claims);
+    end loop;
+  end loop;
+end $$;
+
+-- Locks: the caller's membership is locked (FOR SHARE) BEFORE any answer, found or not. Row locks last to the end of this transaction,
+-- so xmax shows them without a second session. Disabling the under-lock re-check, or moving it after the not-found return, fails here.
+select public.test_assert((select count(*)=0 from public.business_memberships where user_id in (public.ob_user(11),public.ob_user(12)) and xmax::text <> '0'), 'fixture: memberships 11 and 12 are not locked yet');
+do $$ begin
+  perform set_config('request.jwt.claim.sub', public.ob_user(11)::text, false); perform set_config('request.jwt.claims','',false);
+  set local role authenticated;
+  perform public.owner_check_order_budget('ammu-sammu','9800000099');   -- unknown number
+  reset role;
+end $$;
+select public.test_assert((select xmax::text <> '0' from public.business_memberships where user_id=public.ob_user(11)) and (select xmax::text = '0' from public.business_memberships where user_id=public.ob_user(12)),
+  'a not-found answer is given only after the owner membership is locked under the lock');
+do $$ begin
+  perform set_config('request.jwt.claim.sub', public.ob_user(12)::text, false); perform set_config('request.jwt.claims','',false);
+  set local role authenticated;
+  perform public.owner_check_order_budget('ammu-sammu','9800000003');   -- linked customer
+  reset role;
+end $$;
+select public.test_assert((select xmax::text <> '0' from public.business_memberships where user_id=public.ob_user(12)), 'a found answer is given only after the owner membership is locked under the lock');
+select public.test_assert((select xmax::text = '0' from public.business_memberships where user_id=public.ob_user(10)), 'a refused owner never locked anything');
 
 -- Oracle safety: every number that is not a linked customer of THIS restaurant gives the same answer ----------------------------
 do $$ declare fn text; phone text; answers jsonb; begin
@@ -149,4 +199,6 @@ select public.test_assert((public.ob_call('authenticated',9,'owner_check_order_b
 -- A removed owner is refused.
 delete from public.business_memberships where user_id=public.ob_user(9);
 select public.ob_fails('authenticated',9,'owner_reset_order_budget','ammu-sammu','9800000003','42501','OWNER_ACCESS_REQUIRED');
+select public.ob_fails('authenticated',9,'owner_check_order_budget','ammu-sammu','9800000099','42501','OWNER_ACCESS_REQUIRED');
+select public.ob_fails('authenticated',9,'owner_check_order_budget','ammu-sammu','9800000003','42501','OWNER_ACCESS_REQUIRED');
 rollback;

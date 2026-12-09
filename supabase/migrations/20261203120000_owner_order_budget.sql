@@ -18,7 +18,9 @@
 -- Lock order (extends docs/RELEASE.md; never reverse it):
 --   users KEY SHARE -> sessions SHARE (require_active_session) -> advisory lock "owner-budget:actor" (per owner, rate limit)
 --   -> [reset only] accounts FOR UPDATE of the customer (lock_account, as checkout does) -> businesses FOR KEY SHARE
---   -> the caller's admin membership FOR SHARE (re-checked here, under the locks) -> order_budget_resets row (inside manage_order_budget).
+--   -> the caller's admin membership FOR SHARE (re-checked under the locks BEFORE any answer, found or not) -> order_budget_resets
+--   row (inside manage_order_budget). The account lock cannot move after the membership lock: request_account_deletion of an owner
+--   who is also this customer takes accounts and then memberships, so that order would be a cycle.
 --   remove_owner takes businesses FOR NO KEY UPDATE and then memberships FOR UPDATE; it conflicts only with the membership FOR SHARE,
 --   and nothing that holds the membership lock waits for an accounts or advisory lock that the reset holds, so there is no cycle.
 --
@@ -71,10 +73,13 @@ declare
 begin
   -- users KEY SHARE, then sessions SHARE: INVALID_SESSION for a missing, expired or foreign session.
   perform customer_lifecycle_private.require_active_session(caller);
-  -- Cheap unlocked screen: a customer or another restaurant's owner never reaches a lock, the rate limit or the lookup.
+  -- Cheap unlocked screen. Every owner state that may not use this (not an owner, another restaurant, an unknown slug, an account pending
+  -- deletion) is refused here, identically and before any rate limit, lock or customer lookup.
   select b.id into business from public.businesses b join public.business_memberships m
     on m.business_id = b.id and m.user_id = caller and m.role = 'admin' where b.slug = p_business_slug;
-  if business is null then raise exception 'owner access required' using errcode = '42501', detail = 'OWNER_ACCESS_REQUIRED'; end if;
+  if business is null or not owner_membership_private.is_usable_owner(business, caller) then
+    raise exception 'owner access required' using errcode = '42501', detail = 'OWNER_ACCESS_REQUIRED';
+  end if;
   if p_reset is null or p_customer_phone is null or char_length(p_customer_phone) > 32 then
     raise exception 'invalid phone' using errcode = '22023', detail = 'INVALID_PHONE';
   end if;
@@ -91,21 +96,28 @@ begin
   end if;
   insert into offers_private.owner_budget_attempts(actor_id, business_id) values (caller, business);
 
-  -- Linked customers of THIS restaurant only. Auth stores the phone without the plus.
+  -- Candidate: a linked customer of THIS restaurant (Auth stores the phone without the plus). Nothing from this read is returned
+  -- until the owner has been re-checked under the locks below.
   select u.id into customer from auth.users u
     join public.customer_businesses cb on cb.customer_id = u.id and cb.business_id = business and cb.state = 'active'
     where u.phone in (dialed, '+' || dialed)
       and not exists (select 1 from customer_lifecycle_private.accounts a where a.customer_id = u.id and a.state <> 'active');
-  if customer is null then return jsonb_build_object('found', false); end if;
 
-  -- Same order as checkout: the customer's account first (reset only; a read takes no account lock), then the business, then the
-  -- caller's membership, judged under the locks (the caller may have been removed while we waited).
-  if p_reset then perform customer_lifecycle_private.lock_account(customer); end if;
+  -- Locks, in checkout's order: the customer's account first (reset only; the account lock cannot come after the membership lock,
+  -- because request_account_deletion of an owner who is also this customer takes accounts and then memberships), then the business,
+  -- then the caller's membership. An account that changed state meanwhile is simply "not found".
+  if p_reset and customer is not null then
+    begin perform customer_lifecycle_private.lock_account(customer);
+    exception when sqlstate 'PT409' or sqlstate '42501' then customer := null; end;
+  end if;
   perform 1 from public.businesses where id = business for key share;
+  -- The owner is judged under the lock BEFORE any answer, found or not: an owner removed or pending deletion while we waited gets the
+  -- same refusal for every number, so the answer never depends on who is a customer.
   perform 1 from public.business_memberships m where m.business_id = business and m.user_id = caller and m.role = 'admin' for share;
   if not found or not owner_membership_private.is_usable_owner(business, caller) then
     raise exception 'owner access required' using errcode = '42501', detail = 'OWNER_ACCESS_REQUIRED';
   end if;
+  if customer is null then return jsonb_build_object('found', false); end if;
   perform 1 from public.customer_businesses cb where cb.customer_id = customer and cb.business_id = business and cb.state = 'active';
   if not found then return jsonb_build_object('found', false); end if;
 
