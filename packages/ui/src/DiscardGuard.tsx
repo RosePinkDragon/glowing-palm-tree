@@ -6,6 +6,12 @@ import { AccessiblePanel, capturePanelFocus, restorePanelFocus } from './Accessi
 import { discardCopy } from './discard-model';
 
 const keepId = 'discard-keep-editing';
+// Guards that currently own a browser-history entry, outermost first. A Back press belongs to the innermost one (a photo editor
+// over a dish form), so a dirty outer form keeps its own entry and is asked only when nothing inner has one.
+const historyGuards: object[] = [];
+// Pops that guards are causing themselves (taking an entry back out): no other guard may treat one as a user Back, whichever
+// listener runs first.
+let ownPops = 0;
 
 /**
  * Confirm before abandoning unsaved edits (#200). `requestLeave()` runs `onLeave` at once for a clean form and otherwise
@@ -14,21 +20,27 @@ const keepId = 'discard-keep-editing';
  * press asks instead of leaving) and the Android hardware Back button. iOS swipe-back cannot be intercepted here;
  * each screen's own Back/close control is covered everywhere.
  */
-export function useDiscardGuard(dirty: boolean, onLeave: () => void, locked = false): { requestLeave: () => void; confirm: ReactElement | null } {
+export function useDiscardGuard(dirty: boolean, onLeave: () => void, locked = false, interceptBack = true): { requestLeave: () => void; requestLeaveTo: (action: () => void, fallbackFocus?: HTMLElement | null) => void; confirm: ReactElement | null } {
   const [asking, setAsking] = useState(false);
   const dirtyRef = useRef(dirty), leaveRef = useRef(onLeave), askingRef = useRef(false), lockedRef = useRef(locked);
-  const trigger = useRef<HTMLElement | null>(null);
+  const pendingLeave = useRef<(() => void) | null>(null);
+  const trigger = useRef<HTMLElement | null>(null), fallback = useRef<HTMLElement | null>(null);
   const entry = useRef(false), unwinding = useRef<Promise<void> | null>(null);
   dirtyRef.current = dirty; leaveRef.current = onLeave; lockedRef.current = locked;
 
   // While a save is in flight every leave request is ignored, like the screens' disabled close buttons.
-  const ask = useCallback(() => {
+  const ask = useCallback((action?: () => void, fallbackFocus?: HTMLElement | null) => {
     if (askingRef.current || lockedRef.current) return;
+    pendingLeave.current = action ?? null; fallback.current = fallbackFocus ?? null;
     trigger.current = capturePanelFocus(); askingRef.current = true; setAsking(true);
   }, []);
-  const requestLeave = useCallback(() => { if (lockedRef.current) return; if (dirtyRef.current) ask(); else leaveRef.current(); }, [ask]);
-  const keep = useCallback(() => { askingRef.current = false; setAsking(false); restorePanelFocus(trigger.current); }, []);
-  const discard = useCallback(() => { askingRef.current = false; setAsking(false); leaveRef.current(); }, []);
+  const requestLeaveTo = useCallback((action: () => void, fallbackFocus?: HTMLElement | null) => { if (lockedRef.current || askingRef.current) return; if (dirtyRef.current) ask(action, fallbackFocus); else action(); }, [ask]);
+  const requestLeave = useCallback(() => requestLeaveTo(() => leaveRef.current()), [requestLeaveTo]);
+  const keep = useCallback(() => { pendingLeave.current = null; askingRef.current = false; setAsking(false); restorePanelFocus(trigger.current?.isConnected ? trigger.current : fallback.current); }, []);
+  const discard = useCallback(() => {
+    const action = pendingLeave.current ?? leaveRef.current;
+    pendingLeave.current = null; askingRef.current = false; setAsking(false); action();
+  }, []);
 
   // Page reload or close (web).
   useEffect(() => {
@@ -41,44 +53,48 @@ export function useDiscardGuard(dirty: boolean, onLeave: () => void, locked = fa
   // Browser Back (web): our history entry exists only while dirty. A Back press pops it; we ask, and put the entry
   // back whenever the form stays (Keep editing, a second Back while asking, or a save in flight), so the next Back asks again.
   useEffect(() => {
-    if (Platform.OS !== 'web' || !dirty) return;
+    if (Platform.OS !== 'web' || !dirty || !interceptBack) return;
     let cancelled = false;
+    const token = {};
     const push = () => { window.history.pushState({ discardGuard: true }, ''); entry.current = true; };
     const onPop = () => {
+      if (ownPops > 0 || historyGuards[historyGuards.length - 1] !== token) return;
       entry.current = false;
       if (!dirtyRef.current) return;
       if (askingRef.current || lockedRef.current) { push(); return; }
       ask(); push();
     };
-    const start = () => { if (cancelled) return; push(); window.addEventListener('popstate', onPop); };
+    const start = () => { if (cancelled) return; push(); historyGuards.push(token); window.addEventListener('popstate', onPop); };
     // A previous entry may still be unwinding (clean then dirty again at once): wait for it so the two never interleave.
     if (unwinding.current) void unwinding.current.then(start); else start();
     return () => {
       cancelled = true;
       window.removeEventListener('popstate', onPop);
+      const index = historyGuards.indexOf(token); if (index >= 0) historyGuards.splice(index, 1);
       // Saved (clean again) or closed: take our entry back out so the next Back behaves as before. That pop is swallowed
       // in the capture phase so other popstate listeners (account drawer, reorder) do not treat it as a user Back.
       if (entry.current && window.history.state?.discardGuard) {
         entry.current = false;
         const done = new Promise<void>(resolve => {
           const swallow = (event: Event) => { event.stopImmediatePropagation(); finish(); };
-          const finish = () => { window.removeEventListener('popstate', swallow, true); clearTimeout(timer); if (unwinding.current === done) unwinding.current = null; resolve(); };
+          let settled = false;
+          const finish = () => { if (!settled) { settled = true; ownPops--; } window.removeEventListener('popstate', swallow, true); clearTimeout(timer); if (unwinding.current === done) unwinding.current = null; resolve(); };
           const timer = setTimeout(finish, 1000);
           window.addEventListener('popstate', swallow, true);
         });
-        unwinding.current = done; window.history.back();
+        ownPops++; unwinding.current = done; window.history.back();
       } else entry.current = false;
     };
-  }, [dirty, ask]);
+  }, [dirty, interceptBack, ask]);
 
   // Android hardware Back.
   useEffect(() => {
-    if (Platform.OS === 'web' || !dirty) return;
+    if (Platform.OS === 'web' || !dirty || !interceptBack) return;
     const subscription = BackHandler.addEventListener('hardwareBackPress', () => { ask(); return true; });
     return () => subscription.remove();
-  }, [dirty, ask]);
+  }, [dirty, interceptBack, ask]);
 
-  return { requestLeave, confirm: asking ? <DiscardConfirm onKeep={keep} onDiscard={discard} /> : null };
+  return { requestLeave, requestLeaveTo, confirm: asking ? <DiscardConfirm onKeep={keep} onDiscard={discard} /> : null };
 }
 
 /** The confirmation. Keep editing is the safe default: it takes focus first, and Escape and the Android back button also choose it. */

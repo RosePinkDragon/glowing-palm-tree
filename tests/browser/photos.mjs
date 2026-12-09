@@ -191,11 +191,11 @@ try {
       const choose = async (name, buffer) => { const chooser = admin.waitForEvent('filechooser'); await admin.getByRole('button', { name: /^Choose (photo|another photo)$/ }).click(); await (await chooser).setFiles({ name, mimeType: 'image/png', buffer }); };
       await openPhoto(); await choose('oversized.png', Buffer.alloc(5 * 1024 * 1024 + 1)); await admin.getByText('Choose a photo up to 5 MB.', { exact: true }).waitFor(); assert.equal(ownerActions.length, 0);
       await choose('neutral-test.png', png); await admin.getByText('Selected: neutral-test.png', { exact: true }).waitFor(); await admin.getByRole('button', { name: 'Replace photo', exact: true }).click();
-      await admin.getByText('This photo is damaged. Choose another JPEG, PNG or WebP.', { exact: true }).waitFor(); await admin.getByRole('button', { name: 'Reload dish photo', exact: true }).click();
+      await admin.getByText('This photo is damaged. Choose another JPEG, PNG or WebP.', { exact: true }).waitFor(); await admin.getByRole('button', { name: 'Reload dish photo', exact: true }).click(); await admin.getByRole('button', { name: 'Discard changes', exact: true }).click();
       await admin.getByText('Current photo reloaded.', { exact: true }).waitFor(); await openPhoto(); await choose('neutral-test.png', png); await admin.getByRole('button', { name: 'Replace photo', exact: true }).click();
       await admin.getByText('Photo saved. Old photos are queued for cleanup; use Retry photo cleanup.', { exact: true }).waitFor();
       await admin.waitForFunction(() => document.activeElement?.textContent === 'Change photo');
-      await openPhoto(); await admin.getByRole('button', { name: 'Remove photo', exact: true }).click(); await admin.getByText('Photo removed. Old photos are queued for cleanup; use Retry photo cleanup.', { exact: true }).waitFor();
+      await openPhoto(); await admin.getByRole('button', { name: 'Remove photo', exact: true }).click(); await admin.getByRole('dialog').filter({ has: admin.getByRole('heading', { name: 'Photo for Photo dish', exact: true }) }).getByRole('button', { name: 'Save changes', exact: true }).click(); await admin.getByText('Photo removed. Old photos are queued for cleanup; use Retry photo cleanup.', { exact: true }).waitFor();
       await admin.getByRole('dialog').last().getByRole('button', { name: 'Add photo', exact: true }).waitFor();
       await admin.getByRole('button', { name: 'Close', exact: true }).click(); await admin.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === 'Edit Photo dish');
       await admin.getByRole('button', { name: 'Retry photo cleanup', exact: true }).click(); await admin.getByText('Unused photo cleanup completed.', { exact: true }).waitFor();

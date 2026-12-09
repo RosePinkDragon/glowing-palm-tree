@@ -1,4 +1,5 @@
-import { useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react';
+import { useIsFocused, useNavigation, usePreventRemove } from '@react-navigation/native';
 import { Pressable, Text, View } from 'react-native';
 import { addressLabels, type AddressDraft, type AddressLabel, type SavedAddress } from '@market/core';
 import { MarketButton, MarketField } from './components';
@@ -11,29 +12,49 @@ import { addressIsDirty } from './discard-model';
 import { useDiscardGuard } from './DiscardGuard';
 import { useMarketFonts, useMarketTheme } from './theme';
 
+type LeaveAddress = (action: () => void, fallbackFocus?: HTMLElement | null) => void;
+export type FirstAddressLeave = RefObject<LeaveAddress | null>;
+
+function FirstAddressNavigation({ leave, blocked, locating, requestLeave }: { leave: FirstAddressLeave; blocked: boolean; locating: boolean; requestLeave: LeaveAddress }) {
+  const navigation = useNavigation();
+  const focused = useIsFocused();
+  // React Navigation owns Back for the cart, including its linked browser history.
+  usePreventRemove(focused && blocked, ({ data }) => requestLeave(() => navigation.dispatch(data.action)));
+  useLayoutEffect(() => {
+    if (!focused || (!blocked && !locating)) return;
+    leave.current = requestLeave;
+    return () => { leave.current = null; };
+  }, [focused, blocked, locating, leave, requestLeave]);
+  return null;
+}
+
 /**
  * Add or edit one saved address (#48). The delivery pin comes from the phone's location for now
  * (map pin and place search are #49); saving is blocked until a pin is set.
  */
-export function AddressForm({ editing, save, close, inline = false }: { editing: SavedAddress | null; save: (draft: AddressDraft) => Promise<void>; close: () => void; /** Render in place (the cart's first-address card, #187) instead of as a full-screen panel. Same fields, checks and location step. */ inline?: boolean }) {
+export function AddressForm({ editing, save, close, firstAddressLeave }: { editing: SavedAddress | null; save: (draft: AddressDraft) => Promise<void>; close: () => void; /** Render inside the cart (#187) and guard actions that would leave the card. */ firstAddressLeave?: FirstAddressLeave }) {
   const { colors } = useMarketTheme();
   const fonts = useMarketFonts();
   const [form, setForm] = useState<FormState>(editing ? formFromAddress(editing) : emptyAddressForm);
-  // What was loaded, or last saved: leaving asks only when the normalized fields differ from it (#200). The inline card has no close control.
+  // What was loaded, or last saved: leaving asks only when the normalized fields differ from it (#200).
   const [baseline, setBaseline] = useState<FormState>(form);
   const [errors, setErrors] = useState<AddressFormErrors>({});
   const [locating, setLocating] = useState(false), [saving, setSaving] = useState(false);
   const [locationError, setLocationError] = useState(''), [saveError, setSaveError] = useState('');
   const busy = useRef(false);
+  const locationRequest = useRef(0);
+  const afterDiscard = useRef<(() => void) | null>(null);
   const set = (change: Partial<FormState>) => { setForm(current => ({ ...current, ...change })); };
   const locate = async () => {
     if (busy.current) return; busy.current = true; setLocating(true); setLocationError('');
+    const request = ++locationRequest.current;
     try {
       const fix = await requestLocation();
+      if (request !== locationRequest.current) return;
       set({ location: { latitude: fix.latitude, longitude: fix.longitude, source: 'gps' } });
       setErrors(current => ({ ...current, location: undefined }));
-    } catch (error) { setLocationError(locationErrorMessage(error)); }
-    finally { busy.current = false; setLocating(false); }
+    } catch (error) { if (request === locationRequest.current) setLocationError(locationErrorMessage(error)); }
+    finally { if (request === locationRequest.current) { busy.current = false; setLocating(false); } }
   };
   const submit = async () => {
     if (busy.current) return;
@@ -44,7 +65,21 @@ export function AddressForm({ editing, save, close, inline = false }: { editing:
     catch (error) { setSaveError(addressErrorMessage(error)); }
     finally { busy.current = false; setSaving(false); }
   };
-  const guard = useDiscardGuard(!inline && addressIsDirty(baseline, form), close, saving);
+  const dirty = addressIsDirty(baseline, form);
+  const guard = useDiscardGuard(dirty, close, saving, !firstAddressLeave);
+  const leaveFirstAddress: LeaveAddress = (action, fallbackFocus) => guard.requestLeaveTo(() => {
+    if (locating) { locationRequest.current++; busy.current = false; setLocating(false); }
+    if (!dirty) { action(); return; }
+    // Reset retained carts and let the navigation guard release before dispatching.
+    afterDiscard.current = action;
+    setForm(baseline); setErrors({}); setLocationError(''); setSaveError('');
+  }, fallbackFocus);
+  useEffect(() => {
+    if (dirty || !afterDiscard.current) return;
+    const action = afterDiscard.current;
+    afterDiscard.current = null;
+    action();
+  }, [dirty]);
   const pinText = form.location ? (form.location.source === 'gps' ? 'Delivery pin set from your phone\'s location.' : 'Delivery pin is set on the map.') : 'No delivery pin yet.';
   const locationProblem = locationError || errors.location;
   const footer = <>
@@ -72,6 +107,9 @@ export function AddressForm({ editing, save, close, inline = false }: { editing:
     </View>
     {form.label === 'other' ? <MarketField label="Name this address (optional)" placeholder="e.g. Aai's place" value={form.customLabel} maxLength={40} error={errors.customLabel} onChangeText={customLabel => set({ customLabel })} /> : null}
   </>;
-  if (inline) return <View style={{ gap: 14 }}>{body}{footer}</View>;
+  if (firstAddressLeave) return <View style={{ gap: 14 }}>
+    <FirstAddressNavigation leave={firstAddressLeave} blocked={dirty || saving} locating={locating} requestLeave={leaveFirstAddress} />
+    {body}{footer}{guard.confirm}
+  </View>;
   return <AccessiblePanel fullScreen title={editing ? 'Edit address' : 'Add address'} onClose={guard.requestLeave} closeDisabled={saving} footer={footer}>{body}{guard.confirm}</AccessiblePanel>;
 }
