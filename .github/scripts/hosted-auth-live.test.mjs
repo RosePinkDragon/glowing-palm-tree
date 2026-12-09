@@ -5,7 +5,7 @@ import { checkHostedAuthConfig } from './hosted-auth-config.mjs';
 import { checkLiveAuth } from './hosted-auth-live.mjs';
 const env = { SUPABASE_PROJECT_REF: 'abcdefghijklmnopqrst', SUPABASE_ACCESS_TOKEN: 'fake-token' };
 const uri = `https://${env.SUPABASE_PROJECT_REF}.supabase.co/functions/v1/send-sms-hook`;
-const safe = { sms_test_otp: '', security_captcha_enabled: true, security_captcha_provider: 'turnstile', security_captcha_secret: 'fake-secret', site_url: 'https://example.org', uri_allow_list: 'https://example.org', hook_custom_access_token_enabled: false, hook_mfa_verification_attempt_enabled: false, hook_password_verification_attempt_enabled: false, hook_send_sms_enabled: true, hook_send_sms_uri: uri, hook_send_sms_secrets: 'fake-hook-secret', hook_send_email_enabled: false, hook_before_user_created_enabled: false, hook_after_user_created_enabled: false };
+const safe = { sms_test_otp: '', sms_otp_exp: 600, sms_max_frequency: 30, rate_limit_sms_sent: 30, security_captcha_enabled: true, security_captcha_provider: 'turnstile', security_captcha_secret: 'fake-secret', site_url: 'https://example.org', uri_allow_list: 'https://example.org', hook_custom_access_token_enabled: false, hook_mfa_verification_attempt_enabled: false, hook_password_verification_attempt_enabled: false, hook_send_sms_enabled: true, hook_send_sms_uri: uri, hook_send_sms_secrets: 'fake-hook-secret', hook_send_email_enabled: false, hook_before_user_created_enabled: false, hook_after_user_created_enabled: false };
 const check = (data, opts = {}) => checkLiveAuth({ env, fetchImpl: async () => ({ ok: true, json: async () => data }), ...opts });
 test('safe response passes without network', async () => assert.deepEqual(await check(safe), []));
 test('unsafe settings fail without leaking values', async () => {
@@ -97,4 +97,38 @@ test('requests only the target Auth config and aborts after the configured 15-se
   assert.deepEqual(timeout.mock.calls.map(call => call.arguments), [[15_000]]);
   deadline.abort();
   assert.ok((await pending).length);
+});
+
+test('OTP expiry and resend interval: committed config and live check agree', async () => {
+  const cases = [
+    ['otp_expiry = 600', 'otp_expiry = 3600', { sms_otp_exp: 3600 }, false],
+    ['otp_expiry = 600', 'otp_expiry = 601', { sms_otp_exp: 601 }, false],
+    ['otp_expiry = 600', 'otp_expiry = 300', { sms_otp_exp: 300 }, true],
+    ['otp_expiry = 600\n', '', { sms_otp_exp: null }, false],
+    ['max_frequency = "30s"', 'max_frequency = "10s"', { sms_max_frequency: 10 }, false],
+    ['max_frequency = "30s"', 'max_frequency = "1m"', { sms_max_frequency: 60 }, true],
+    ['max_frequency = "30s"\n', '', { sms_max_frequency: null }, false],
+  ];
+  for (const [from, to, live, ok] of cases) {
+    assert.ok(committed.includes(from), from);
+    assert.equal(checkCommitted(committed.replace(from, to)).length === 0, ok, to);
+    assert.equal((await check({ ...safe, ...live })).length === 0, ok, JSON.stringify(live));
+  }
+});
+
+test('SMS rate limit: unset passes, a value above the default of 30 per hour fails, in both checks', async () => {
+  assert.deepEqual(checkCommitted(committed), []);
+  assert.deepEqual(await check({ ...safe, rate_limit_sms_sent: null }), []);
+  assert.deepEqual(checkCommitted(committed + '\n[auth.rate_limit]\nsms_sent = 10\n'), []);
+  assert.ok(checkCommitted(committed + '\n[auth.rate_limit]\nsms_sent = 31\n').length);
+  assert.deepEqual(await check({ ...safe, rate_limit_sms_sent: 10 }), []);
+  assert.ok((await check({ ...safe, rate_limit_sms_sent: 31 })).length);
+});
+
+test('live check requires the OTP fields to be present integers or null', async () => {
+  for (const field of ['sms_otp_exp', 'sms_max_frequency', 'rate_limit_sms_sent']) {
+    const missing = { ...safe }; delete missing[field];
+    assert.ok((await check(missing)).length, field);
+    assert.ok((await check({ ...safe, [field]: '600' })).length, field);
+  }
 });
