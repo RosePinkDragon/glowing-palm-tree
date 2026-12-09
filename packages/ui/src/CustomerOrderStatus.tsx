@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type ComponentRef, type ReactNode } from '
 import { AccessibilityInfo, findNodeHandle, Platform, Pressable, Text, View } from 'react-native';
 import { formatINRFromPaise, type Order } from '@market/core';
 import { MarketLinkButton, MarketText } from './components';
+import { PhoneText, useDialMode } from './PhoneAction';
 import { MarketLine, MarketSection } from './MarketList';
 import { MarketIcon } from './MarketIcons';
 import { DietMark } from './DietMark';
@@ -169,7 +170,8 @@ export function OrderStatusView({ order, restaurant, phone, updates, onReorder }
   const message = asked ? updates.message : '';
   const showCard = active && offer;
   const copy = statusCopy(order, restaurant, statusHeader, indiaParts, formatINRFromPaise(order.totalPaise), voice);
-  const call = (label: string, icon: boolean) => phone === undefined ? null : phone ? <MarketLinkButton tone={icon ? 'brand' : 'secondary'} icon={icon ? 'phone' : undefined} compact={!icon} label={label} name={label === 'Call us' ? `Call us, ${restaurant}` : `Call ${restaurant}`} href={phone} />
+  const dial = useDialMode(phone ?? null);
+  const call = (label: string, icon: boolean) => phone === undefined ? null : phone ? dial === 'text' ? <PhoneText href={phone} restaurant={restaurant} /> : <MarketLinkButton tone={icon ? 'brand' : 'secondary'} icon={icon ? 'phone' : undefined} compact={!icon} label={label} name={label === 'Call us' ? `Call us, ${restaurant}` : `Call ${restaurant}`} href={phone} />
     : <MarketText variant="muted">Restaurant phone is unavailable. Please try Help & support.</MarketText>;
   const reorder = (label: string) => onReorder ? <Pressable ref={trigger} accessibilityRole="button" accessibilityLabel={`${label} for order ${orderName(order)}`} onPress={() => onReorder(order, restoreFocus)}
     style={({ pressed }) => ({ flex: 1, minHeight: 48, paddingHorizontal: 20, alignItems: 'center', justifyContent: 'center', borderRadius: 14, backgroundColor: colors.primary, opacity: pressed ? 0.85 : 1 })}>
