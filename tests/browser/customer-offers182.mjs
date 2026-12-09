@@ -73,7 +73,6 @@ try {
         if (path === '/rest/v1/menu_items') return json([item]);
         if (path === '/rest/v1/menu_categories') return json([{ id: item.category_id, name: 'Meals', sort_order: 0 }]);
         if (path === '/rest/v1/orders') return json(url.searchParams.has('id') ? fx.placed : fx.placed ? [fx.placed] : []);
-        if (path === '/rest/v1/rpc/customer_notification_unread_count') return json(0);
         if (path === '/rest/v1/rpc/list_addresses') return json([address]);
         if (path === '/rest/v1/rpc/list_active_offers') { fx.lists++; return json([{ id: autoId, name: 'Launch offer', kind: 'percent', value: 20, max_discount_paise: 10000, min_order_paise: 30000, first_order_only: false, ends_at: null, window: null }]); }
         if (path === '/rest/v1/rpc/quote_order') {
