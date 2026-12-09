@@ -80,6 +80,17 @@ The eight journeys that earlier reviews called unrun (`account`, `addresses48`, 
 
 Local timings on one machine with system Chrome, both shards running at once: smoke 206 s plus quick-checkout 40 s, delete-account 100-115 s and delete-account-web 61 s; `account-owner` 350 s (account 187 s, addresses48 24 s, closed58 37 s, owner-menu 24 s, owner48 11 s, owner53name 9 s, owner58 47 s, owner60 11 s). Treat these as indicative and profile the shards in CI.
 
+### Clock-independence run (#134)
+
+Browser journeys must not depend on the real date. `BROWSER_CLOCK_OFFSET_DAYS=<n>` moves the whole run `n` days later: `scripts/browser-journeys.mjs run <shard>` preloads `tests/browser/clock-offset.mjs`, which shifts the journey's own `Date` (fixture JWT expiries, `created_at` stamps, "N days ago" rows), starts every browser context's clock at that time (`context.clock.install`, time keeps flowing) and moves geolocation fix timestamps to match. Calls made from inside Playwright keep the real clock. A journey that pins its own fixture instant (`clock.install({ time })`) is unaffected. Unset or `0` changes nothing.
+
+```
+BROWSER_CLOCK_OFFSET_DAYS=31 node scripts/browser-journeys.mjs run <shard>      # every shard in tests/browser/journeys.json
+BROWSER_CLOCK_OFFSET_DAYS=31 node --import ./tests/browser/clock-offset.mjs tests/browser/<journey>.mjs   # one journey
+```
+
+31 days crosses a month boundary and, from December, a year boundary. Running a journey by hand needs the `--import`; the environment variable alone does nothing there. The `telemetry` shard downloads from the network and has not been verified with an offset (the download is blocked in the build environment). Nothing runs with an offset in CI (no workflow change was made). A value that is set but not a number fails the run instead of running unshifted.
+
 ## App CI job selection (#231)
 
 App CI starts with a `changes` job (`.github/scripts/ci-changes.mjs`) that compares the PR merge commit with the base tip and sets flags: `app`, `browser`, `db`, `functions` and `scripts`. Docs-only changes skip every job; script-only changes run only `quality`; database changes run only `postgis-rls`; function changes run only `dispatcher`; app changes run `quality`, `export`, `build` and the browser `suites`. Pushes to `main`, manual runs, workflow, `package.json` and lockfile changes, and any path the script does not recognise run everything. The `ci` job always runs and is the one App CI check to require: it passes when jobs were skipped as unneeded and fails when a needed job failed, was cancelled or did not run. `Delivery policy` and `policy` run on every PR. `npm run coverage` runs the Node suites once with coverage (report only, no threshold) and writes a table to the job summary and `coverage/*.lcov`, uploaded as the `coverage` artifact.

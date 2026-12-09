@@ -79,6 +79,8 @@ try {
             if (failList) { failList = false; return fail('XX000', 'database unavailable', 500); }
             return json([...db].sort((a, b) => b.created_at.localeCompare(a.created_at) || a.id.localeCompare(b.id)));
           }
+          // The app derives Ended from its own page clock. A fake page clock (BROWSER_CLOCK_OFFSET_DAYS, #134) can trail this process by a few hundred ms under load, so the server's "now" is stamped 2 s back.
+          const serverNow = () => new Date(Date.now() - 2000).toISOString();
           const body = request.postDataJSON(), live = code => code && db.some(o => o.code === code && (!o.ends_at || Date.parse(o.ends_at) > Date.now()));
           if (method === 'POST') {
             log.posts.push(body);
@@ -90,7 +92,7 @@ try {
           const found = db.find(o => o.id === q.get('id')?.replace('eq.', '') && o.business_id === q.get('business_id')?.replace('eq.', ''));
           if (!found || found.version !== Number(q.get('version')?.replace('eq.', ''))) return json([]);
           if (redemptions.some(r => r.offer_id === found.id) && termColumns.some(key => key in body && JSON.stringify(body[key]) !== JSON.stringify(found[key]))) return fail('PT409', 'offer terms are locked once it has been used', 409, 'OFFER_LOCKED');
-          for (const [key, value] of Object.entries(body)) found[key] = value === 'now' ? new Date().toISOString() : value;
+          for (const [key, value] of Object.entries(body)) found[key] = value === 'now' ? serverNow() : value;
           found.version++; return json([found]);
         }
         throw new Error(`Unexpected fixture request ${method} ${path}`);
