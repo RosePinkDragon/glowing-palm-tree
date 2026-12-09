@@ -17,14 +17,12 @@ test('web: when the browser cannot tell, the existing link is kept', () => {
   assert.equal(dialMode({ os: 'web' }), 'link');
   assert.equal(dialMode({ os: 'web', matchMedia: () => { throw new Error('unsupported'); } }), 'link');
 });
-test('native: canOpenURL false gives text; true or not yet known keeps the link', () => {
-  assert.equal(dialMode({ os: 'ios', canOpen: false }), 'text');
-  assert.equal(dialMode({ os: 'android', canOpen: false }), 'text');
-  assert.equal(dialMode({ os: 'ios', canOpen: true }), 'link');
-  assert.equal(dialMode({ os: 'android', canOpen: null }), 'link');
+test('native: always the tel link (canOpenURL is unreliable on Android 11+ and iOS without declared schemes)', () => {
+  assert.equal(dialMode({ os: 'ios' }), 'link');
   assert.equal(dialMode({ os: 'android' }), 'link');
-  // Pointer type is a web-only signal.
-  assert.equal(dialMode({ os: 'ios', canOpen: true, matchMedia: media() }), 'link');
+  // Pointer type is a web-only signal: a fine pointer does not turn native into text.
+  assert.equal(dialMode({ os: 'android', matchMedia: media() }), 'link');
+  assert.equal(dialMode({ os: 'ios', matchMedia: media('(pointer: fine)') }), 'link');
 });
 test('clipboard missing, partial or refusing: Copy is unavailable and nothing throws', async () => {
   assert.equal(canCopy(undefined), false);

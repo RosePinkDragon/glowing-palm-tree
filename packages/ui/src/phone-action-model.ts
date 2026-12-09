@@ -10,12 +10,14 @@ export function pointerIsCoarse(matchMedia?: MatchMedia | null): boolean | null 
 }
 /**
  * Web has no reliable tel: detection, so a coarse pointer (phone or tablet) keeps the link and a fine-pointer/desktop browser gets text.
- * If the browser cannot tell, the existing link is kept. Native asks the OS (`canOpen`); until it answers (null) the link is shown,
- * and only an explicit false switches to text.
+ * If the browser cannot tell, the existing link is kept.
+ * Native ALWAYS gets the link: Linking.canOpenURL('tel:') can return false on real Android 11+ phones (package visibility needs <queries>)
+ * and on iOS without LSApplicationQueriesSchemes, which would wrongly remove the Call button from phones. Tablets without telephony
+ * simply fail the tap, and the existing open-error handling covers that.
  */
-export function dialMode(input: { os: string; matchMedia?: MatchMedia | null; canOpen?: boolean | null }): DialMode {
+export function dialMode(input: { os: string; matchMedia?: MatchMedia | null }): DialMode {
   if (input.os === 'web') return pointerIsCoarse(input.matchMedia) === false ? 'text' : 'link';
-  return input.canOpen === false ? 'text' : 'link';
+  return 'link';
 }
 export const canCopy = (clipboard: ClipboardLike) => typeof clipboard?.writeText === 'function';
 /** True only when the clipboard accepted the text; a missing or refusing clipboard returns false so the caller can hide Copy. */
@@ -30,3 +32,4 @@ export function phoneDisplay(href: string): string {
 }
 export const phoneCopyValue = (href: string) => `+${href.replace(/^tel:\+?/i, '').replace(/\D/g, '')}`;
 export const COPIED_MESSAGE = 'Number copied';
+export const COPY_FAILED_MESSAGE = 'Couldn\u2019t copy. Select the number to copy it.';
