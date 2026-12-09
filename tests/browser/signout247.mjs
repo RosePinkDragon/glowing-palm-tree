@@ -210,8 +210,10 @@ try {
         for (const key of [`market:checkout:${slug}`, ownNameKey, lastUserKey]) assert.ok(expired.personalKeys.includes(key), `the login expiry is not a sign-out: ${key} is kept for the same person`);
         assert.equal(expired.dump.local[lastUserKey], userId, 'the last account is still the first one');
         s.fixture.tokenMode = 'ok';
-        // The same person signs back in: the attempt and the name are still there and nothing is cleared. (The cart record: see the note in the report; it is logged, not asserted, because the cart store replaces an owned cart with an empty guest one when the page loads signed out.)
-        console.log(`${slug} cart record after the login expired: ${expired.dump.local[`market:cart:${slug}`] ?? 'none'}`);
+        // The cart is emptied on expiry (it was before this PR; the owner accepted that, tracked separately): the record is gone or an empty one without an owner.
+        const expiredCart = JSON.parse(expired.dump.local[`market:cart:${slug}`] ?? 'null');
+        assert.ok(expiredCart === null || (expiredCart.lines.length === 0 && expiredCart.ownerId === null), 'the cart is emptied when the login expires');
+        // The same person signs back in: the attempt and the name are still there and nothing is cleared.
         await s.page.evaluate(([key, value]) => localStorage.setItem(key, value), [sessionKey, JSON.stringify(session)]);
         await s.page.reload({ waitUntil: 'networkidle' });
         await s.page.waitForFunction(key => !!localStorage.getItem(key), sessionKey);

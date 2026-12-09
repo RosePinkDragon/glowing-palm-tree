@@ -42,6 +42,12 @@ try {
       listeners.set(listener, wrapped); return add(type, wrapped, options);
     };
     window.removeEventListener = function(type, listener, options) { return remove(type, type === 'storage' && listener ? listeners.get(listener) ?? listener : listener, options); };
+    const removeKey = Storage.prototype.removeItem;
+    // Sign-out now removes the cart through the registry (removeItem), so the failure covers removal as well as writes (#247).
+    Storage.prototype.removeItem = function(key) {
+      if (key.startsWith('market:cart:') && window.__failCartWrites) throw new DOMException('Synthetic cart storage failure', 'QuotaExceededError');
+      return removeKey.call(this, key);
+    };
     const set = Storage.prototype.setItem;
     Storage.prototype.setItem = function(key, value) {
       if (key.startsWith('market:cart:') && window.__failCartWrites) throw new DOMException('Synthetic cart storage failure', 'QuotaExceededError');
@@ -174,16 +180,20 @@ try {
 
   menus = structuredClone(originalMenus);
   await kokani.goto(servers[0].url, { waitUntil: 'networkidle' }); await add(kokani); await login(kokani);
+  await assertEventually(async () => { const record = await saved(kokani, slugs[1]); return record?.ownerId === users[0].id && record.lines.length > 0; }); // the sign-in's own cart write has landed, so the failure below is the only thing that can change the record
   await kokani.evaluate(() => { window.__failCartWrites = true; });
   await kokani.getByRole('button', { name: 'Sign out', exact: true }).click();
   await kokani.getByRole('button', { name: 'Get code', exact: true }).waitFor();
   assert.equal(await cartLink(kokani).count(), 0);
+  const stuck = await saved(kokani, slugs[1]); assert.ok(stuck && stuck.ownerId === users[0].id && stuck.lines.length > 0, `the cleanup really failed: A's cart is still stored (${JSON.stringify(stuck)})`);
   // Sign in as B while cleanup still fails; A's persisted draft must stay hidden.
   await otpSignIn(kokani, { email: users[1].email });
   await kokani.getByRole('button', { name: 'Sign out', exact: true }).waitFor();
+  const retry = kokani.getByRole('button', { name: 'Retry saved cart', exact: true }); await retry.waitFor();
   assert.equal(await cartLink(kokani).count(), 0);
+  assert.equal((await saved(kokani, slugs[1])).ownerId, users[0].id, 'A\'s record is still there while cleanup fails');
   await kokani.evaluate(() => { window.__failCartWrites = false; });
-  await kokani.getByRole('button', { name: 'Retry saved cart', exact: true }).click();
+  await retry.click();
   await assertEventually(async () => { const record = await saved(kokani, slugs[1]); return record === null || (record.ownerId === users[1].id && record.lines.length === 0); }); // the retry may remove the record (#247)
   console.log('PASS: failed cart cleanup does not block logout or expose A’s cart to guest/B; retry clears the old record');
 
