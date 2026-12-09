@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createMarketServices, mapRestaurantSettingsView, restaurantAmountPaise, RestaurantSettingsValidationError, ServiceError, validateRestaurantSettings, type SaveRestaurantSettingsInput } from './index.ts';
+import { mapRestaurantSettingsView, restaurantAmountPaise, RestaurantSettingsValidationError, ServiceError, validateRestaurantSettings, type SaveRestaurantSettingsInput } from './index.ts';
+import { createTestMarketServices, signInFixture } from './test-auth.ts';
 
 const input: SaveRestaurantSettingsInput = { contactPhone: '022 2345 6789', whatsappPhone: '9876543210', deliveryFeePaise: 1234, minOrderPaise: 45678, expectedVersion: 3 };
 test('settings validation normalizes Indian phones and reports every invalid field', () => {
@@ -61,8 +62,8 @@ async function fixture(slug: 'ammu-sammu' | 'kokani-dine-inn' = 'ammu-sammu', au
       delivery_fee_paise: body.p_delivery_fee_paise, min_order_paise: body.p_min_order_paise, settings_version: Number(body.p_expected_version) + 1,
     } : state.result);
   };
-  const service = createMarketServices({ businessSlug: slug, audience, config: { url: 'https://settings.example.test', anonKey: 'sb_publishable_test' } });
-  await service.auth.signIn('owner@example.test', 'password');
+  const service = createTestMarketServices({ businessSlug: slug, audience, config: { url: 'https://settings.example.test', anonKey: 'sb_publishable_test' } });
+  await signInFixture(service, 'owner@example.test', 'password');
   return { service, state, cleanup: () => { service.dispose(); globalThis.fetch = original; } };
 }
 test('both restaurants read public updated terms and save only four normalized fields plus expected version', async () => {
@@ -97,7 +98,7 @@ test('settings services reject invalid input, non-owners, customer audience and 
     assert.equal(customer.state.calls.length, 0);
     assert.equal((await customer.service.getBusiness()).deliveryFeePaise, 1234, 'customers read new terms');
   } finally { customer.cleanup(); }
-  const demo = createMarketServices({ businessSlug: 'ammu-sammu', audience: 'admin', config: {} });
+  const demo = createTestMarketServices({ businessSlug: 'ammu-sammu', audience: 'admin', config: {} });
   try { await assert.rejects(demo.saveRestaurantSettings(input), (error: unknown) => error instanceof ServiceError && error.code === 'DEMO_MODE'); }
   finally { demo.dispose(); }
 });
@@ -132,7 +133,7 @@ test('a save awaiting membership cannot act as a different owner or a replacemen
       else {
         state.userId = scenario === 'other-owner' ? 'other' : 'owner';
         state.token = jwt(state.userId, scenario === 'new-session' ? 'new-session' : 'session');
-        await service.auth.setSession(state.token, 'refresh');
+        await signInFixture(service, 'owner@example.test', 'password');
       }
       release();
       const result = await pending;

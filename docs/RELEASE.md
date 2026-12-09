@@ -316,7 +316,8 @@ and Android autofill follows with the first native build. Nothing here creates a
 
 **Existing email accounts start fresh.** The email-and-password accounts made before launch are pre-release fixtures, so
 there is no migration. Production owners are created with their phone number at deploy (see below). The password reset and recovery flow
-were removed in #50, and `signIn` remains only as a test helper until slice B2.
+were removed in #50. The service and apps use phone-code sign-in. Password-backed session setup lives in a Node
+test fixture.
 
 **How it fits together.** Customers call Supabase Auth (`signInWithOtp`, then `verifyOtp` with type `sms`). Auth generates
 the code and posts it to the `send-sms-hook` Edge Function, which verifies the signed request and sends the template
