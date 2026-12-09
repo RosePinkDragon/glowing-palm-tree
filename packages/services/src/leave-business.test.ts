@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createMarketServices, ServiceError } from './index.ts';
+import { ServiceError } from './index.ts';
+import { createTestMarketServices, signInFixture } from './test-auth.ts';
 
 const user = '35200000-0000-4000-8000-000000000001', sid = '35200000-0000-4000-9000-000000000001';
 const business = '10000000-0000-4000-8000-000000000001', otherBusiness = '10000000-0000-4000-8000-000000000002';
@@ -12,7 +13,7 @@ const requestId = 'b5210000-0000-4000-a000-000000000001';
 const input = () => ({ requestId, generation });
 const code = (value: string) => (error: unknown) => error instanceof ServiceError && error.code === value;
 
-type Service = ReturnType<typeof createMarketServices>;
+type Service = ReturnType<typeof createTestMarketServices>;
 async function fixture(run: (f: { service: Service; state: State; login: (id?: string, session?: string) => Promise<void>; create: (audience?: 'customer' | 'admin', slug?: 'ammu-sammu' | 'kokani-dine-inn') => Service }) => Promise<void>) {
  const original = globalThis.fetch, services: Service[] = [];
  const state: State = { id: user, sid, calls: [] };
@@ -37,11 +38,11 @@ async function fixture(run: (f: { service: Service; state: State; login: (id?: s
  };
  const create = (audience: 'customer' | 'admin' = 'customer', slug: 'ammu-sammu' | 'kokani-dine-inn' = 'ammu-sammu') => {
   const storage = new Map<string, string>();
-  const service = createMarketServices({ audience, businessSlug: slug, config: { url: 'https://join.test', anonKey: 'sb_publishable_test' }, storage: { getItem: k => storage.get(k) ?? null, setItem: (k,v) => { storage.set(k,v); }, removeItem: k => { storage.delete(k); } } });
+  const service = createTestMarketServices({ audience, businessSlug: slug, config: { url: 'https://join.test', anonKey: 'sb_publishable_test' }, storage: { getItem: k => storage.get(k) ?? null, setItem: (k,v) => { storage.set(k,v); }, removeItem: k => { storage.delete(k); } } });
   services.push(service); return service;
  };
  const service = create();
- const login = async (id = user, session = sid) => { state.id = id; state.sid = session; await service.auth.signIn('customer@example.test', 'synthetic-password'); };
+ const login = async (id = user, session = sid) => { state.id = id; state.sid = session; await signInFixture(service, 'customer@example.test', 'synthetic-password'); };
  try { await login(); await run({ service, state, login, create }); }
  finally { for (const service of services) service.dispose(); globalThis.fetch = original; }
 }
@@ -59,7 +60,7 @@ test('leave binds receipt/request/generation to caller and business; repeats rec
   assert.deepEqual(await service.leaveBusiness({requestId:requestId.toUpperCase(),generation:generation.toUpperCase()}),result,'UUID casing is canonicalized before sending and comparing a committed receipt');
   assert.deepEqual(state.calls[0].body,{p_business_slug:'ammu-sammu',p_request_id:requestId,p_generation:generation});
   assert.equal(state.calls[0].headers.get('authorization'),`Bearer ${jwt()}`);
-  const inB=create('customer','kokani-dine-inn'); await inB.auth.signIn('customer@example.test','synthetic-password');
+  const inB=create('customer','kokani-dine-inn'); await signInFixture(inB, 'customer@example.test','synthetic-password');
   assert.equal((await inB.leaveBusiness(input())).businessId,otherBusiness);
  });
 });
@@ -90,7 +91,7 @@ test('leave validates IDs and rejects signed-out, wrong audience, demo and dispo
  await fixture(async ({ service,state,create }) => {
   for(const bad of [{requestId:'bad',generation},{requestId,generation:'bad'},null]) await assert.rejects(service.leaveBusiness(bad as never),code('INVALID_LEAVE_REQUEST'));
   assert.equal(state.calls.length,0);
-  const demo=createMarketServices({audience:'customer',businessSlug:'ammu-sammu',config:{url:'',anonKey:''}});
+  const demo=createTestMarketServices({audience:'customer',businessSlug:'ammu-sammu',config:{url:'',anonKey:''}});
   try { await assert.rejects(demo.leaveBusiness(input()),code('DEMO_MODE')); } finally {demo.dispose();}
   await assert.rejects(create('admin').leaveBusiness(input()),code('CUSTOMER_REQUIRED'));
   await service.auth.signOut(); await assert.rejects(service.leaveBusiness(input()),code('SIGN_IN_REQUIRED'));

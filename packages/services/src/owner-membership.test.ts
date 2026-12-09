@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createMarketServices, OwnerMembershipError, ServiceError } from './index.ts';
+import { OwnerMembershipError, ServiceError } from './index.ts';
+import { createTestMarketServices, signInFixture } from './test-auth.ts';
 
 const me = '59100000-0000-4000-8000-000000000001', other = '59100000-0000-4000-8000-000000000002';
 const session = '59100000-0000-4000-9000-000000000001';
@@ -13,7 +14,7 @@ const jwt = (user: string, sid: string) => {
 type Req = { name: string; method: string; headers: Headers; body: Record<string, unknown> | null };
 type Reply = Response | (() => Response) | Error;
 /** Exercises the installed SDK over synthetic HTTP. `replies` maps an endpoint name (rpc or function) to what it answers. */
-async function fixture(replies: Record<string, Reply>, run: (f: { service: ReturnType<typeof createMarketServices>; requests: Req[] }) => Promise<void>, audience: 'admin' | 'customer' = 'admin') {
+async function fixture(replies: Record<string, Reply>, run: (f: { service: ReturnType<typeof createTestMarketServices>; requests: Req[] }) => Promise<void>, audience: 'admin' | 'customer' = 'admin') {
   const original = globalThis.fetch, requests: Req[] = [];
   globalThis.fetch = async (input, init) => {
     const url = new URL(String(input)), name = url.pathname.split('/').at(-1)!;
@@ -27,9 +28,9 @@ async function fixture(replies: Record<string, Reply>, run: (f: { service: Retur
     return typeof reply === 'function' ? reply() : reply.clone();
   };
   const values = new Map<string, string>();
-  const service = createMarketServices({ audience, businessSlug: 'ammu-sammu', config: { url: 'https://owners.test', anonKey: 'sb_publishable_test' }, storage: {
+  const service = createTestMarketServices({ audience, businessSlug: 'ammu-sammu', config: { url: 'https://owners.test', anonKey: 'sb_publishable_test' }, storage: {
     getItem: k => values.get(k) ?? null, setItem: (k, v) => { values.set(k, v); }, removeItem: k => { values.delete(k); } } });
-  try { await service.auth.signIn('owner@example.test', 'synthetic-password'); await run({ service, requests }); }
+  try { await signInFixture(service, 'owner@example.test', 'synthetic-password'); await run({ service, requests }); }
   finally { service.dispose(); globalThis.fetch = original; }
 }
 const pg = (status: number, code: string, details: string | null) => Response.json({ code, message: 'SECRET server text', details, hint: null }, { status });

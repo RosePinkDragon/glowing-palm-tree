@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createMarketServices, ServiceError } from './index.ts';
+import { ServiceError } from './index.ts';
+import { createTestMarketServices, signInFixture } from './test-auth.ts';
 
 const customerA = '20000000-0000-4000-8000-000000000001';
 const customerB = '20000000-0000-4000-8000-000000000002';
@@ -12,11 +13,11 @@ type Failure = { status: number; body: Record<string, unknown> };
 
 /** Drive the real SDK against a deterministic HTTP fixture of the auth endpoints and the profiles table. */
 async function fixture(run: (f: {
-  service: ReturnType<typeof createMarketServices>; seen: Seen[]; names: Map<string, string>; create: (audience?: 'customer' | 'admin') => ReturnType<typeof createMarketServices>;
+  service: ReturnType<typeof createTestMarketServices>; seen: Seen[]; names: Map<string, string>; create: (audience?: 'customer' | 'admin') => ReturnType<typeof createTestMarketServices>;
   hold: () => Promise<() => void>; respondAs: (id: string | undefined) => void; failNext: (failure: Failure) => void; setCurrentUserLookup: (fn: () => Response) => void;
 }) => Promise<void>) {
   const originalFetch = globalThis.fetch;
-  const services: ReturnType<typeof createMarketServices>[] = [], seen: Seen[] = [], names = new Map<string, string>();
+  const services: ReturnType<typeof createTestMarketServices>[] = [], seen: Seen[] = [], names = new Map<string, string>();
   let blocked: Promise<void> | undefined, unblock: (() => void) | undefined, entered: (() => void) | undefined, holdNext = false, owner: string | undefined, failure: Failure | undefined, userLookup: (() => Response) | undefined;
   const token = (id: string) => `${Buffer.from('{}').toString('base64url')}.${Buffer.from(JSON.stringify({ sub: id, role: 'authenticated', exp: Math.floor(Date.now() / 1000) + 3600 })).toString('base64url')}.signature`;
   const userFrom = (headers: HeadersInit | undefined) => {
@@ -59,14 +60,14 @@ async function fixture(run: (f: {
   };
   const create = (audience: 'customer' | 'admin' = 'customer') => {
     const values = new Map<string, string>();
-    const service = createMarketServices({ businessSlug: 'ammu-sammu', audience, config: { url: 'https://customer-profile.test', anonKey: 'sb_publishable_test' }, storage: {
+    const service = createTestMarketServices({ businessSlug: 'ammu-sammu', audience, config: { url: 'https://customer-profile.test', anonKey: 'sb_publishable_test' }, storage: {
       getItem: k => values.get(k) ?? null, setItem: (k, v) => { values.set(k, v); }, removeItem: k => { values.delete(k); },
     } });
     services.push(service); return service;
   };
   const service = create();
   try {
-    await service.auth.signIn('customer@example.test', 'synthetic-password');
+    await signInFixture(service, 'customer@example.test', 'synthetic-password');
     await run({ service, seen, names, create, respondAs: id => { owner = id; }, failNext: f => { failure = f; }, setCurrentUserLookup: fn => { userLookup = fn; }, hold: async () => {
       holdNext = true; blocked = new Promise<void>(resolve => { unblock = resolve; });
       return () => unblock?.();
@@ -164,7 +165,7 @@ test('guest, admin and demo contexts fail closed', async () => {
     await assert.rejects(admin.saveProfile({ fullName: 'Neha' }), code('CUSTOMER_REQUIRED'));
     assert.equal(seen.length, 0, 'no profile request is made');
   });
-  const demo = createMarketServices({ businessSlug: 'ammu-sammu', audience: 'customer', config: {} });
+  const demo = createTestMarketServices({ businessSlug: 'ammu-sammu', audience: 'customer', config: {} });
   try {
     await assert.rejects(demo.getProfile(), code('DEMO_MODE'));
     await assert.rejects(demo.saveProfile({ fullName: 'Neha' }), code('DEMO_MODE'));
@@ -183,7 +184,7 @@ test('in-flight reads and saves reject after sign-out, an account switch or disp
         for (let i = 0; i < 200 && !seen.length; i++) await new Promise(resolve => setTimeout(resolve, 5));
         assert.equal(seen.length, 1, 'the request was in flight');
         if (action === 'signout') await service.auth.signOut();
-        else if (action === 'switch') await service.auth.signIn('other@example.test', 'synthetic-password');
+        else if (action === 'switch') await signInFixture(service, 'other@example.test', 'synthetic-password');
         else service.dispose();
         release();
         await rejected;
@@ -196,7 +197,7 @@ test('after an account switch the new account reads only its own profile', async
   await fixture(async ({ service, names }) => {
     names.set(customerA, 'Account A'); names.set(customerB, 'Account B');
     assert.equal((await service.getProfile())?.fullName, 'Account A');
-    await service.auth.signIn('other@example.test', 'synthetic-password');
+    await signInFixture(service, 'other@example.test', 'synthetic-password');
     assert.equal((await service.getProfile())?.fullName, 'Account B');
     await service.auth.signOut();
     await assert.rejects(service.getProfile(), code('SIGN_IN_REQUIRED'));
@@ -207,7 +208,7 @@ test('a user lookup that disagrees with the signed-in session is refused', async
   await fixture(async ({ service, seen, setCurrentUserLookup }) => {
     // The identity lookup answers for a different user than the one signed in.
     setCurrentUserLookup(() => Response.json({ id: customerB, aud: 'authenticated' }));
-    await service.auth.signOut(); await service.auth.signIn('customer@example.test', 'synthetic-password');
+    await service.auth.signOut(); await signInFixture(service, 'customer@example.test', 'synthetic-password');
     await assert.rejects(service.getProfile(), code('SESSION_CHANGED'));
     assert.equal(seen.length, 0);
   });

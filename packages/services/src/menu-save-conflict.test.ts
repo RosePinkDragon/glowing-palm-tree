@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createMarketServices, mapMenu, ServiceError, type SaveMenuItemInput } from './index.ts';
+import { mapMenu, ServiceError, type SaveMenuItemInput } from './index.ts';
+import { createTestMarketServices, signInFixture } from './test-auth.ts';
 
 // #200: an owner's dish save is a conditional PATCH that matches every field the editor can overwrite, as the dish was
 // opened. These tests pin the exact query and run it against a small in-memory evaluator of the PostgREST filters, so a
@@ -26,7 +27,7 @@ function matches(row: Row, key: string, filter: string): boolean {
   return one(key, filter);
 }
 
-async function withDb(row: Row, run: (service: ReturnType<typeof createMarketServices>, db: { row: Row; patches: URL[]; bodies: Record<string, unknown>[] }) => Promise<void>) {
+async function withDb(row: Row, run: (service: ReturnType<typeof createTestMarketServices>, db: { row: Row; patches: URL[]; bodies: Record<string, unknown>[] }) => Promise<void>) {
   const original = globalThis.fetch, db = { row, patches: [] as URL[], bodies: [] as Record<string, unknown>[] };
   globalThis.fetch = async (input, init) => {
     const url = new URL(String(input)), path = url.pathname;
@@ -43,9 +44,9 @@ async function withDb(row: Row, run: (service: ReturnType<typeof createMarketSer
     return Response.json([db.row]);
   };
   const memory = new Map<string, string>();
-  const service = createMarketServices({ businessSlug: slug, audience: 'admin', config: { url: 'https://conflict.example.test', anonKey: 'sb_publishable_test' },
+  const service = createTestMarketServices({ businessSlug: slug, audience: 'admin', config: { url: 'https://conflict.example.test', anonKey: 'sb_publishable_test' },
     storage: { getItem: key => memory.get(key) ?? null, setItem: (key, value) => { memory.set(key, value); }, removeItem: key => { memory.delete(key); } } });
-  try { await service.auth.signIn('owner@example.test', 'password'); await run(service, db); } finally { service.dispose(); globalThis.fetch = original; }
+  try { await signInFixture(service, 'owner@example.test', 'password'); await run(service, db); } finally { service.dispose(); globalThis.fetch = original; }
 }
 const input = (over: Partial<SaveMenuItemInput> = {}): SaveMenuItemInput => ({ id: dishId, name: 'Fish thali', description: 'Synthetic.', categoryId, pricePaise: 32000, diet: 'veg', isAvailable: true, isDemo: false, isFeatured: false, sortOrder: 0, ...over });
 const filters = (url: URL) => Object.fromEntries([...url.searchParams].filter(([key]) => key !== 'select'));

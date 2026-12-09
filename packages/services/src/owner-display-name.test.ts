@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createMarketServices, ServiceError, validateOwnerDisplayName } from './index.ts';
+import { ServiceError, validateOwnerDisplayName } from './index.ts';
+import { createTestMarketServices, signInFixture } from './test-auth.ts';
 import { withSupabaseTestEnvironment } from './test-environment.ts';
 
 const owner = '55300000-0000-4000-8000-000000000001', other = '55300000-0000-4000-8000-000000000002';
@@ -10,7 +11,7 @@ const businessA = '10000000-0000-4000-8000-000000000001', businessB = '10000000-
 const jwtCache = new Map<string, string>();
 const jwt = (user: string, sid: string, nonce = '') => { const key = JSON.stringify([user, sid, nonce]); let token = jwtCache.get(key); if (!token) { token = `${Buffer.from('{}').toString('base64url')}.${Buffer.from(JSON.stringify({ sub: user, session_id: sid, nonce, role: 'authenticated', exp: Math.floor(Date.now() / 1000) + 3600 })).toString('base64url')}.sig`; jwtCache.set(key, token); } return token; };
 const code = (expected: string) => (error: unknown) => error instanceof ServiceError && error.code === expected;
-type Service = ReturnType<typeof createMarketServices>;
+type Service = ReturnType<typeof createTestMarketServices>;
 const member = (user = owner, business = businessA, displayName = 'Original Owner') => ({ business_id: business, user_id: user, role: 'admin', display_name: displayName });
 
 /** Exercise the installed SDK, with synthetic HTTP and per-instance session storage. */
@@ -64,14 +65,14 @@ async function fixture(run: (f: {
  };
  const create = (audience: 'admin' | 'customer' = 'admin', slug: 'ammu-sammu' | 'kokani-dine-inn' = 'ammu-sammu') => {
   const values = new Map<string, string>();
-  const service = createMarketServices({ audience, businessSlug: slug, config: { url: 'https://owner-name.test', anonKey: 'sb_publishable_test' }, storage: {
+  const service = createTestMarketServices({ audience, businessSlug: slug, config: { url: 'https://owner-name.test', anonKey: 'sb_publishable_test' }, storage: {
    getItem: k => values.get(k) ?? null, setItem: (k, v) => { values.set(k, v); }, removeItem: k => { values.delete(k); },
   } });
   services.push(service); return service;
  };
  const login = async (service: Service, user = owner, sid = session, nonce = '') => {
   state.loginUser = user; state.loginSession = sid; state.nonce = nonce;
-  await service.auth.signIn('owner@example.test', 'synthetic-password');
+  await signInFixture(service, 'owner@example.test', 'synthetic-password');
  };
  const service = create();
  try {
@@ -129,7 +130,7 @@ for (const environment of ['unset', 'configured'] as const) test(`invalid names 
   const before = state.requests.length;
   for (const value of [null, {}, '', ' padded', 'a'.repeat(121)]) await assert.rejects(service.setOwnerDisplayName(value as string), code('INVALID_OWNER_NAME'));
   assert.equal(state.requests.length, before);
-  const guest = create(), customer = create('customer'), demo = createMarketServices({ businessSlug: 'ammu-sammu', audience: 'admin', config: {} });
+  const guest = create(), customer = create('customer'), demo = createTestMarketServices({ businessSlug: 'ammu-sammu', audience: 'admin', config: {} });
   for (const [instance, expected] of [[guest, 'SIGN_IN_REQUIRED'], [customer, 'ADMIN_REQUIRED'], [demo, 'DEMO_MODE']] as const) {
    await assert.rejects(instance.getOwnerProfile(), code(expected)); await assert.rejects(instance.setOwnerDisplayName('Name'), code(expected));
   }

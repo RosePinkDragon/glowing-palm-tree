@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createMarketServices, deriveOfferStatus, offerWindowOpen, OfferValidationError, OwnerOfferError, ServiceError, validateOffer, validateOfferPatch, type OfferInput } from './index.ts';
+import { deriveOfferStatus, offerWindowOpen, OfferValidationError, OwnerOfferError, ServiceError, validateOffer, validateOfferPatch, type OfferInput } from './index.ts';
+import { createTestMarketServices, signInFixture } from './test-auth.ts';
 
 const offerId = '18200000-0000-4000-b000-0000000000b1';
 const otherId = '18200000-0000-4000-b000-0000000000b2';
@@ -102,8 +103,8 @@ async function fixture(slug: 'ammu-sammu' | 'kokani-dine-inn' = 'ammu-sammu') {
     if (next) return next();
     return Response.json(method === 'POST' ? row({ ...(req.body as object), id: offerId, version: 1, created_at: '2026-11-20T10:00:00+00:00' }) : [row({ ...(req.body as object), version: 5 })], { status: method === 'POST' ? 201 : 200 });
   };
-  const service = createMarketServices({ businessSlug: slug, audience: 'admin', config: { url: 'https://offers-owner.example.test', anonKey: 'sb_publishable_test' } });
-  await service.auth.signIn('owner@example.test', 'password');
+  const service = createTestMarketServices({ businessSlug: slug, audience: 'admin', config: { url: 'https://offers-owner.example.test', anonKey: 'sb_publishable_test' } });
+  await signInFixture(service, 'owner@example.test', 'password');
   return { service, state, cleanup: () => { service.dispose(); globalThis.fetch = original; }, writes: () => state.requests.filter(r => r.path === 'offers' && r.method !== 'GET') };
 }
 const dbError = (status: number, code: string, message: string, details: string | null = null) => () => Response.json({ code, message, details, hint: null }, { status });
