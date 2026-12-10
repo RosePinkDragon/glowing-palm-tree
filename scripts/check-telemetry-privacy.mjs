@@ -199,7 +199,10 @@ function assertNoLeaks() {
 // Load a real application error class in the test context without adding a fixture hook to the app.
 const fixtureErrors = buildSync({ entryPoints: ['packages/core/src/domain.ts'], bundle: true,
   format: 'iife', globalName: 'telemetryFixtureErrors', write: false }).outputFiles[0].text;
-const server = await serveWeb(existingWebRoot || `apps/${app}/dist/web`);
+const vercel = JSON.parse(readFileSync(`apps/${app}/vercel.json`, 'utf8'));
+const siteHeaders = Object.fromEntries(vercel.headers.find(rule => rule.source === '/(.*)').headers
+  .map(({ key, value }) => [key, value]));
+const server = await serveWeb(existingWebRoot || `apps/${app}/dist/web`, { firstLaunch: true, headers: siteHeaders });
 let browser;
 try {
   browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH || undefined,
@@ -207,6 +210,9 @@ try {
   const context = await browser.newContext({ serviceWorkers: 'block', viewport: { width: 390, height: 844 },
     permissions: ['geolocation'], geolocation: { ...home, accuracy: 10 } });
   await context.addInitScript({ content: `${fixtureErrors}\nglobalThis.telemetryFixtureErrors = telemetryFixtureErrors;` });
+  await context.addInitScript(({ origin, brand }) => {
+    if (location.origin === origin) localStorage.setItem(`market:welcome:${brand}`, '1');
+  }, { origin: server.url, brand });
   await context.routeWebSocket(/.*/, socket => {
     if (new URL(socket.url()).origin !== api.replace('https:', 'wss:')) {
       unexpected.push(socket.url());
@@ -369,6 +375,26 @@ try {
   await hasEvent('app_open');
   assert.equal(page.url(), orderUrl.href, 'the error runs on the exact order URL with the canary query');
   await expectSentryEvent('on the order page', true);
+  // Google tag diagnostics are sampled. Attempt the observed request on every run via
+  // the transports CSP must block, with the order URL in the same dl parameter.
+  await page.evaluate(async host => {
+    const diagnostics = new URL(`https://${host}/td`);
+    diagnostics.searchParams.set('dl', location.href);
+    await Promise.all([
+      fetch(diagnostics, { mode: 'no-cors' }).catch(() => {}),
+      ...['img', 'script'].map(tag => new Promise(resolve => {
+        const element = document.createElement(tag);
+        element.onload = element.onerror = () => {
+          element.remove();
+          resolve();
+        };
+        element.src = diagnostics.href;
+        document.body.append(element);
+      })),
+    ]);
+  }, tagHost);
+  assertNoLeaks();
+  console.log(`PASS: ${brand} deployment CSP blocks Google tag diagnostics carrying the order URL`);
   // Firebase Performance used periodic dispatch. Advance more than two dispatch intervals after a completed checkout.
   await page.clock.runFor(25_000);
   assertNoLeaks();
