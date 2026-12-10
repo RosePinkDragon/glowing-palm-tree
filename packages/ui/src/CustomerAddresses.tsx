@@ -3,12 +3,12 @@ import { Pressable, Text, View } from 'react-native';
 import { addressLine, addressTitle, businesses, type AddressDraft, type SavedAddress } from '@market/core';
 import { MarketButton, MarketCard, MarketStatus, MarketText } from './components';
 import { AccessiblePanel, capturePanelFocus, restorePanelFocus } from './AccessiblePanel';
-import { AddressForm } from './AddressForm';
+import { AddressForm, type AddressSaveOptions } from './AddressForm';
 import { MarketPill } from './MarketChips';
 import { StateScreen } from './StateScreen';
 import { friendlyErrorText, noAddressesCopy } from './states-model';
 import { MarketIcon, type MarketIconName } from './MarketIcons';
-import { addressErrorMessage, bothAppsNote, formatDistance, maxSavedAddresses } from './address-model';
+import { addressErrorMessage, bothAppsNote, defaultChoiceFor, defaultNotSetMessage, defaultSetNotice, formatDistance, maxSavedAddresses } from './address-model';
 import { sameIdentity } from './checkout-state';
 import { messageOf, type useMarket } from './useMarket';
 import { useMarketFonts, useMarketTheme } from './theme';
@@ -24,6 +24,8 @@ export function CustomerAddresses({ market }: { market: Market }) {
   const [error, setError] = useState(''), [notice, setNotice] = useState(''), [reload, setReload] = useState(0);
   const [dialog, setDialog] = useState<Dialog>(null);
   const [deleting, setDeleting] = useState(false), [deleteError, setDeleteError] = useState('');
+  // The address that was saved but could not be made the default (#188): the address is safe, only the second call failed.
+  const [defaultFailed, setDefaultFailed] = useState<string | null>(null), [retryingDefault, setRetryingDefault] = useState(false);
   const trigger = useRef<HTMLElement | null>(null);
   const ammu = businessId === 'ammu-sammu';
   const other = Object.values(businesses).map(business => business.name).find(value => value !== name) ?? name;
@@ -38,11 +40,26 @@ export function CustomerAddresses({ market }: { market: Market }) {
   const refresh = () => setReload(value => value + 1);
   const open = (next: Dialog) => { trigger.current = capturePanelFocus(); setDeleteError(''); setDialog(next); };
   const close = () => { setDialog(null); restorePanelFocus(trigger.current); };
-  const save = async (draft: AddressDraft) => {
+  const save = async (draft: AddressDraft, { makeDefault, unchanged }: AddressSaveOptions) => {
     const editing = dialog?.kind === 'form' ? dialog.address : null;
-    try { await market.services.saveAddress(draft, editing ? { id: editing.id, version: editing.version } : undefined); }
-    catch (e) { if ((e as { code?: string }).code === 'ADDRESS_CHANGED') refresh(); throw e; }
-    setNotice(editing ? 'Address updated.' : 'Address saved.'); close(); refresh();
+    let id = editing?.id;
+    // Only the default changes when an address is edited without changes: saving it again would needlessly bump its version.
+    if (!(editing && unchanged && makeDefault)) {
+      try { id = (await market.services.saveAddress(draft, editing ? { id: editing.id, version: editing.version } : undefined)).id; }
+      catch (e) { if ((e as { code?: string }).code === 'ADDRESS_CHANGED') refresh(); throw e; }
+    }
+    setDefaultFailed(null);
+    if (makeDefault && id) {
+      // Two calls (#188). If the second fails the address is already saved: close the form, keep it, and offer a retry.
+      try { await market.services.setDefaultAddress(id); setNotice(editing && unchanged ? defaultSetNotice : `${editing ? 'Address updated.' : 'Address saved.'} It is now your default.`); }
+      catch { setNotice(''); setDefaultFailed(id); }
+    } else setNotice(editing ? 'Address updated.' : 'Address saved.');
+    close(); refresh();
+  };
+  const retryDefault = async () => {
+    if (!defaultFailed || retryingDefault) return; setRetryingDefault(true);
+    try { await market.services.setDefaultAddress(defaultFailed); setDefaultFailed(null); setNotice(defaultSetNotice); refresh(); }
+    catch { /* the message stays, with the retry */ } finally { setRetryingDefault(false); }
   };
   const remove = async (address: SavedAddress) => {
     if (deleting) return; setDeleting(true); setDeleteError('');
@@ -60,6 +77,7 @@ export function CustomerAddresses({ market }: { market: Market }) {
       <Text style={{ flex: 1, color: colors.ink, fontSize: 14, lineHeight: 21 }}>We deliver in Khed and nearby villages. Addresses outside our area are shown but can't be used for an order.</Text>
     </View>
     {notice ? <Text accessibilityRole="alert" accessibilityLiveRegion="polite" style={{ color: colors.positive, fontSize: 15 }}>{notice}</Text> : null}
+    {defaultFailed ? <MarketCard><Text accessibilityRole="alert" accessibilityLiveRegion="polite" style={{ color: colors.ink, fontSize: 15, lineHeight: 23 }}>{defaultNotSetMessage}</Text><MarketButton label={retryingDefault ? 'Setting default…' : 'Try setting default again'} variant="secondary" disabled={retryingDefault} onPress={() => void retryDefault()} /></MarketCard> : null}
     {error ? <MarketCard><Text accessibilityRole="alert" style={{ color: colors.danger, fontSize: 15, lineHeight: 23 }}>{friendlyErrorText(error)}</Text><MarketButton label="Retry addresses" variant="secondary" onPress={refresh} /></MarketCard> : null}
     {addresses === null ? <MarketStatus kind="loading" title="Loading addresses" /> : null}
     {addresses && !addresses.length && !error ? <StateScreen card icon="pin" level={3} {...noAddressesCopy(other)} /> : null}
@@ -76,6 +94,7 @@ export function CustomerAddresses({ market }: { market: Market }) {
           <View style={{ flexDirection: 'row', alignItems: 'baseline', flexWrap: 'wrap', gap: 8 }}>
             <Text accessibilityRole="header" style={{ color: out ? colors.muted : colors.ink, fontSize: 18, lineHeight: 26, ...(fonts.heading ? { fontFamily: fonts.heading } : { fontWeight: '700' as const }) }}>{title}</Text>
             {!ammu && distance ? <Text style={{ color: colors.muted, fontSize: 13 }}>{distance}</Text> : null}
+            {address.isDefault ? <MarketPill label="Default" tone="brand" /> : null}
           </View>
           <Text style={{ color: out ? colors.muted : colors.ink, fontSize: 15, lineHeight: 22 }}>{addressLine(address)}</Text>
           {out ? <View style={{ alignSelf: 'flex-start' }}><MarketPill label="Outside delivery area" tone="neutral" /></View> : null}
@@ -110,6 +129,6 @@ export function CustomerAddresses({ market }: { market: Market }) {
       </Pressable>
       <MarketButton label="Keep address" variant="secondary" disabled={deleting} onPress={close} />
     </AccessiblePanel> : null}
-    {dialog?.kind === 'form' ? <AddressForm key={dialog.address?.id ?? 'new'} editing={dialog.address} save={save} close={close} /> : null}
+    {dialog?.kind === 'form' ? <AddressForm key={dialog.address?.id ?? 'new'} editing={dialog.address} save={save} close={close} defaultChoice={defaultChoiceFor(dialog.address, addresses?.length ?? 0)} /> : null}
   </View>;
 }
