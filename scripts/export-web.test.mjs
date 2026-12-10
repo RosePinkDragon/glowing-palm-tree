@@ -14,6 +14,20 @@ test('all four web apps use identical Vercel header blocks', () => {
   for (const app of others) assert.deepEqual(readHeaders(app), expected, `${app} Vercel headers differ from ${reference}`);
 });
 
+test('Vercel allows both GA host families only at /g/collect for connections and images', () => {
+  const expected = ['https://*.analytics.google.com/g/collect', 'https://*.google-analytics.com/g/collect'];
+  for (const app of appKeys) {
+    const { headers } = JSON.parse(readFileSync(new URL(`../apps/${app}/vercel.json`, import.meta.url), 'utf8'));
+    const policy = headers[0].headers.find(({ key }) => key === 'Content-Security-Policy').value;
+    for (const directive of ['connect-src', 'img-src']) {
+      const sources = policy.split(';').map(value => value.trim().split(/\s+/))
+        .find(([name]) => name === directive).slice(1);
+      assert.deepEqual(sources.filter(source => /google-analytics\.com|analytics\.google\.com/.test(source)).sort(), expected,
+        `${app} ${directive}`);
+    }
+  }
+});
+
 function fixture(t) {
   const root = mkdtempSync(join(tmpdir(), 'market-web-export-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
