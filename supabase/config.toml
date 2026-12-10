@@ -66,3 +66,8 @@ verify_jwt = false
 # refuses a request without a bearer token and runs prepare_add_owner with the caller's own JWT.
 [functions.add-owner]
 verify_jwt = false
+
+# Anonymous, consented usage will call the collector without an account JWT.
+# The handler requires a trusted Cloudflare IP and a configured HMAC secret.
+[functions.performance-collector]
+verify_jwt = false
