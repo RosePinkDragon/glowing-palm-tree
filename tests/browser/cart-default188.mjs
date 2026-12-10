@@ -110,7 +110,7 @@ try {
     try {
       // 1. No location permission: the default (Work, not the first in the list) is preselected, and location was never even requested.
       await page.goto(server.url, { waitUntil: 'networkidle' }); await button('Add to cart').first().click();
-      await toCart(); await text('Deliver to Work').waitFor(); await text('Inside our delivery area').waitFor();
+      await toCart(); await text('Deliver to Work').waitFor(); assert.equal(await page.getByText('Inside our delivery area').count(), 0, 'no in-area strip: the app only speaks up when something is wrong'); await text('Shop 12, Station Road').waitFor(); assert.equal(await page.getByText('outside our delivery area').count() + await button('Choose delivery address').count(), 0, 'a chosen in-area address shows no warning and no Choose');
       assert.equal(await asked(), 0, 'opening the cart never asks for location');
       assert.equal(await checkbox().count(), 0, 'no checkbox when the default itself is chosen');
       await shot('default-preselected');

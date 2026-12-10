@@ -74,6 +74,9 @@ export function focusAddressStep(kind: 'form' | 'retry') {
   target?.scrollIntoView({ block: 'center' }); target?.focus({ preventScroll: true });
 }
 
+/** Text for screen readers only (not shown). */
+const srOnly = { position: 'absolute', width: 1, height: 1, overflow: 'hidden', opacity: 0 } as const;
+
 /** One row of the picker, or the summary line. */
 function useRowStyle() {
   const { colors } = useMarketTheme(); const fonts = useMarketFonts();
@@ -88,12 +91,13 @@ export function CheckoutAddressSummary({ ctrl }: { ctrl: CheckoutAddresses }) {
   // react-native-web turns Enter into a press for every role but Space only for button-like roles; Space toggles the checkbox here (as in AddressForm).
   const spaceToggles = Platform.OS === 'web' ? { onKeyDown: (event: { key: string; preventDefault(): void }) => { if (event.key === ' ' || event.key === 'Spacebar') { event.preventDefault(); ctrl.setMakeDefault(value => !value); } } } as object : {};
   const muted = { color: colors.muted, fontSize: 15, lineHeight: 22 };
-  const card = { backgroundColor: colors.surface, borderColor: colors.border, borderWidth: 1, borderRadius: 20, padding: 16, gap: 12 };
+  // One line when an address is chosen (#343): the app only speaks up when something is wrong (flagged default, no address, errors, the first-address form).
+  const compact = !!selected && !error && !!addresses?.length;
+  const card = { backgroundColor: colors.surface, borderColor: colors.border, borderWidth: 1, borderRadius: 20, ...(compact ? { paddingHorizontal: 14, paddingVertical: 2, gap: 0 } : { padding: 16, gap: 12 }) };
   if (!ctrl.enabled) return <View style={card}><Text style={muted}>Sign in to choose a delivery address.</Text></View>;
   const band = statusHeader === 'band';
-  const icon: MarketIconName = selected ? rowIcon(selected) : 'pin';
   return <View nativeID="checkout-address" style={card}>
-    <Text accessibilityRole="header" aria-level={2} style={{ color: colors.muted, fontSize: 12, lineHeight: 16, letterSpacing: 1.2, textTransform: 'uppercase', ...bold }}>Delivery address</Text>
+    {compact ? null : <Text accessibilityRole="header" aria-level={2} style={{ color: colors.muted, fontSize: 12, lineHeight: 16, letterSpacing: 1.2, textTransform: 'uppercase', ...bold }}>Delivery address</Text>}
     {error ? <><Text accessibilityRole="alert" style={{ color: colors.danger, fontSize: 15, lineHeight: 22 }}>{error}</Text><MarketButton label="Retry addresses" variant="secondary" onPress={ctrl.refresh} /></> : null}
     {addresses === null && !error ? <Text accessibilityRole="progressbar" style={muted}>Loading your saved addresses…</Text> : null}
     {/* A customer with no saved address gets the add-address form right here (#187): same form, checks and location step as the dialog. */}
@@ -102,26 +106,35 @@ export function CheckoutAddressSummary({ ctrl }: { ctrl: CheckoutAddresses }) {
       <Text style={muted}>Add where we should deliver. It is saved for next time, in both restaurant apps.</Text>
       <AddressForm firstAddressLeave={ctrl.firstAddressLeave} editing={null} save={ctrl.saveNew} close={() => {}} />
     </View> : null}
-    {addresses?.length ? <>
+    {addresses?.length && selected ? <View style={{ minHeight: 48, flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+      {/* Read as "Deliver to Home"; the visible label is hidden from assistive tech so it is not read twice. */}
+      <Text style={srOnly}>{`Deliver to ${addressTitle(selected)}`}</Text>
+      <Text aria-hidden numberOfLines={1} style={{ color: colors.ink, fontSize: 15, lineHeight: 22, flexShrink: 1, maxWidth: '45%', ...bold }}>{addressTitle(selected)}</Text>
+      <Text aria-hidden style={{ color: colors.muted, fontSize: 15 }}>·</Text>
+      <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, ...muted, ...(fonts.body ? { fontFamily: fonts.body } : {}) }}>{addressLine(selected)}</Text>
+      {selected.distanceM !== null ? <><Text aria-hidden style={{ color: colors.muted, fontSize: 15 }}>·</Text><Text numberOfLines={1} style={{ ...muted, flexShrink: 0 }}>{formatDistance(selected.distanceM)}</Text></> : null}
+      <Pressable accessibilityRole="button" accessibilityLabel="Change delivery address" onPress={() => ctrl.open()} style={{ minHeight: 48, justifyContent: 'center', paddingLeft: 6, paddingRight: 2 }}>
+        <Text style={{ color: colors.primary, fontSize: 15, ...bold }}>Change</Text>
+      </Pressable>
+    </View> : null}
+    {addresses?.length && !selected ? <>
       <View style={{ flexDirection: 'row', alignItems: 'flex-start', gap: 12 }}>
         <View aria-hidden style={{ width: 44, height: 44, borderRadius: band ? 22 : 14, alignItems: 'center', justifyContent: 'center', backgroundColor: band ? colors.band : colors.tint }}>
-          <MarketIcon name={icon} color={band ? colors.onPrimary : colors.primary} size={20} />
+          <MarketIcon name="pin" color={band ? colors.onPrimary : colors.primary} size={20} />
         </View>
         <View style={{ flex: 1, gap: 2 }}>
-          <Text style={{ color: colors.ink, fontSize: 17, lineHeight: 24, ...bold }}>{selected ? `Deliver to ${addressTitle(selected)}` : flagged ? 'Your default address is outside our delivery area' : 'No address chosen'}</Text>
-          <Text style={{ ...muted, ...(fonts.body ? { fontFamily: fonts.body } : {}) }}>{selected ? `${addressLine(selected)}${selected.distanceM !== null ? ` · ${formatDistance(selected.distanceM)}` : ''}` : flagged ? `${addressTitle(flagged)}, ${addressLine(flagged)}. Choose another address for this order.` : 'Choose where we should deliver this order.'}</Text>
+          <Text style={{ color: colors.ink, fontSize: 17, lineHeight: 24, ...bold }}>{flagged ? 'Your default address is outside our delivery area' : 'No address chosen'}</Text>
+          <Text style={{ ...muted, ...(fonts.body ? { fontFamily: fonts.body } : {}) }}>{flagged ? `${addressTitle(flagged)}, ${addressLine(flagged)}. Choose another address for this order.` : 'Choose where we should deliver this order.'}</Text>
           {flagged ? <View style={{ alignSelf: 'flex-start', marginTop: 4 }}><MarketPill label={addressOutsideReason} tone="neutral" /></View> : null}
         </View>
-        <Pressable accessibilityRole="button" accessibilityLabel={selected ? 'Change delivery address' : 'Choose delivery address'} onPress={() => ctrl.open()} style={{ minHeight: 48, justifyContent: 'center', paddingHorizontal: 8 }}>
-          <Text style={{ color: colors.primary, fontSize: 15, ...bold }}>{selected ? 'Change' : 'Choose'}</Text>
+        <Pressable accessibilityRole="button" accessibilityLabel="Choose delivery address" onPress={() => ctrl.open()} style={{ minHeight: 48, justifyContent: 'center', paddingHorizontal: 8 }}>
+          <Text style={{ color: colors.primary, fontSize: 15, ...bold }}>Choose</Text>
         </Pressable>
       </View>
-      {selected ? <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 12, paddingVertical: 10, borderRadius: 12, backgroundColor: colors.positiveTint }}>
-        <MarketIcon name="check" color={colors.positive} size={16} />
-        <Text style={{ color: colors.positive, fontSize: 14, lineHeight: 20 }}>Inside our delivery area</Text>
-      </View> : null}
+    </> : null}
+    {addresses?.length ? <>
       {ctrl.canMakeDefault ? <Pressable accessibilityRole="checkbox" accessibilityLabel="Make this my default address" accessibilityState={{ checked: ctrl.makeDefault }} aria-checked={ctrl.makeDefault} onPress={() => ctrl.setMakeDefault(value => !value)} {...spaceToggles}
-        style={{ minHeight: 48, flexDirection: 'row', alignItems: 'center', gap: 12 }}>
+        style={{ minHeight: 48, flexDirection: 'row', alignItems: 'center', gap: 12, borderTopWidth: 1, borderTopColor: colors.border }}>
         <View accessible={false} style={{ width: 24, height: 24, borderRadius: 6, borderWidth: 2, borderColor: colors.primary, alignItems: 'center', justifyContent: 'center', backgroundColor: ctrl.makeDefault ? colors.primary : colors.surface }}>
           {ctrl.makeDefault ? <MarketIcon name="check" color={colors.onPrimary} size={16} /> : null}
         </View>

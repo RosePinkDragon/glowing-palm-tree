@@ -200,7 +200,7 @@ async function run(slug, brand, { demo = false } = {}) {
     await field('House, flat or floor').fill('Flat 7'); await field('Street and area').fill('Market Road');
     await button('Use my current location').click(); await text('Delivery pin set from your phone\'s location.').waitFor();
     await button('Save address').click();
-    await text('Deliver to Home').waitFor(); await text('Flat 7, Market Road · 900 m').waitFor();
+    await text('Deliver to Home').waitFor(); await text('Flat 7, Market Road').waitFor(); await text('900 m').waitFor();
     assert.equal(await field('House, flat or floor').count(), 0, 'the form is gone once an address is saved');
     assert.deepEqual(await values(), { name: 'Meera Joshi', phone: '9123456780' });
     await place({ name: 'Meera Joshi', phone: '+919123456780' });

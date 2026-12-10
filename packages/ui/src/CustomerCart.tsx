@@ -1,4 +1,4 @@
-import { useRef, type ComponentRef } from 'react';
+import { useRef, useState, type ComponentRef } from 'react';
 import { Platform, Pressable, Text, View } from 'react-native';
 import { addCartItem, formatINRFromPaise, removeCartItem, setCartItemQuantity, MAX_QUANTITY, type CartLine, type MenuItem } from '@market/core';
 import { MarketButton, MarketStatus } from './components';
@@ -34,9 +34,9 @@ export type CartPageProps = {
   change: (fn: (lines: CartLine[]) => CartLine[], adding?: boolean) => void; onPlace: () => void; onBrowse: () => void;
 };
 
-function Card({ children, gap = 12 }: { children: React.ReactNode; gap?: number }) {
+function Card({ children, gap = 10 }: { children: React.ReactNode; gap?: number }) {
   const { colors } = useMarketTheme();
-  return <View style={{ backgroundColor: colors.surface, borderColor: colors.border, borderWidth: 1, borderRadius: 20, padding: 16, gap }}>{children}</View>;
+  return <View style={{ backgroundColor: colors.surface, borderColor: colors.border, borderWidth: 1, borderRadius: 20, paddingHorizontal: 16, paddingVertical: 12, gap }}>{children}</View>;
 }
 
 function Eyebrow({ children }: { children: string }) {
@@ -60,7 +60,7 @@ function CartLineRow({ line, locked, orderingAllowed, demo, change }: { line: Ca
   const gone = !item.isAvailable && !item.isDemo;
   const total = money(item.pricePaise * quantity);
   const bold = fonts.bodyBold ? { fontFamily: fonts.bodyBold } : { fontWeight: '700' as const };
-  return <View role="group" accessibilityLabel={`${item.name}: ${money(item.pricePaise)} × ${quantity} = ${total}`} style={{ gap: 8 }}>
+  return <View role="group" accessibilityLabel={`${item.name}: ${money(item.pricePaise)} × ${quantity} = ${total}`} style={{ gap: 2 }}>
     <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
       <DietMark diet={item.diet} compact />
       <Text style={{ flex: 1, color: colors.ink, fontSize: statusHeader === 'band' ? 19 : 16, lineHeight: 24, ...(statusHeader === 'band' && fonts.heading ? { fontFamily: fonts.heading } : bold) }}>{item.name}</Text>
@@ -106,6 +106,7 @@ export function CartPage(p: CartPageProps) {
     if (leave && !adding && update(p.cart).length === 0) leave(() => p.change(update));
     else p.change(update, adding);
   };
+  const [billOpen, setBillOpen] = useState(false);
   const bar = useRef<ComponentRef<typeof View>>(null);
   // The pinned bar can cover a control that takes focus (tabbing); scroll the nearest scrolling ancestor so it stays above the bar.
   const keepAboveBar = (event: { target: unknown }) => {
@@ -118,9 +119,9 @@ export function CartPage(p: CartPageProps) {
     while (parent && !(parent.scrollHeight > parent.clientHeight && /(auto|scroll)/.test(getComputedStyle(parent).overflowY))) parent = parent.parentElement;
     (parent ?? document.scrollingElement)?.scrollBy({ top: gap });
   };
-  const stick = Platform.OS === 'web' ? ({ position: 'sticky', bottom: 12, zIndex: 2 } as object) : {};
-  return <View onFocus={keepAboveBar} style={{ gap: 16, width: '100%', maxWidth: 640, alignSelf: 'center' }}>
-    <Text style={{ color: colors.muted, fontSize: 15, lineHeight: 22 }}>{p.demo ? 'Sample cart' : `${name} · ${count} ${noun}`}</Text>
+  const stick = Platform.OS === 'web' ? ({ position: 'sticky', bottom: 8, zIndex: 2 } as object) : {};
+  return <View onFocus={keepAboveBar} style={{ gap: 10, width: '100%', maxWidth: 640, alignSelf: 'center' }}>
+    {p.demo ? <Text style={{ color: colors.muted, fontSize: 15, lineHeight: 22 }}>Sample cart</Text> : null}
     {p.undoSlot ? <View style={Platform.OS === 'web' ? ({ position: 'sticky', top: 8, zIndex: 3 } as object) : undefined}>{p.undoSlot}</View> : null}
     {p.cartMessage ? <ReorderNotice message={p.cartMessage} /> : null}
     {p.demo ? <Text style={{ color: colors.muted, fontSize: 15, lineHeight: 22 }}>Example items and prices are for browsing only. Checkout is unavailable.</Text> : null}
@@ -128,9 +129,12 @@ export function CartPage(p: CartPageProps) {
       {p.minimum.applies ? <MinimumBar minimum={p.minimum} slug={businessId} /> : null}
       <CheckoutAddressSummary ctrl={p.addrs} />
       <CheckoutRecipient mode={p.recipient.mode} setMode={p.recipient.setMode} typed={p.recipient.typed} details={p.details} setDetails={p.setDetails} locked={p.locked} />
-      <Card gap={14}>
-        <Eyebrow>{voice === 'we' ? 'Dishes' : 'Your items'}</Eyebrow>
-        {p.cart.map((line, index) => <View key={line.item.id} style={{ borderTopWidth: index ? 1 : 0, borderTopColor: colors.border, paddingTop: index ? 14 : 0 }}>
+      <Card gap={10}>
+        <View style={{ flexDirection: 'row', alignItems: 'baseline', justifyContent: 'space-between', gap: 12 }}>
+          <Eyebrow>{voice === 'we' ? 'Dishes' : 'Your items'}</Eyebrow>
+          {p.demo ? null : <Text style={{ flexShrink: 1, color: colors.muted, fontSize: 13, lineHeight: 18 }}>{`${name} · ${count} ${noun}`}</Text>}
+        </View>
+        {p.cart.map((line, index) => <View key={line.item.id} style={{ borderTopWidth: index ? 1 : 0, borderTopColor: colors.border, paddingTop: index ? 10 : 0 }}>
           <CartLineRow line={line} locked={p.locked} orderingAllowed={p.orderingAllowed} demo={p.demo} change={change} />
         </View>)}
         <Pressable accessibilityRole="button" accessibilityLabel={voice === 'we' ? 'Add more dishes' : 'Add more items'} onPress={p.onBrowse} style={{ minHeight: 48, flexDirection: 'row', alignItems: 'center', gap: 10, borderTopWidth: 1, borderTopColor: colors.border }}>
@@ -150,37 +154,47 @@ export function CartPage(p: CartPageProps) {
       </Card> : null}
       {p.offerSlot}
       <Card gap={8}>
-        <Eyebrow>{band ? 'Bill' : 'Bill summary'}</Eyebrow>
-        <BillRow label={p.hasUnavailable ? (voice === 'we' ? 'Dishes (available only)' : 'Item total (available only)') : voice === 'we' ? 'Dishes' : 'Item total'} value={money(p.subtotalPaise)} />
-        <BillRow label="Delivery fee" value={money(p.deliveryFeePaise)} />
-        {discount > 0 ? <BillRow label="Discount" value={`\u2212${money(discount)}`} /> : null}
-        {p.minOrderPaise > 0 ? <BillRow muted label="Minimum order" value={money(p.minOrderPaise)} /> : null}
-        <View style={{ borderTopWidth: 1, borderTopColor: colors.border, borderStyle: receiptRule, paddingTop: 12, marginTop: 4, flexDirection: 'row', justifyContent: 'space-between', alignItems: 'baseline' }}>
-          <Text style={{ color: colors.ink, fontSize: 16, ...bold }}>To pay</Text>
-          <Text style={{ color: colors.ink, fontSize: band ? 24 : 20, lineHeight: 30, ...(band && fonts.heading ? { fontFamily: fonts.heading } : bold) }}>{money(total)}</Text>
-        </View>
-        {discount > 0 ? <Text style={{ color: colors.primary, fontSize: 14, lineHeight: 20, ...bold }}>{`You saved ${money(discount)}`}</Text> : null}
-        <Text style={{ color: colors.muted, fontSize: 13, lineHeight: 19 }}>This is the final amount. You pay it in cash when the food arrives. Any price changes need your OK before you order.</Text>
-      </Card>
-      <Card>
-        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
-          <View aria-hidden style={{ width: 44, height: 44, borderRadius: 14, alignItems: 'center', justifyContent: 'center', backgroundColor: band ? colors.updatesTint : colors.tint }}><MarketIcon name="cash" color={band ? colors.updatesIcon : colors.primary} size={22} /></View>
+        {/* One "To pay" line that opens the breakdown (#343). */}
+        <Pressable nativeID="cart-to-pay" accessibilityRole="button" accessibilityLabel={`To pay ${money(total)}. ${billOpen ? 'Hide' : 'Show'} the bill`} accessibilityState={{ expanded: billOpen }} aria-expanded={billOpen} onPress={() => setBillOpen(open => !open)}
+          style={{ minHeight: 48, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
           <View style={{ flex: 1 }}>
-            <Text style={{ color: colors.ink, fontSize: 16, lineHeight: 22, ...bold }}>Cash on delivery</Text>
-            <Text style={{ color: colors.muted, fontSize: 14, lineHeight: 20 }}>{voice === 'we' ? 'Pay the rider when your order arrives' : 'Pay the rider when your food arrives'}</Text>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+              <Text style={{ color: colors.ink, fontSize: 16, ...bold }}>To pay</Text>
+              <MarketIcon name={billOpen ? 'chevronUp' : 'chevronDown'} color={colors.muted} size={16} />
+            </View>
+            {discount > 0 ? <Text style={{ color: colors.primary, fontSize: 14, lineHeight: 20, ...bold }}>{`You saved ${money(discount)}`}</Text> : null}
           </View>
-          <View aria-hidden style={{ width: 24, height: 24, borderRadius: 12, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.primary }}><MarketIcon name="check" color={colors.onPrimary} size={14} /></View>
-        </View>
+          <Text style={{ color: colors.ink, fontSize: band ? 24 : 20, lineHeight: 30, ...(band && fonts.heading ? { fontFamily: fonts.heading } : bold) }}>{money(total)}</Text>
+        </Pressable>
+        {billOpen ? <>
+          <BillRow label={p.hasUnavailable ? (voice === 'we' ? 'Dishes (available only)' : 'Item total (available only)') : voice === 'we' ? 'Dishes' : 'Item total'} value={money(p.subtotalPaise)} />
+          <BillRow label="Delivery fee" value={money(p.deliveryFeePaise)} />
+          {discount > 0 ? <BillRow label="Discount" value={`\u2212${money(discount)}`} /> : null}
+          {p.minOrderPaise > 0 ? <BillRow muted label="Minimum order" value={money(p.minOrderPaise)} /> : null}
+          <View style={{ borderTopWidth: 1, borderTopColor: colors.border, borderStyle: receiptRule, paddingTop: 8 }}>
+            <Text style={{ color: colors.muted, fontSize: 13, lineHeight: 19 }}>This is the final amount. You pay it in cash when the food arrives. Any price changes need your OK before you order.</Text>
+          </View>
+        </> : null}
       </Card>
       {p.localError ? <Text accessibilityRole="alert" accessibilityLiveRegion="polite" style={{ color: colors.danger, fontSize: 15, lineHeight: 23 }}>{p.localError}</Text> : null}
-      {<View ref={bar} style={{ ...stick, flexDirection: 'row', alignItems: 'center', gap: 14, padding: 12, borderRadius: 20, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface }}>
-        <View style={{ paddingLeft: 4 }}>
-          <Text style={{ color: colors.muted, fontSize: 12, lineHeight: 16 }}>{p.minimum.applies ? minimumCopy(p.minimum, businessId).subtotalLabel : 'To pay'}</Text>
-          <Text style={{ color: colors.ink, fontSize: 18, lineHeight: 24, ...bold }}>{money(p.minimum.applies ? p.subtotalPaise : total)}</Text>
-        </View>
-        <Pressable accessibilityRole="button" {...(p.minimum.applies ? { 'aria-describedby': 'minimum-order-text' } : {})} accessibilityState={{ disabled: p.placeDisabled || !p.orderingAllowed }} disabled={p.placeDisabled || !p.orderingAllowed} onPress={p.onPlace}
-          style={({ pressed }) => ({ flex: 1, minHeight: 52, paddingHorizontal: 16, alignItems: 'center', justifyContent: 'center', borderRadius: 14, backgroundColor: colors.primary, opacity: p.placeDisabled || !p.orderingAllowed ? 0.5 : pressed ? 0.85 : 1 })}>
-          <Text style={{ color: colors.onPrimary, fontSize: 16, lineHeight: 22, ...bold }}>{p.placeLabel}</Text>
+      {<View ref={bar} style={{ ...stick, flexDirection: 'row', alignItems: 'center', gap: 12, paddingVertical: 8, paddingHorizontal: 12, borderRadius: 20, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface }}>
+        {/* Cash on delivery in both states; below the minimum the subtotal sits under it. */}
+        {p.minimum.applies ? <View style={{ paddingLeft: 2, flexShrink: 1 }}>
+          <Text style={{ color: colors.ink, fontSize: 12, lineHeight: 16, ...bold }}>Cash on delivery</Text>
+          <View style={{ flexDirection: 'row', alignItems: 'baseline', gap: 4 }}>
+            <Text style={{ color: colors.muted, fontSize: 12, lineHeight: 18 }}>{minimumCopy(p.minimum, businessId).subtotalLabel}</Text>
+            <Text style={{ color: colors.ink, fontSize: 15, lineHeight: 20, ...bold }}>{money(p.subtotalPaise)}</Text>
+          </View>
+        </View> : <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, paddingLeft: 2, flexShrink: 1 }}>
+          <View aria-hidden style={{ width: 24, height: 24, borderRadius: 12, alignItems: 'center', justifyContent: 'center', backgroundColor: band ? colors.updatesTint : colors.tint }}><MarketIcon name="cash" color={band ? colors.updatesIcon : colors.primary} size={14} /></View>
+          <Text style={{ flexShrink: 1, color: colors.ink, fontSize: 13, lineHeight: 17, ...bold }}>Cash on delivery</Text>
+        </View>}
+        {/* Read as the button's description: the amount and how it is paid (the visible label keeps the plain accessible name). */}
+        <Text nativeID="place-order-amount" style={{ position: 'absolute', width: 1, height: 1, overflow: 'hidden', opacity: 0 }}>{`To pay ${money(total)}, cash on delivery`}</Text>
+        {/* The accessible name stays the plain label (Place order, Choose a delivery address, ...); the amount is announced as its description. */}
+        <Pressable accessibilityRole="button" accessibilityLabel={p.placeLabel} aria-describedby={p.minimum.applies ? 'minimum-order-text' : 'place-order-amount'} accessibilityHint={p.minimum.applies ? undefined : `To pay ${money(total)}, cash on delivery`} accessibilityState={{ disabled: p.placeDisabled || !p.orderingAllowed }} disabled={p.placeDisabled || !p.orderingAllowed} onPress={p.onPlace}
+          style={({ pressed }) => ({ flex: 1, flexShrink: 0, minWidth: 168, minHeight: 52, paddingHorizontal: 8, alignItems: 'center', justifyContent: 'center', borderRadius: 14, backgroundColor: colors.primary, opacity: p.placeDisabled || !p.orderingAllowed ? 0.5 : pressed ? 0.85 : 1 })}>
+          <Text accessible={false} numberOfLines={p.placeLabel === 'Place order' ? 1 : 2} style={{ color: colors.onPrimary, fontSize: 15, lineHeight: 22, textAlign: 'center', ...bold }}>{p.placeLabel === 'Place order' ? `Place order · ${money(total)}` : p.placeLabel}</Text>
         </Pressable>
       </View>}
     </>}

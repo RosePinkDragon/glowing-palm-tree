@@ -46,6 +46,7 @@
       "tests/browser/sample-dish201.mjs",
       "tests/browser/checkout-signin213.mjs",
       "tests/browser/checkout-me45.mjs",
+      "tests/browser/checkout-compact343.mjs",
       "tests/browser/stale-identity207.mjs"
     ],
     "inbox-leave": [
