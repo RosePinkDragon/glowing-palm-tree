@@ -144,7 +144,7 @@ test('the phone-to-pin distance decides whether the customer confirms first', as
   assert.equal((confirmationFor(fix(60_000), pin) as { notInKhed: boolean }).notInKhed, true);
   assert.deepEqual(confirmationFor(null, pin), { kind: 'unknown' });
   assert.deepEqual(confirmationFor({ ...fix(0), latitude: Number.NaN }, pin), { kind: 'unknown' });
-  const address = { id: 'a', version: 1, label: 'home' as const, house: 'Flat 3', streetArea: 'Sai Krupa Apartments, Bharne Naka', latitude: 17.72, longitude: 73.39, locationSource: 'pin' as const, updatedAtISO: '', inArea: true, distanceM: 1200 };
+  const address = { id: 'a', version: 1, label: 'home' as const, house: 'Flat 3', streetArea: 'Sai Krupa Apartments, Bharne Naka', latitude: 17.72, longitude: 73.39, locationSource: 'pin' as const, updatedAtISO: '', isDefault: true, inArea: true, distanceM: 1200 };
   const near = confirmationCopy(confirmationFor(fix(3200), pin) as never, address, 39000);
   assert.equal(near.title, 'You\'re 3.2 km from this address');
   assert.equal(near.lead, 'You\'re ordering to Home, Flat 3, Sai Krupa Apartments, Bharne Naka. Is that right?');

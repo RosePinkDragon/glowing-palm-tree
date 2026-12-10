@@ -760,20 +760,23 @@ test('saved-address orders map their snapshot; typed-address and partial rows do
   assert.equal('address' in mapOrder({ ...base, ...snapshot, address_house: null }, slug), false, 'partial snapshot is not trusted');
 });
 
-test('saved addresses: list with server area/distance, versioned save, delete, and saved-pin checkout (#48)', async () => {
+test('saved addresses: list, set the shared default, versioned save, delete, and saved-pin checkout', async () => {
   const originalFetch = globalThis.fetch;
   const token = `${Buffer.from('{}').toString('base64url')}.${Buffer.from(JSON.stringify({ sub: 'user1', session_id: 'customer-session-1', role: 'authenticated', exp: Math.floor(Date.now() / 1000) + 3600 })).toString('base64url')}.signature`;
   const id = '74800000-0000-4000-8000-000000000001';
   const requests: { method: string; path: string; query: string; body: unknown }[] = [];
-  let listed: unknown = [{ id, label: 'home', custom_label: null, house: '12', street_area: 'Station Road', landmark: 'Near temple', latitude: 17.7, longitude: 73.4, location_source: 'pin', version: 3, updated_at: '2026-11-16T10:00:00Z', in_area: true, distance_m: 1800 }];
+  const addressRow = { id, label: 'home', custom_label: null, house: '12', street_area: 'Station Road', landmark: 'Near temple', latitude: 17.7, longitude: 73.4, location_source: 'pin', version: 3, updated_at: '2026-11-16T10:00:00Z', in_area: false, distance_m: 1800 };
+  let listed: unknown = [{ ...addressRow, is_default: true }];
   let updated: unknown = { id, version: 4 };
   let placeError: Record<string, unknown> | null = null;
   let saveError: Record<string, unknown> | null = null;
+  let defaultError: Record<string, unknown> | null = null;
   globalThis.fetch = async (input, init) => {
     const url = new URL(String(input));
     if (url.pathname.endsWith('/auth/v1/token')) return Response.json({ access_token: token, refresh_token: 'refresh', expires_in: 3600, token_type: 'bearer', user: { id: 'user1', aud: 'authenticated' } });
     requests.push({ method: init?.method ?? 'GET', path: url.pathname, query: url.search, body: init?.body ? JSON.parse(String(init.body)) : null });
     if (url.pathname.endsWith('/rpc/list_addresses')) return Response.json(listed);
+    if (url.pathname.endsWith('/rpc/set_default_address')) return defaultError ? Response.json(defaultError, { status: 412 }) : new Response(null, { status: 204 });
     if (url.pathname.endsWith('/rpc/place_order')) return placeError ? Response.json(placeError, { status: 400 }) : Response.json({ outcome: 'placed', id: '40000000-0000-4000-8000-000000000001' });
     if (url.pathname.endsWith('/customer_addresses') && init?.method === 'POST') return saveError ? Response.json(saveError, { status: 400 }) : Response.json({ id, version: 1 }, { status: 201 });
     if (url.pathname.endsWith('/customer_addresses') && init?.method === 'PATCH') return Response.json(updated === null ? [] : [updated]);
@@ -783,10 +786,22 @@ test('saved addresses: list with server area/distance, versioned save, delete, a
   try {
     const customer = createTestMarketServices({ businessSlug: slug, audience: 'customer', config: { url: 'https://example.test', anonKey: 'sb_publishable_test' }, storage: { getItem: () => null, setItem: () => {}, removeItem: () => {} } });
     await signInFixture(customer, 'customer@example.test', 'password');
-    assert.deepEqual(await customer.listAddresses(), [{ id, label: 'home', house: '12', streetArea: 'Station Road', landmark: 'Near temple', latitude: 17.7, longitude: 73.4, locationSource: 'pin', version: 3, updatedAtISO: '2026-11-16T10:00:00Z', inArea: true, distanceM: 1800 }]);
+    assert.deepEqual(await customer.listAddresses(), [{ id, label: 'home', house: '12', streetArea: 'Station Road', landmark: 'Near temple', latitude: 17.7, longitude: 73.4, locationSource: 'pin', version: 3, updatedAtISO: '2026-11-16T10:00:00Z', inArea: false, isDefault: true, distanceM: 1800 }]);
     assert.deepEqual(requests.at(-1)?.body, { p_business_slug: slug }, 'area and distance are for this restaurant');
+    listed = [addressRow];
+    assert.equal((await customer.listAddresses())[0]?.isDefault, false, 'the old response shape is readable during rollout');
+    listed = [{ ...addressRow, is_default: 'true' }];
+    await assert.rejects(customer.listAddresses(), (e: unknown) => e instanceof ServiceError && e.code === 'INVALID_RESPONSE');
     listed = [{ id, label: 'home' }];
     await assert.rejects(customer.listAddresses(), (e: unknown) => e instanceof ServiceError && e.code === 'INVALID_RESPONSE');
+
+    await customer.setDefaultAddress(id);
+    assert.deepEqual(requests.at(-1), { method: 'POST', path: '/rest/v1/rpc/set_default_address', query: '', body: { p_address_id: id } });
+    await assert.rejects(customer.setDefaultAddress('nope'), (e: unknown) => e instanceof ServiceError && e.code === 'INVALID_ADDRESS');
+    for (const [code, details, expected] of [['PT412', null, 'ADDRESS_CHANGED'], ['42501', 'INVALID_SESSION', 'SIGN_IN_REQUIRED'], ['PT409', 'ACCOUNT_LIFECYCLE_PENDING', 'ACCOUNT_LIFECYCLE_PENDING']]) {
+      defaultError = { code, message: 'set default refused', details, hint: null };
+      await assert.rejects(customer.setDefaultAddress(id), (e: unknown) => e instanceof ServiceError && e.code === expected);
+    }
 
     const draft = { label: 'other' as const, customLabel: ' Aai ', house: ' 12 ', streetArea: 'Station Road', latitude: 17.7, longitude: 73.4, locationSource: 'gps' as const };
     assert.deepEqual(await customer.saveAddress(draft), { id, version: 1 });

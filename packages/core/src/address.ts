@@ -18,6 +18,8 @@ export interface AddressDraft {
 
 export interface SavedAddress extends AddressDraft {
   id: string;
+  /** The shared default for future orders, independent of this restaurant's delivery area. */
+  isDefault: boolean;
   /** Bumped by the server on every edit; checkout sends it so a changed address is refused. */
   version: number;
   updatedAtISO: string;

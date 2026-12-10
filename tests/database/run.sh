@@ -22,7 +22,7 @@ sql_cmd() { docker exec "$container" psql -X -q -v ON_ERROR_STOP=1 -U postgres -
 # PostGIS already lives in public), then seed, then every suite and every race.
 # ---------------------------------------------------------------------------
 # Suites that need nothing but the migrated, seeded schema; each rolls back.
-self_contained=(menu-categories menu-photos owner-history menu-reorder daily-summary order-numbers saved-addresses menu-diet menu-featured restaurant-settings owner-display-name customer-relationships leave-business owner-login owner-membership owner-order-budget offers active-session active-session-rls active-session-perf sample-dishes profiles customer-phone-change account-deletion finish-account-deletions)
+self_contained=(menu-categories menu-photos owner-history menu-reorder daily-summary order-numbers saved-addresses default-addresses menu-diet menu-featured restaurant-settings owner-display-name customer-relationships leave-business owner-login owner-membership owner-order-budget offers active-session active-session-rls active-session-perf sample-dishes profiles customer-phone-change account-deletion finish-account-deletions)
 # Suites that share final-fixture.sql and run in this order (checkout leaves the restaurant closed,
 # notification-routing continues from notifications).
 shared_fixture=(isolation checkout checkout-budget notifications notification-routing accepting-orders pricing opening-hours)
@@ -34,6 +34,9 @@ for db in all_fresh all_existing; do
   fi
   # Apply the baseline before seed, proving sample data can be bootstrapped safely.
   for migration in supabase/migrations/*.sql; do
+    if [[ "$migration" == supabase/migrations/20261210120000_default_delivery_address.sql ]]; then
+      sql_file tests/database/default-addresses-before-migration.sql
+    fi
     sql_file "$migration"
   done
   sql_file supabase/seed.sql
@@ -171,6 +174,7 @@ update public.customer_addresses set house='Edited during checkout' where id='74
 SQL
   docker exec "$container" psql -X -q -v ON_ERROR_STOP=1 -U postgres -d "$db" -c "do \$\$ begin if not coalesce((select o.address_house='Before edit' and o.saved_address_version=1 and a.version=2 and a.house='Edited during checkout' from public.orders o join public.customer_addresses a on a.id=o.saved_address_id where o.idempotency_key='64800000-0000-4000-8000-000000000099'),false) then raise exception 'the order must keep the version locked at checkout'; end if; end \$\$"
   source tests/database/checkout-budget-races.sh
+  source tests/database/default-addresses-races.sh
   source tests/database/checkout-budget-reset-race.sh
   source tests/database/restaurant-settings-races.sh
   source tests/database/owner-display-name-races.sh

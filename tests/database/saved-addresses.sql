@@ -124,6 +124,8 @@ do $$ begin
 end $$;
 
 -- Saved-pin checkout: no fresh GPS needed; the phone fix only measures distance.
+-- Changing the default elsewhere does not invalidate the already-reviewed home address.
+select public.set_default_address(current_setting('test.away')::uuid);
 select set_config('test.near',jsonb_build_object('latitude',0.4,'longitude',0.4,'accuracy',20,'captured_at',clock_timestamp())::text,true);
 select set_config('test.placed',public.test_addr_place('64800000-0000-4000-8000-000000000001',public.test_addr_delivery(current_setting('test.home')::uuid,2),current_setting('test.near')::jsonb)::text,true);
 select public.test_assert(current_setting('test.placed')::jsonb->>'outcome'='placed','saved address order placed');

@@ -36,7 +36,7 @@ test('a valid form becomes a trimmed draft; a custom name only counts for Other'
 });
 
 test('editing starts from the saved values, including its pin', () => {
-  const saved: SavedAddress = { id: 'a', version: 2, updatedAtISO: '2026-11-16T00:00:00Z', inArea: true, distanceM: 1200, label: 'other', customLabel: 'Aai', house: '1', streetArea: 'Road', latitude: 1, longitude: 2, locationSource: 'pin' };
+  const saved: SavedAddress = { id: 'a', version: 2, updatedAtISO: '2026-11-16T00:00:00Z', isDefault: true, inArea: true, distanceM: 1200, label: 'other', customLabel: 'Aai', house: '1', streetArea: 'Road', latitude: 1, longitude: 2, locationSource: 'pin' };
   assert.deepEqual(formFromAddress(saved), { label: 'other', customLabel: 'Aai', house: '1', streetArea: 'Road', landmark: '', location: { latitude: 1, longitude: 2, source: 'pin' } });
 });
 
