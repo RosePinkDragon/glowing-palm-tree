@@ -15,6 +15,7 @@
     "account-owner": [
       "tests/browser/account.mjs",
       "tests/browser/addresses48.mjs",
+      "tests/browser/default-address188.mjs",
       "tests/browser/closed58.mjs",
       "tests/browser/owner-menu.mjs",
       "tests/browser/owner48.mjs",
