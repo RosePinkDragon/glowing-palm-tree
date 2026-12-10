@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { mkdir } from 'node:fs/promises';
 import { chromium } from 'playwright';
 import { serveWeb } from '../../scripts/serve-web.mjs';
-import { profilesUnavailable } from './otp-login.mjs';
+import { profilesUnavailable, cartReady } from './otp-login.mjs';
 
 // #182 slice C: offers in the customer cart and order screens, both brands, with the real customer and admin exports and synthetic HTTP.
 // The fixture prices carts the way slice A's quote_order does (a 20% offer capped at Rs 100 above Rs 300, plus a few codes) and compares the
@@ -114,7 +114,7 @@ try {
       await out.page.screenshot({ path: `${shots}/${slug}-offers-menu-signed-out.png` });
       await out.button('Add to cart').first().click();
       await out.visible(out.page.getByRole('button', { name: /^Cart \(/ })).click();
-      await out.text('Delivery details').waitFor();
+      await cartReady(out.page);
       await out.text('20% off up to ₹100 on orders above ₹300').waitFor();
       await out.button('Sign in to apply').waitFor();
       assert.equal(await out.page.getByText('Have a code?').count(), 0, 'no code entry while signed out');
@@ -130,7 +130,7 @@ try {
           await page.goto(server.url, { waitUntil: 'networkidle' });
           assert.equal(await page.getByText('20% off up to ₹100 on orders above ₹300').count(), 0, 'signed in, the cart (not a banner) carries the offer');
           if (!(await cartLink().count())) await button('Add to cart').first().click();
-          await cartLink().click(); await text('Delivery details').waitFor(); await fill(); await text('Deliver to Home').waitFor();
+          await cartLink().click(); await cartReady(page); await fill(); await text('Deliver to Home').waitFor();
         };
         const apply = async code => { if (await button('Have a code?').count()) await button('Have a code?').click(); await visible(page.getByLabel('Offer code', { exact: true })).fill(code); await button('Apply').click(); };
         const focusedIs = label => page.waitForFunction(value => document.activeElement?.textContent === value, label);

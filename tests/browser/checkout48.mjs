@@ -3,7 +3,7 @@ import { mkdir } from 'node:fs/promises';
 import { chromium } from 'playwright';
 import { serveWeb } from '../../scripts/serve-web.mjs';
 import { offerRpcMock } from './offer-mocks.mjs';
-import { profilesUnavailable } from './otp-login.mjs';
+import { profilesUnavailable, cartReady } from './otp-login.mjs';
 
 // #48 checkout slice: address picker, direct / remote / no-location confirmation, rejections and idempotent retry,
 // in both brands. Real customer exports and the installed SDK, with deterministic synthetic HTTP.
@@ -82,7 +82,7 @@ try {
     const toCart = async () => {
       await page.goto(server.url, { waitUntil: 'networkidle' });
       if (!(await cartLink().count())) await button('Add to cart').first().click();
-      await cartLink().click(); await text('Delivery details').waitFor();
+      await cartLink().click(); await cartReady(page);
       await visible(page.getByLabel('Name', { exact: true })).fill('Rohan Sawant'); await visible(page.getByLabel('Mobile number', { exact: true })).fill('9876543210');
     };
     // With the phone at Work (3.2 km from Home) the cart now preselects Work (#188); the cases below are about Home, so choose it.

@@ -27,7 +27,7 @@ export type CartPageProps = {
   minimum: MinimumOrder; suggestions: MenuItem[];
   /** #182: what the server's offer takes off, and the offer row (CartOffer) shown above the bill. */
   discountPaise?: number; offerSlot?: React.ReactNode;
-  details: { name: string; phone: string }; setDetails: (details: { name: string; phone: string }) => void; recipient: { mode: RecipientMode; setMode: (mode: RecipientMode) => void };
+  details: { name: string; phone: string }; setDetails: (details: { name: string; phone: string }) => void; recipient: { mode: RecipientMode; setMode: (mode: RecipientMode) => void; /** Own fields the customer (or a restored attempt) has set: they stay on screen (#343). */ typed?: { name: boolean; phone: boolean } };
   addrs: CheckoutAddresses; placeLabel: string; placeDisabled: boolean; localError: string;
   /** #204: the Undo notice for a removed dish, kept in view at the top, away from the pinned Place order bar. */
   undoSlot?: React.ReactNode;
@@ -127,7 +127,7 @@ export function CartPage(p: CartPageProps) {
     {!p.ready && !p.cartError ? <MarketStatus kind="loading" title="Loading your cart and menu" /> : empty ? <StateScreen icon="plate" title={emptyCopy.title} message={emptyCopy.message} action={emptyCopy.action} onAction={p.onBrowse} /> : <>
       {p.minimum.applies ? <MinimumBar minimum={p.minimum} slug={businessId} /> : null}
       <CheckoutAddressSummary ctrl={p.addrs} />
-      <CheckoutRecipient mode={p.recipient.mode} setMode={p.recipient.setMode} details={p.details} setDetails={p.setDetails} locked={p.locked} />
+      <CheckoutRecipient mode={p.recipient.mode} setMode={p.recipient.setMode} typed={p.recipient.typed} details={p.details} setDetails={p.setDetails} locked={p.locked} />
       <Card gap={14}>
         <Eyebrow>{voice === 'we' ? 'Dishes' : 'Your items'}</Eyebrow>
         {p.cart.map((line, index) => <View key={line.item.id} style={{ borderTopWidth: index ? 1 : 0, borderTopColor: colors.border, paddingTop: index ? 14 : 0 }}>

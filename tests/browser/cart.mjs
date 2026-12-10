@@ -3,7 +3,7 @@ import { mkdir } from 'node:fs/promises';
 import { chromium } from 'playwright';
 import { serveWeb } from '../../scripts/serve-web.mjs';
 import { offerRpcMock } from './offer-mocks.mjs';
-import { otpSignIn, profilesUnavailable } from './otp-login.mjs';
+import { otpSignIn, profilesUnavailable, cartReady } from './otp-login.mjs';
 import { openAccountSettings } from './drawer.mjs';
 
 const fixture = 'https://market-fixture.supabase.co';
@@ -120,7 +120,7 @@ try {
   };
   const add = async page => { const button = page.getByRole('button', { name: 'Add to cart', exact: true }).first(); await enabled(button); await button.click(); await cartLink(page).waitFor(); };
   const saved = (page, slug) => page.evaluate(key => JSON.parse(localStorage.getItem(key)), `market:cart:${slug}`);
-  const goCart = async page => { await cartLink(page).click(); await page.getByText('Delivery details', { exact: true }).filter({ visible: true }).waitFor(); };
+  const goCart = async page => { await cartLink(page).click(); await cartReady(page); };
   const pages = [];
   for (let index = 0; index < slugs.length; index++) {
     const page = await open(index); pages.push(page); await add(page); await goCart(page);

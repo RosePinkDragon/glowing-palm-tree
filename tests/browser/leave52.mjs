@@ -3,7 +3,7 @@ import { mkdir } from 'node:fs/promises';
 import { chromium } from 'playwright';
 import { serveWeb } from '../../scripts/serve-web.mjs';
 import { offerRpcMock } from './offer-mocks.mjs';
-import { answerProfile, otpSignIn } from './otp-login.mjs';
+import { answerProfile, otpSignIn, cartReady } from './otp-login.mjs';
 
 // #52 customer screen slice: "Leave [restaurant]" on Edit profile, above Delete my account, in both brands. Real customer exports and the
 // installed SDK, with deterministic synthetic HTTP (the leave/join/place_order RPCs are fixtures).
@@ -216,7 +216,7 @@ try {
       await page.goto(server.url, { waitUntil: 'networkidle' });
       assert.equal(await visible(page.getByText(`You left ${name}.`, { exact: false })).count(), 0, 'the post-leave notice clears on the next sign-in');
       await button('Add to cart').first().click();
-      await visible(page.getByRole('button', { name: /^Cart \(/ })).click(); await text('Delivery details').waitFor();
+      await visible(page.getByRole('button', { name: /^Cart \(/ })).click(); await cartReady(page);
       await visible(page.getByLabel('Name', { exact: true })).fill('Rohan Sawant'); await visible(page.getByLabel('Mobile number', { exact: true })).fill('9876543210');
       // The order is committed but its response is lost; the customer then leaves and returns, so the replay hits the relationship gate first.
       const attemptKey = `market:checkout:${slug}`;

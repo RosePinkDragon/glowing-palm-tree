@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { mkdir } from 'node:fs/promises';
 import { chromium } from 'playwright';
 import { serveWeb } from '../../scripts/serve-web.mjs';
-import { otpSignIn } from './otp-login.mjs';
+import { otpSignIn, cartReady } from './otp-login.mjs';
 
 // #207 part 2: a response that was issued for customer A and arrives after A signed out is never used, whoever is signed in by then.
 // Through the real customer UI (CustomerArea, the services and the installed SDK) with fixture HTTP whose responses are decided when the request is
@@ -112,7 +112,7 @@ async function world(slug, brand) {
   w.cartLink = () => visible(page.getByRole('button', { name: /^Cart \(/ }));
   w.go = async label => { await button('Account').click(); await button(label).click(); };
   w.toMenu = async () => { await w.go('Browse menu'); await button('Add to cart').first().waitFor(); };
-  w.addAndOpenCart = async () => { if (await button('Add to cart').count()) await button('Add to cart').first().click(); await w.cartLink().click(); await text('Delivery details').waitFor(); await text('Deliver to Home').waitFor(); };
+  w.addAndOpenCart = async () => { if (await button('Add to cart').count()) await button('Add to cart').first().click(); await w.cartLink().click(); await cartReady(page); await text('Deliver to Home').waitFor(); };
   w.fillName = name => visible(page.getByLabel('Name', { exact: true })).fill(name);
     /** Signs A out and then B, or A again, in: the same customer is a new generation. */
   w.switchTo = async variant => { await w.signOut(); if (variant !== 'guest') await w.signIn(variant === 'B' ? B : A); };

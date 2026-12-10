@@ -3,7 +3,7 @@ import { mkdir } from 'node:fs/promises';
 import { chromium } from 'playwright';
 import { serveWeb } from '../../scripts/serve-web.mjs';
 import { offerRpcMock } from './offer-mocks.mjs';
-import { otpSignIn, profileFixture, profilesUnavailable } from './otp-login.mjs';
+import { otpSignIn, profileFixture, profilesUnavailable, cartReady, ownDetails } from './otp-login.mjs';
 
 // #187 quicker checkout, both brands: the order is for "Me" (Mobile from the verified login phone, Name from the customer's profile, #45) or "Someone else" (separate, never-stored details); typed text is never overwritten; nothing is shown to the next account; and the
 // add-address form is inline only once the address list has loaded with zero addresses. Payloads are asserted on place_order.
@@ -79,14 +79,15 @@ async function run(slug, brand, { demo = false } = {}) {
   // Taps are counted as button presses from the menu to a placed order; typing is counted separately.
   let taps = 0;
   const tap = async locator => { taps++; await locator.click(); };
-  const addAndOpenCart = async ({ signedIn = true } = {}) => { await page.goto(server.url, { waitUntil: 'networkidle' }); taps = 0; if (await button('Add to cart').count()) await tap(button('Add to cart').first()); await (signedIn ? withRead : (action => action()))(() => tap(cartLink())); await text('Delivery details').waitFor(); };
+  const addAndOpenCart = async ({ signedIn = true } = {}) => { await page.goto(server.url, { waitUntil: 'networkidle' }); taps = 0; if (await button('Add to cart').count()) await tap(button('Add to cart').first()); await (signedIn ? withRead : (action => action()))(() => tap(cartLink())); await cartReady(page); };
   const signIn = async user => {
     await button('Account').click(); const settings = button('Account settings'); if (await settings.count()) await settings.click();
     await otpSignIn(page, { email: user.email }); await button('Sign out').waitFor();
   };
   const signOut = async () => { await button('Account').click(); const settings = button('Account settings'); if (await settings.count()) await settings.click(); await button('Sign out').click(); await button('Get code').waitFor(); };
   const place = async (expected) => { const before = orders.length; await tap(button('Place order')); await page.waitForURL(/\/orders\//); assert.equal(orders.length, before + 1); assert.deepEqual({ name: orders.at(-1).p_delivery.name, phone: orders.at(-1).p_delivery.phone }, expected); };
-  const values = async () => ({ name: await field('Name').inputValue(), phone: await field('Mobile number').inputValue() });
+  const values = () => ownDetails(page);
+  const shownFields = async () => (await field('Name').count()) + (await field('Mobile number').count());
   const otherValues = async () => ({ name: await field('Recipient name').inputValue(), phone: await field('Recipient mobile number').inputValue() });
   const radio = name => visible(page.getByRole('radio', { name, exact: true }));
   const isMe = async () => (await radio('Me').getAttribute('aria-checked')) === 'true';
@@ -98,7 +99,7 @@ async function run(slug, brand, { demo = false } = {}) {
       // The demo menu never prefills or stores: seed a remembered name for the signed-in account and check it stays unused and unchanged.
       await page.addInitScript(key => localStorage.setItem(key, JSON.stringify({ name: 'Stored Demo' })), `market:own-name:${encodeURIComponent(users[0].id)}`);
       await page.goto(server.url, { waitUntil: 'networkidle' }); await signIn(users[0]); // sign-in reads the profile
-      await page.goto(server.url, { waitUntil: 'networkidle' }); const drawerReads = profiles.reads.length; await visible(page.getByRole('button').filter({ hasText: '+ Add' })).first().click(); await cartLink().click(); await text('Delivery details').waitFor();
+      await page.goto(server.url, { waitUntil: 'networkidle' }); const drawerReads = profiles.reads.length; await visible(page.getByRole('button').filter({ hasText: '+ Add' })).first().click(); await cartLink().click(); await cartReady(page);
       assert.deepEqual(await values(), { name: '', phone: '' }, 'the demo cart is not prefilled');
       await field('Name').fill('Demo typed'); await page.waitForTimeout(300);
       assert.equal(await stored(users[0].id), JSON.stringify({ name: 'Stored Demo' }), 'the demo menu leaves the device key alone'); assert.deepEqual([profiles.reads.length, profiles.writes.length], [drawerReads, 0], 'the demo cart never reads or saves a profile');
@@ -121,6 +122,7 @@ async function run(slug, brand, { demo = false } = {}) {
     // 2. Returning as "Me": Add -> Cart -> Place order with no typing sends the own name and the verified phone.
     await addAndOpenCart(); await text('Deliver to Home').waitFor();
     assert.deepEqual(await values(), { name: 'Asha Patil', phone: '9876543210' }, 'Name comes from the profile');
+    assert.equal(await shownFields(), 0, 'with "Me" and both known, no Name or Mobile field is shown (#343)'); assert.equal(await page.getByText('Delivery details').count(), 0, 'the Delivery details card is gone');
     await shot('me-prefilled-390');
     await place({ name: 'Asha Patil', phone: '+919876543210' });
     counts.returningMe = { taps, typedFields: 0 }; assert.equal(taps, 3, 'Add, Cart, Place order');
@@ -130,6 +132,7 @@ async function run(slug, brand, { demo = false } = {}) {
     await radio('Someone else').click();
     assert.deepEqual(await otherValues(), { name: '', phone: '' }, 'recipient fields start empty');
     assert.equal(await field('Name').count(), 0, 'the own fields are replaced, not shown twice');
+    { const before = orders.length; await button('Place order').click(); await page.getByText('Check the delivery details', { exact: false }).filter({ visible: true }).first().waitFor(); assert.equal(orders.length, before, '"Someone else" with empty details is refused: a name and a valid mobile are required (#343)'); }
     await shot('someone-else-390');
     await field('Recipient name').fill('Ravi Kadam'); await field('Recipient mobile number').fill('9000011111');
     // 4. Switching back restores the account holder's details; switching again keeps the recipient's.
@@ -146,7 +149,7 @@ async function run(slug, brand, { demo = false } = {}) {
     assert.deepEqual(await values(), { name: '', phone: '' }, 'signed out: nothing from the last account');
     await tap(button('Place order')); await button('Get code').waitFor();
     await withRead(() => otpSignIn(page, { email: users[0].email }));
-    await text('Delivery details').waitFor(); await text('Deliver to Home').waitFor();
+    await cartReady(page); await text('Deliver to Home').waitFor();
     assert.deepEqual(await values(), { name: 'Asha Patil', phone: '9876543210' }, 'signing in fills the own details');
     await place({ name: 'Asha Patil', phone: '+919876543210' });
     counts.signedOutReturning = { taps, typedFields: 0 };
@@ -154,7 +157,7 @@ async function run(slug, brand, { demo = false } = {}) {
     // 6. A prefill that arrives late never overwrites typing: a name typed as a guest survives the prefill on sign-in.
     await signOut(); await addAndOpenCart({ signedIn: false }); await field('Name').fill('Guest Typed');
     await tap(button('Place order')); await button('Get code').waitFor(); await withRead(() => otpSignIn(page, { email: users[0].email }));
-    await text('Delivery details').waitFor(); await text('Deliver to Home').waitFor();
+    await cartReady(page); await text('Deliver to Home').waitFor();
     assert.deepEqual(await values(), { name: 'Guest Typed', phone: '9876543210' }, 'typed name kept, empty Mobile filled');
     assert.equal(profiles.names[users[0].id], 'Asha Patil', 'the late profile read did not replace the typed name, and typing alone saves nothing'); assert.equal(savedNames().length, 1);
     // Sign out while "Someone else" holds a recipient: the next visitor sees "Me", empty, and nothing from them.
