@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { brotliDecompressSync, gunzipSync, inflateSync } from 'node:zlib';
 import { buildSync } from 'esbuild';
 import { chromium } from 'playwright';
@@ -100,13 +101,15 @@ const canaryForms = Object.entries(canaries).map(([label, value]) => {
 });
 const loggingRequests = [], sentryEvents = [], providerRequests = [], unexpected = [], leaks = [];
 const analyticsEvents = new Set();
+const diagnosticRequests = [], controlLeaks = [];
+let controlProbes = [];
 let analyticsReports = 0;
 let tagGate;
 
-function inspect(host, field, value) {
+function inspect(detectedLeaks, host, field, value) {
   const normalized = normalizeEscapes(value);
   for (const [label, forms] of canaryForms) {
-    if ([...forms].some(form => normalized.includes(form))) leaks.push({ host, field, label });
+    if ([...forms].some(form => normalized.includes(form))) detectedLeaks.push({ host, field, label });
   }
 }
 
@@ -122,7 +125,7 @@ function decodeBody(request, headers) {
   }
 }
 
-function inspectEnvelope(host, bytes) {
+function inspectEnvelope(bytes, inspectField) {
   let offset = 0;
   function readLine() {
     const newline = bytes.indexOf(10, offset);
@@ -132,10 +135,10 @@ function inspectEnvelope(host, bytes) {
     return value;
   }
   const envelope = JSON.parse(readLine());
-  inspect(host, 'envelope header', JSON.stringify(envelope));
+  inspectField('envelope header', JSON.stringify(envelope));
   while (offset < bytes.length) {
     const item = JSON.parse(readLine());
-    inspect(host, 'envelope item header', JSON.stringify(item));
+    inspectField('envelope item header', JSON.stringify(item));
     let payload;
     if (item.length === undefined) payload = readLine();
     else {
@@ -146,39 +149,40 @@ function inspectEnvelope(host, bytes) {
       if (offset < bytes.length) assert.equal(bytes[offset++], 10, 'Sentry envelope item delimiter');
     }
     const parsed = JSON.parse(payload);
-    inspect(host, `envelope ${item.type}`, JSON.stringify(parsed));
+    inspectField(`envelope ${item.type}`, JSON.stringify(parsed));
     sentryEvents.push({ envelope, item, event: parsed });
   }
 }
 
-async function inspectProviderRequest(request, url) {
+async function inspectProviderRequest(request, url, detectedLeaks) {
   const host = url.hostname;
   const headers = await request.allHeaders();
-  const priorLeaks = leaks.length;
-  inspect(host, 'URL', request.url());
+  const inspectField = (field, value) => inspect(detectedLeaks, host, field, value);
+  const priorLeaks = detectedLeaks.length;
+  inspectField('URL', request.url());
   for (const [name, value] of url.searchParams) {
-    inspect(host, 'decoded URL parameter name', name);
-    inspect(host, 'decoded URL parameter value', value);
+    inspectField('decoded URL parameter name', name);
+    inspectField('decoded URL parameter value', value);
   }
-  if (leaks.length > priorLeaks && isGoogleTag(host)) console.error('Google tag request endpoint and parameter names', url.pathname, [...url.searchParams.keys()]);
+  if (detectedLeaks === leaks && leaks.length > priorLeaks && isGoogleTag(host)) console.error('Google tag request endpoint and parameter names', url.pathname, [...url.searchParams.keys()]);
   for (const [name, value] of Object.entries(headers)) {
-    inspect(host, 'header name', name);
-    inspect(host, `header ${name}`, value);
+    inspectField('header name', name);
+    inspectField(`header ${name}`, value);
   }
   const bytes = decodeBody(request, headers);
   const body = bytes.toString('utf8');
-  inspect(host, 'body', body);
-  if (isSentryIngest(host) && /\/envelope\/?$/.test(url.pathname) && body) inspectEnvelope(host, bytes);
+  inspectField('body', body);
+  if (isSentryIngest(host) && /\/envelope\/?$/.test(url.pathname) && body) inspectEnvelope(bytes, inspectField);
   else if (/application\/json/i.test(headers['content-type'] ?? '') && body) {
-    inspect(host, 'decoded JSON', JSON.stringify(JSON.parse(body)));
+    inspectField('decoded JSON', JSON.stringify(JSON.parse(body)));
   }
   const analytics = isGoogleCollect(url);
   const bodyParams = analytics || /application\/x-www-form-urlencoded/i.test(headers['content-type'] ?? '')
     ? body.split('\n').filter(Boolean).map(line => new URLSearchParams(line)) : [];
   for (const params of bodyParams) {
     for (const [name, value] of params) {
-      inspect(host, 'decoded body parameter name', name);
-      inspect(host, 'decoded body parameter value', value);
+      inspectField('decoded body parameter name', name);
+      inspectField('decoded body parameter value', value);
     }
   }
   if (analytics && isGoogleAnalytics(host)) {
@@ -189,20 +193,65 @@ async function inspectProviderRequest(request, url) {
   }
 }
 
-function assertNoLeaks() {
-  assert.deepEqual(leaks, [], 'telemetry canary leaked to a provider');
+function assertNoLeaks(detectedLeaks = leaks) {
+  assert.deepEqual(detectedLeaks, [], 'telemetry canary leaked to a provider');
 }
+// Exercise the observed diagnostic, its script fallback, and non-collect paths on both GA host families.
+const diagnosticProbes = [
+  { host: tagHost, path: '/td', directive: 'connect-src' },
+  { host: tagHost, path: '/td', directive: 'img-src' },
+  { host: tagHost, path: '/gtag/js', directive: 'connect-src' },
+  { host: tagHost, path: '/gtag/js', directive: 'script-src-elem' },
+  ...['region1.google-analytics.com', 'region1.analytics.google.com'].flatMap(host => [
+    { host, path: '/td', directive: 'connect-src' },
+    { host, path: '/td', directive: 'img-src' },
+  ]),
+];
+function createDiagnosticProbes(pageUrl) {
+  return diagnosticProbes.map(({ host, path, directive }, index) => {
+    const url = new URL(`https://${host}${path}`);
+    url.searchParams.set('dl', pageUrl);
+    if (path === '/gtag/js') url.searchParams.set('is_td', '1');
+    url.searchParams.set('fixture_probe', String(index));
+    return { url: url.href, directive };
+  });
+}
+
+async function probeDiagnostics(page, probes) {
+  await page.evaluate(async probes => {
+    window.diagnosticViolations = [];
+    document.addEventListener('securitypolicyviolation', event => {
+      if (event.disposition === 'enforce') {
+        window.diagnosticViolations.push({ url: event.blockedURI, directive: event.effectiveDirective });
+      }
+    });
+    await Promise.all(probes.map(({ url, directive }) => {
+      if (directive === 'connect-src') return fetch(url, { mode: 'no-cors' }).catch(() => {});
+      return new Promise(resolve => {
+        const element = document.createElement(directive === 'img-src' ? 'img' : 'script');
+        element.onload = element.onerror = () => {
+          element.remove();
+          resolve();
+        };
+        element.src = url;
+        document.body.append(element);
+      });
+    }));
+  }, probes);
+}
+
 // Load a real application error class in the test context without adding a fixture hook to the app.
 const fixtureErrors = buildSync({ entryPoints: ['packages/core/src/domain.ts'], bundle: true,
   format: 'iife', globalName: 'telemetryFixtureErrors', write: false }).outputFiles[0].text;
 const vercel = JSON.parse(readFileSync(`apps/${app}/vercel.json`, 'utf8'));
-const server = await serveWeb(existingWebRoot || `apps/${app}/dist/web`, {
+const webRoot = existingWebRoot || `apps/${app}/dist/web`;
+const server = await serveWeb(webRoot, {
   firstLaunch: true,
   headers: path => Object.fromEntries(vercel.headers.filter(rule => rule.source.startsWith('/(')
     ? new RegExp(`^${rule.source}$`).test(path) : rule.source === path)
     .flatMap(rule => rule.headers.map(({ key, value }) => [key, value]))),
 });
-let browser;
+let browser, headerless;
 try {
   browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH || undefined,
     headless: true, args: ['--no-sandbox', '--disable-dev-shm-usage'] });
@@ -230,7 +279,7 @@ try {
   });
   await context.route('**/*', async route => {
     const request = route.request(), url = new URL(request.url());
-    if (url.origin === new URL(server.url).origin) return route.fallback();
+    if (url.origin === server.url || url.origin === headerless?.url) return route.fallback();
     const json = value => route.fulfill({ json: value, headers: { 'access-control-allow-origin': '*' } });
     if (url.origin === api) {
       const offers = offerRpcMock(url, json);
@@ -263,7 +312,9 @@ try {
       if (isGoogleCollect(url)) analyticsReports++;
       if (loggingHosts.has(url.hostname)) loggingRequests.push(`${url.hostname}${url.pathname}`);
       try {
-        await inspectProviderRequest(request, url);
+        const detectedLeaks = controlProbes.some(probe => probe.url === url.href) ? controlLeaks : leaks;
+        await inspectProviderRequest(request, url, detectedLeaks);
+        if (url.searchParams.has('fixture_probe')) diagnosticRequests.push(url.href);
       } catch (error) {
         await route.abort();
         throw new Error(`Could not inspect ${request.method()} telemetry request to ${url.hostname} (${error.name})`);
@@ -375,30 +426,14 @@ try {
   await hasEvent('app_open');
   assert.equal(page.url(), orderUrl.href, 'the error runs on the exact order URL with the canary query');
   await expectSentryEvent('on the order page', true);
-  // Google tag diagnostics are sampled. Attempt the observed request and its
-  // script fallback on every run, with the order URL in the same dl parameter.
-  await page.evaluate(async host => {
-    const diagnostics = new URL(`https://${host}/td`);
-    diagnostics.searchParams.set('dl', location.href);
-    const fallback = new URL(diagnostics);
-    fallback.pathname = '/gtag/js';
-    fallback.searchParams.set('is_td', '1');
-    await Promise.all([
-      fetch(diagnostics, { mode: 'no-cors' }).catch(() => {}),
-      fetch(fallback, { mode: 'no-cors' }).catch(() => {}),
-      ...['img', 'script'].map(tag => new Promise(resolve => {
-        const element = document.createElement(tag);
-        element.onload = element.onerror = () => {
-          element.remove();
-          resolve();
-        };
-        element.src = tag === 'script' ? fallback.href : diagnostics.href;
-        document.body.append(element);
-      })),
-    ]);
-  }, tagHost);
+  const blockedProbes = createDiagnosticProbes(page.url());
+  await probeDiagnostics(page, blockedProbes);
+  await page.waitForFunction(probes => probes.every(({ url, directive }) =>
+    window.diagnosticViolations.some(violation => violation.url === url && violation.directive === directive)),
+  blockedProbes, { timeout: 5_000 });
+  assert.deepEqual(diagnosticRequests, [], 'CSP blocked each diagnostics probe before a provider request');
   assertNoLeaks();
-  console.log(`PASS: ${brand} deployment CSP blocks Google tag diagnostics and the script fallback carrying the order URL`);
+  console.log(`PASS: ${brand} deployment CSP blocks each diagnostics probe carrying the order URL`);
   // Firebase Performance used periodic dispatch. Advance more than two dispatch intervals after a completed checkout.
   await page.clock.runFor(25_000);
   assertNoLeaks();
@@ -455,14 +490,17 @@ try {
   assert.equal(providerRequests.length, providerCount, 'no new provider requests after withdrawal');
   assertNoLeaks();
 
-  // Withdraw while the real tag is still loading and check that the queued app_open does not send.
+  // Withdraw while the real tag is still loading and check that no report is sent.
   await page.goto(server.url, { waitUntil: 'networkidle' });
   await openAccount();
   const seen = analyticsReports;
   tagGate = { requested: Promise.withResolvers(), resume: Promise.withResolvers() };
   try {
     await Promise.all([
-      tagGate.requested.promise,
+      Promise.race([
+        tagGate.requested.promise,
+        delay(10_000, undefined, { ref: false }).then(() => { throw new Error('Google tag loader request did not start within 10 seconds'); }),
+      ]),
       choice('Usage analytics').click(),
     ]);
     await choice('Usage analytics').click();
@@ -472,9 +510,34 @@ try {
     tagGate = undefined;
   }
   await page.clock.runFor(25_000);
-  assert.equal(analyticsReports, seen, 'an analytics event queued during tag startup stays unsent after withdrawal');
+  assert.equal(analyticsReports, seen, 'cancelling tag startup sends no analytics reports');
   assertNoLeaks();
   console.log(`PASS: ${brand} analytics-only, crash-reports-only and both-off modes isolate providers, retain the fixed error template and never send Firebase Performance`);
+  // Serve the same export and order path on a fresh origin without deployment headers.
+  headerless = await serveWeb(webRoot, { firstLaunch: true });
+  const control = await context.newPage();
+  try {
+    const controlUrl = new URL(orderUrl.pathname + orderUrl.search, headerless.url);
+    const response = await control.goto(controlUrl.href, { waitUntil: 'domcontentloaded' });
+    assert.equal(response.headers()['content-security-policy'], undefined);
+    assert.equal(control.url(), controlUrl.href);
+    controlProbes = createDiagnosticProbes(controlUrl.href);
+    await probeDiagnostics(control, controlProbes);
+    assert.deepEqual(diagnosticRequests.toSorted(), controlProbes.map(({ url }) => url).toSorted(),
+      'without CSP, every diagnostics probe carrying the order URL reached the intercepted provider');
+    assert.throws(() => assertNoLeaks(controlLeaks), /telemetry canary leaked to a provider/);
+    for (const host of new Set(diagnosticProbes.map(probe => probe.host))) {
+      for (const label of ['order UUID', 'query canary']) {
+        assert.ok(controlLeaks.some(leak => leak.host === host && leak.field === 'decoded URL parameter value' && leak.label === label),
+          `headerless control must detect the ${label} sent to ${host}`);
+      }
+    }
+    console.log(`PASS: ${brand} headerless control detected the order URL in diagnostics on all three hosts`);
+  } finally {
+    await control.close();
+  }
+  assertNoLeaks();
+
   if (negativeControl) {
     await page.evaluate(async ({ host, label, pathCanary, headerCanary }) => {
       const response = await fetch(`https://${host}/api/1/envelope/`, {
@@ -496,5 +559,6 @@ try {
   assert.deepEqual(unexpected, []);
 } finally {
   await browser?.close();
+  await headerless?.close();
   await server.close();
 }
