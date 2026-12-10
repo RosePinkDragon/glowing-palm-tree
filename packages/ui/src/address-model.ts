@@ -77,3 +77,16 @@ export function deliveryAddressLine(address: Pick<SavedAddress, 'label' | 'custo
   const label = address.label === 'other' ? address.customLabel?.trim() || 'Other' : address.label === 'work' ? 'Work' : 'Home';
   return `${label} · ${address.house.trim()}, ${address.streetArea.trim()}`;
 }
+
+/**
+ * What the add/edit form offers for "Set as default" (#188): nothing for the very first address (it becomes the default by itself),
+ * a plain note on the address that already is the default, and a tick for any other address.
+ */
+export type DefaultChoice = 'automatic' | 'current' | 'tick';
+export function defaultChoiceFor(editing: Pick<SavedAddress, 'isDefault'> | null, savedCount: number | null): DefaultChoice {
+  if (editing) return editing.isDefault ? 'current' : 'tick';
+  // An unloaded list is not an empty one: only a loaded, empty list means a first address.
+  return savedCount === 0 ? 'automatic' : 'tick';
+}
+export const defaultNotSetMessage = 'Address saved, but we couldn\'t set it as your default. Your default is unchanged.';
+export const defaultSetNotice = 'Default address updated.';

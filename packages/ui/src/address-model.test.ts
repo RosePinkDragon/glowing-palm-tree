@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { SavedAddress } from '@market/core';
-import { addDeliveryAddressPrompt, addressErrorMessage, deliveryAddressLine, bothAppsNote, checkAddressForm, emptyAddressForm, formatDistance, formFromAddress, locationErrorMessage, locationRequiredMessage } from './address-model.ts';
+import { addDeliveryAddressPrompt, defaultChoiceFor, defaultNotSetMessage, addressErrorMessage, deliveryAddressLine, bothAppsNote, checkAddressForm, emptyAddressForm, formatDistance, formFromAddress, locationErrorMessage, locationRequiredMessage } from './address-model.ts';
 
 const gps = { latitude: 17.72, longitude: 73.39, source: 'gps' as const };
 
@@ -58,4 +58,12 @@ test('the top bar line names the selected address, or neutrally asks for one', (
   assert.equal(deliveryAddressLine({ label: 'work', house: '9', streetArea: 'MIDC', customLabel: 'ignored' }), 'Work · 9, MIDC');
   assert.equal(deliveryAddressLine({ label: 'other', house: '1', streetArea: 'Road', customLabel: 'Aai' }), 'Aai · 1, Road');
   assert.equal(deliveryAddressLine({ label: 'other', house: '1', streetArea: 'Road', customLabel: ' ' }), 'Other · 1, Road');
+});
+
+test('"Set as default" (#188): nothing for the first address, a note on the default, a tick otherwise', () => {
+  assert.equal(defaultChoiceFor(null, 0), 'automatic');
+  assert.equal(defaultChoiceFor(null, 2), 'tick');
+  assert.equal(defaultChoiceFor({ isDefault: true }, 2), 'current');
+  assert.equal(defaultChoiceFor({ isDefault: false }, 2), 'tick');
+  assert.match(defaultNotSetMessage, /^Address saved, but/);
 });

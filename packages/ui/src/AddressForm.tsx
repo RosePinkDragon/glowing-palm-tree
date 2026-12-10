@@ -1,13 +1,13 @@
 import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react';
 import { useIsFocused, useNavigation, usePreventRemove } from '@react-navigation/native';
-import { Pressable, Text, View } from 'react-native';
+import { Platform, Pressable, Text, View } from 'react-native';
 import { addressLabels, type AddressDraft, type AddressLabel, type SavedAddress } from '@market/core';
 import { MarketButton, MarketField } from './components';
 import { AccessiblePanel } from './AccessiblePanel';
 import { MarketChip } from './MarketChips';
 import { MarketIcon } from './MarketIcons';
 import { requestLocation } from './location';
-import { addressErrorMessage, checkAddressForm, emptyAddressForm, formFromAddress, locationErrorMessage, type AddressForm as FormState, type AddressFormErrors } from './address-model';
+import { addressErrorMessage, checkAddressForm, emptyAddressForm, formFromAddress, locationErrorMessage, type AddressForm as FormState, type AddressFormErrors, type DefaultChoice } from './address-model';
 import { addressIsDirty } from './discard-model';
 import { useDiscardGuard } from './DiscardGuard';
 import { useMarketFonts, useMarketTheme } from './theme';
@@ -32,7 +32,8 @@ function FirstAddressNavigation({ leave, blocked, locating, requestLeave }: { le
  * Add or edit one saved address (#48). The delivery pin comes from the phone's location for now
  * (map pin and place search are #49); saving is blocked until a pin is set.
  */
-export function AddressForm({ editing, save, close, firstAddressLeave }: { editing: SavedAddress | null; save: (draft: AddressDraft) => Promise<void>; close: () => void; /** Render inside the cart (#187) and guard actions that would leave the card. */ firstAddressLeave?: FirstAddressLeave }) {
+export type AddressSaveOptions = { makeDefault: boolean; unchanged: boolean };
+export function AddressForm({ editing, save, close, firstAddressLeave, defaultChoice }: { editing: SavedAddress | null; save: (draft: AddressDraft, options: AddressSaveOptions) => Promise<void>; close: () => void; /** Render inside the cart (#187) and guard actions that would leave the card. */ firstAddressLeave?: FirstAddressLeave; /** "Set as default" (#188). Left out where the host does not offer it. */ defaultChoice?: DefaultChoice }) {
   const { colors } = useMarketTheme();
   const fonts = useMarketFonts();
   const [form, setForm] = useState<FormState>(editing ? formFromAddress(editing) : emptyAddressForm);
@@ -41,7 +42,10 @@ export function AddressForm({ editing, save, close, firstAddressLeave }: { editi
   const [errors, setErrors] = useState<AddressFormErrors>({});
   const [locating, setLocating] = useState(false), [saving, setSaving] = useState(false);
   const [locationError, setLocationError] = useState(''), [saveError, setSaveError] = useState('');
+  const [makeDefault, setMakeDefault] = useState(false);
   const busy = useRef(false);
+  // react-native-web turns Enter into a press for every role but Space only for button-like roles; Space toggles the checkbox here (as in MarketSwitch).
+  const spaceToggles = Platform.OS === 'web' ? { onKeyDown: (event: { key: string; preventDefault(): void }) => { if (event.key === ' ' || event.key === 'Spacebar') { event.preventDefault(); setMakeDefault(value => !value); } } } as object : {};
   const locationRequest = useRef(0);
   const afterDiscard = useRef<(() => void) | null>(null);
   const set = (change: Partial<FormState>) => { setForm(current => ({ ...current, ...change })); };
@@ -61,7 +65,7 @@ export function AddressForm({ editing, save, close, firstAddressLeave }: { editi
     const checked = checkAddressForm(form);
     if ('errors' in checked) { setErrors(checked.errors); setSaveError(''); return; }
     setErrors({}); setSaveError(''); busy.current = true; setSaving(true);
-    try { await save(checked.draft); setBaseline(form); }
+    try { await save(checked.draft, { makeDefault: defaultChoice === 'tick' && makeDefault, unchanged: !!editing && !dirty }); setBaseline(form); }
     catch (error) { setSaveError(addressErrorMessage(error)); }
     finally { busy.current = false; setSaving(false); }
   };
@@ -106,6 +110,17 @@ export function AddressForm({ editing, save, close, firstAddressLeave }: { editi
       </View>
     </View>
     {form.label === 'other' ? <MarketField label="Name this address (optional)" placeholder="e.g. Aai's place" value={form.customLabel} maxLength={40} error={errors.customLabel} onChangeText={customLabel => set({ customLabel })} /> : null}
+    {defaultChoice === 'tick' ? <Pressable accessibilityRole="checkbox" accessibilityLabel="Set as default" accessibilityState={{ checked: makeDefault }} aria-checked={makeDefault} onPress={() => setMakeDefault(value => !value)} {...spaceToggles}
+      style={{ minHeight: 48, flexDirection: 'row', alignItems: 'center', gap: 12 }}>
+      <View accessible={false} style={{ width: 24, height: 24, borderRadius: 6, borderWidth: 2, borderColor: colors.primary, alignItems: 'center', justifyContent: 'center', backgroundColor: makeDefault ? colors.primary : colors.surface }}>
+        {makeDefault ? <MarketIcon name="check" color={colors.onPrimary} size={16} /> : null}
+      </View>
+      <View style={{ flex: 1 }}>
+        <Text style={{ color: colors.ink, fontSize: 16, ...(fonts.bodySemiBold ? { fontFamily: fonts.bodySemiBold } : { fontWeight: '700' as const }) }}>Set as default</Text>
+        <Text style={{ color: colors.muted, fontSize: 14, lineHeight: 20 }}>Marked as your default in your list. You still choose the address for each order.</Text>
+      </View>
+    </Pressable> : null}
+    {defaultChoice === 'current' ? <Text style={{ color: colors.muted, fontSize: 14, lineHeight: 20 }}>This is your default address.</Text> : null}
   </>;
   if (firstAddressLeave) return <View style={{ gap: 14 }}>
     <FirstAddressNavigation leave={firstAddressLeave} blocked={dirty || saving} locating={locating} requestLeave={leaveFirstAddress} />
