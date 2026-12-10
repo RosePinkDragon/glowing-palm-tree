@@ -90,3 +90,5 @@ export function defaultChoiceFor(editing: Pick<SavedAddress, 'isDefault'> | null
 }
 export const defaultNotSetMessage = 'Address saved, but we couldn\'t set it as your default. Your default is unchanged.';
 export const defaultSetNotice = 'Default address updated.';
+/** The cart's quiet note when "Make this my default address" was ticked but couldn't be applied; the order itself was placed. */
+export const defaultNotSetAtCheckout = 'Your order was placed. We couldn\'t make that address your default, so your default is unchanged.';

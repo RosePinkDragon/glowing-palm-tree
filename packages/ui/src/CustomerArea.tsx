@@ -9,7 +9,7 @@ import { addressChangedMessage, confirmationCopy, confirmationFor, outsideAreaMe
 import { MarketFontsProvider, useMarketTheme } from './theme';
 import { useBrandFonts } from './brand-fonts';
 import { BrandWelcome, useWelcome } from './CustomerBrand';
-import { deliveryAddressLine } from './address-model';
+import { defaultNotSetAtCheckout, deliveryAddressLine } from './address-model';
 import { AuthPanel } from './AuthPanel';
 import { LeaveRestaurant } from './LeaveRestaurant';
 import { checkoutLifecycleCopy } from './leave-model';
@@ -91,7 +91,7 @@ export function CustomerArea({ businessId }: { businessId: BusinessSlug }) {
   const { cart, setCart, details, setDetails, receipt, setReceipt } = draft;
   const [busy, setBusy] = useState(false); const [localError, setLocalError] = useState('');
   const sending = useRef(false), placedAsMe = useRef(false), placeTrigger = useRef<HTMLElement | null>(null);
-  const [confirming, setConfirming] = useState<{ address: SavedAddress; fix: LocationFix | null; confirmation: Exclude<OrderConfirmation, { kind: 'direct' }>; totalPaise: number } | null>(null);
+  const [confirming, setConfirming] = useState<{ address: SavedAddress; makeDefault: boolean; fix: LocationFix | null; confirmation: Exclude<OrderConfirmation, { kind: 'direct' }>; totalPaise: number } | null>(null);
   // A sheet quotes the total it was opened with: if the cart changes while it is open, close it so a stale total is never confirmed.
   const cartSignature = JSON.stringify([market.business?.deliveryFeePaise, market.business?.minOrderPaise, cart.map(line => [line.item.id, line.quantity, line.item.pricePaise])]);
   useEffect(() => { setConfirming(null); }, [cartSignature]);
@@ -143,6 +143,8 @@ export function CustomerArea({ businessId }: { businessId: BusinessSlug }) {
   // The idempotency key of an attempt refused because the session had ended (nothing was written for that request).
   const [signedOutKey, setSignedOutKey] = useState<string | null>(null);
   const [rateLimitedKey, setRateLimitedKey] = useState<string | null>(null);
+  // "Make this my default address" ticked for the address being ordered to (#188); applied only after the order is placed, never before.
+  const defaultAfterOrder = useRef<string | null>(null);
   const send = async (saved: CheckoutAttempt) => {
     setSignedOutKey(null); setRateLimitedKey(null);
     if (market.identity.current.userId !== saved.userId) { navigation.current?.login('/cart'); setLocalError('Sign in with the account used for this order to recover it.'); return; } const started = market.identity.current;
@@ -150,6 +152,9 @@ export function CustomerArea({ businessId }: { businessId: BusinessSlug }) {
       const order = await market.services.placeOrder(orderInput(saved));
       if (!sameIdentity(started, market.identity.current)) return;
       market.preferences.fireOnce('order_completed', order.id);
+      // The order stands whatever happens here: a failed default is a quiet note, never an order failure or a retry.
+      const wantDefault = defaultAfterOrder.current === saved.savedAddress?.id ? defaultAfterOrder.current : null; defaultAfterOrder.current = null;
+      if (wantDefault && !demo) void market.services.setDefaultAddress(wantDefault).then(() => addrs.refresh(), () => { if (sameIdentity(started, market.identity.current)) setLifecycleNote(defaultNotSetAtCheckout); });
       // The profile has no name and this order was for "Me": keep the name just ordered with as the profile name (#45). Best effort: the order is
       // placed, so a failure is swallowed, and a recipient's name is never saved. The old device copy goes only once the profile holds the name.
       const asMe = placedAsMe.current; placedAsMe.current = false;
@@ -232,13 +237,13 @@ export function CustomerArea({ businessId }: { businessId: BusinessSlug }) {
     if (offers.blocked) throw new Error(offers.shortfall);
     return { userId, contact: validateContact(details), pricing: capturePricing(cart, market.business.deliveryFeePaise, market.business.minOrderPaise, offerTerms), offerCode: offers.code };
   };
-  const submit = (address: SavedAddress, fix: LocationFix | null) => guarded(async () => {
+  const submit = (address: SavedAddress, fix: LocationFix | null, makeDefault = false) => guarded(async () => {
     const { userId, contact, pricing, offerCode } = validateOrder();
     const asMe = draft.recipient.mode === 'me';
     const result = await prepareAttempt(AsyncStorage, businessId, () => { requireOrdering(); return freezeAttempt({ businessId, userId, idempotencyKey: Crypto.randomUUID(), lines: cart, pricing, offerCode, delivery: contact, savedAddress: { id: address.id, version: address.version }, location: fix }); });
     market.setAttempt(result.attempt);
     if (result.existing) { setLocalError('An earlier order needs confirmation. Retry its recovery before placing another order.'); return; }
-    placedAsMe.current = asMe;
+    placedAsMe.current = asMe; defaultAfterOrder.current = makeDefault && !address.isDefault ? address.id : null;
     await send(result.attempt);
   });
   const checkout = async () => {
@@ -254,6 +259,7 @@ export function CustomerArea({ businessId }: { businessId: BusinessSlug }) {
       else { setLocalError('Choose a delivery address first.'); addrs.open(); }
       return;
     }
+    const makeDefault = addrs.makeDefault; // as ticked when Place order was tapped
     sending.current = true; setBusy(true); setLocalError('');
     let next: { fix: LocationFix | null; confirmation: OrderConfirmation; totalPaise: number } | null = null;
     try {
@@ -263,8 +269,8 @@ export function CustomerArea({ businessId }: { businessId: BusinessSlug }) {
       next = { fix, confirmation: confirmationFor(fix, address), totalPaise: pricing.total_paise };
     } catch (e) { setLocalError(messageOf(e)); } finally { sending.current = false; setBusy(false); }
     if (!next) return;
-    if (next.confirmation.kind === 'direct') await submit(address, next.fix);
-    else setConfirming({ address, fix: next.fix, confirmation: next.confirmation, totalPaise: next.totalPaise });
+    if (next.confirmation.kind === 'direct') await submit(address, next.fix, makeDefault);
+    else setConfirming({ address, makeDefault, fix: next.fix, confirmation: next.confirmation, totalPaise: next.totalPaise });
   };
   const acceptRevision = () => { void guarded(async () => {
     requireOrdering();
@@ -365,5 +371,5 @@ export function CustomerArea({ businessId }: { businessId: BusinessSlug }) {
   return <MarketFontsProvider value={fonts}><NameGate market={market} signOut={signOutAndClear} />{signOutConfirm}{deleted ? <AccountDeletedNotice signedOut={deleted.signedOut} onClose={() => { setDeleted(null); navigation.current?.go('/'); }} /> : null}<CheckoutAddressDialogs ctrl={addrs} />{confirming && sheet ? <OrderConfirmationSheet copy={sheet} busy={busy} dismiss={() => setConfirming(null)} change={() => { setConfirming(null); addrs.open(placeTrigger.current); }} confirm={() => { const chosen = confirming; setConfirming(null);
     // The sheet quoted a total before the phone's location was awaited; never send a different one than was shown.
     try { if (validateOrder().pricing.total_paise !== chosen.totalPaise) { setLocalError('Your total changed. Please check your order and try again.'); return; } } catch (e) { setLocalError(messageOf(e)); return; }
-    void submit(chosen.address, chosen.fix); }} /> : null}<CustomerNavigation firstAddressLeave={addrs.firstAddressLeave} signOut={signOutAndClear} market={market} render={render} controls={navigation} cartCount={cart.reduce((n, line) => n + line.quantity, 0)} onReorder={startReorder} reorderOpen={!!currentReorder} deliveryLine={deliveryAddressLine(demo ? null : addrs.selected)} welcome={welcomeScreen} offline={market.offline && !demo} />{currentDish ? <DishDetails key={`${market.identityVersion}-${currentDish.id}`} item={currentDish} inCart={cart.find(line => line.item.id === currentDish.id)?.quantity ?? 0} locked={locked} orderingAllowed={orderingAllowed} orderingMessage={orderingMessage} onAdd={addDetails} onClose={closeDish} /> : null}{currentReorder ? <ReorderPanel key={`${market.identityVersion}-${currentReorder.order.id}`} businessId={businessId} order={currentReorder.order} market={market} draft={draft} paused={!!quote} orderingAllowed={orderingAllowed} orderingMessage={orderingMessage} onClose={closeReorder} onSaved={message => { setReorder(null); setCartMessage(message); setLocalError(''); navigation.current?.go('/cart'); }} /> : null}</MarketFontsProvider>;
+    void submit(chosen.address, chosen.fix, chosen.makeDefault); }} /> : null}<CustomerNavigation firstAddressLeave={addrs.firstAddressLeave} signOut={signOutAndClear} market={market} render={render} controls={navigation} cartCount={cart.reduce((n, line) => n + line.quantity, 0)} onReorder={startReorder} reorderOpen={!!currentReorder} deliveryLine={deliveryAddressLine(demo ? null : addrs.selected)} welcome={welcomeScreen} offline={market.offline && !demo} />{currentDish ? <DishDetails key={`${market.identityVersion}-${currentDish.id}`} item={currentDish} inCart={cart.find(line => line.item.id === currentDish.id)?.quantity ?? 0} locked={locked} orderingAllowed={orderingAllowed} orderingMessage={orderingMessage} onAdd={addDetails} onClose={closeDish} /> : null}{currentReorder ? <ReorderPanel key={`${market.identityVersion}-${currentReorder.order.id}`} businessId={businessId} order={currentReorder.order} market={market} draft={draft} paused={!!quote} orderingAllowed={orderingAllowed} orderingMessage={orderingMessage} onClose={closeReorder} onSaved={message => { setReorder(null); setCartMessage(message); setLocalError(''); navigation.current?.go('/cart'); }} /> : null}</MarketFontsProvider>;
 }

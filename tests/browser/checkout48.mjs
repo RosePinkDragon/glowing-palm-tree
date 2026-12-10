@@ -85,6 +85,8 @@ try {
       await cartLink().click(); await text('Delivery details').waitFor();
       await visible(page.getByLabel('Name', { exact: true })).fill('Rohan Sawant'); await visible(page.getByLabel('Mobile number', { exact: true })).fill('9876543210');
     };
+    // With the phone at Work (3.2 km from Home) the cart now preselects Work (#188); the cases below are about Home, so choose it.
+    const toHome = async () => { await text('Deliver to Work').waitFor(); await button('Change delivery address').click(); await visible(page.getByRole('radio', { name: /^Home/ })).click(); await button('Deliver to Home').click(); await text('Deliver to Home').waitFor(); };
     try {
       await toCart();
       // The typed address entry and the fresh-GPS button are gone; the first usable saved address is chosen.
@@ -154,7 +156,7 @@ try {
 
       // Remote: the phone is 3.2 km from Home. The sheet names the distance, the address and the cash; both buttons work.
       await reset(); await context.setGeolocation({ ...north(3200), accuracy: 12 }); await toCart();
-      await text('Deliver to Home').waitFor();
+      await toHome();
       await button('Place order').click();
       await text('You\'re 3.2 km from this address').waitFor();
       await text('You\'re ordering to Home, Flat 3, Sai Krupa Apartments, Bharne Naka. Is that right?').waitFor();
@@ -169,7 +171,7 @@ try {
       await text('Deliver to Work').waitFor();
       await button('Place order').click(); await page.waitForURL(/\/orders\//);
       assert.equal(orders[0].p_delivery.address_id, addressId(2), 'the phone is at Work, so Work places directly');
-      await reset(); await toCart(); await text('Deliver to Home').waitFor();
+      await reset(); await toCart(); await toHome();
       await button('Place order').click(); await text('You\'re 3.2 km from this address').waitFor();
       await button('Yes, place order').click(); await page.waitForURL(/\/orders\//);
       assert.equal(orders.length, 1); assert.equal(orders[0].p_delivery.address_id, addressId(1));
@@ -177,11 +179,11 @@ try {
 
       // The total a sheet quotes can't go stale: a cart change closes it, and one made while the phone was still being awaited is caught on confirm.
       const bumpCart = (by = 1) => page.evaluate(([key, by]) => { const record = JSON.parse(localStorage.getItem(key)); record.revision += 1; record.lines[0].quantity = Math.max(1, record.lines[0].quantity + by); localStorage.setItem(key, JSON.stringify(record)); window.dispatchEvent(new StorageEvent('storage', { key })); }, [`market:cart:${slug}`, by]);
-      await reset(); await context.setGeolocation({ ...north(3200), accuracy: 12 }); await toCart(); await text('Deliver to Home').waitFor();
+      await reset(); await context.setGeolocation({ ...north(3200), accuracy: 12 }); await toCart(); await toHome();
       await button('Place order').click(); await text('You\'re 3.2 km from this address').waitFor();
       await bumpCart(); await text('You\'re 3.2 km from this address').waitFor({ state: 'hidden' });
       assert.equal(orders.length, 0, 'a cart change closes the sheet without sending');
-      await reset(); await toCart(); await text('Deliver to Home').waitFor();
+      await reset(); await toCart(); await toHome();
       await page.evaluate(() => { navigator.geolocation.getCurrentPosition = () => {}; navigator.geolocation.watchPosition = () => 0; });
       await button('Place order').click(); await button('Please wait…').waitFor(); await bumpCart();
       await text('We couldn\'t confirm where you are').waitFor({ timeout: 20000 });

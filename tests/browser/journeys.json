@@ -29,6 +29,7 @@
     ],
     "cart-photos": [
       "tests/browser/cart.mjs",
+      "tests/browser/cart-default188.mjs",
       "tests/browser/signout247.mjs",
       "tests/browser/photos.mjs",
       "tests/browser/photo-compress310.mjs",
