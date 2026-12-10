@@ -131,6 +131,60 @@ Use these Supabase dashboard views for server-side timing and errors:
 
 Report names can differ by plan and dashboard version (**confirm in dashboard**). Check them on launch day after the first real orders.
 
+### 7d. Performance collector backend (#339)
+
+The `performance-collector` Edge Function accepts an anonymous JSON POST with exactly
+`version` (1), `brand` (`ammu-sammu` or `kokani-dine-inn`), `audience` (`customer` or
+`admin`), `browserFamily` (`chromium`, `firefox`, `safari` or `other`), `browserMajor`
+(an integer from 1 to 999 or null, always null for `other`), and `samples`. Each sample
+has exactly `metric` (`app_start`, `menu_load` or `checkout_submit`), `bucket` (an index
+from 0 to 4), and a positive integer `count`. The bucket boundaries, in milliseconds,
+are [0, 100), [100, 300), [300, 1000), [1000, 3000) and [3000, ∞). A request is capped at
+4,096 body bytes, 20 entries and 100 observations in total. Unknown fields fail validation,
+including user and order IDs, raw URLs, screen size, timezone and raw User-Agent.
+
+The function admits up to 12 valid batches per network address per fixed UTC 15-minute
+window. Before enabling it, verify that Cloudflare overwrites `cf-connecting-ip` and
+that no route can bypass that ingress. The endpoint refuses ingestion without that
+header or without a server-only `PERFORMANCE_RATE_LIMIT_SECRET`. Use an independent
+random secret of at least 32 bytes. The function sends only the validated batch and
+the keyed IP digest to Postgres. The digest lives in a separate rate-limit table.
+The detail table stores receipt time and validated fields. Each accepted batch also
+updates UTC daily histogram counts by brand, audience and metric without browser
+dimensions. The response acknowledges admission after the database transaction.
+Resubmitting a previously accepted batch counts it again.
+
+Before enabling intake, set up the hourly cleanup using the project's trusted
+scheduler. With pg_cron enabled, run this in the dashboard SQL editor as the project
+database owner:
+
+```sql
+select cron.schedule('purge-performance-samples', '53 * * * *',
+  $$select public.purge_performance_samples()$$);
+```
+
+The job deletes detail rows at least 14 days old and rate-limit keys after a
+one-window grace period. Daily counts are retained. Verify successful runs in `cron.job_run_details`
+and check the oldest receipt time in `performance_private.samples`. The same
+service-role RPC can be invoked manually if the job fails. Local database tests
+exercise cleanup with synthetic aged and recent rows and check that their aggregate
+counts survive. Run `tests/database/run.sh` against its disposable local containers
+and `deno test supabase/functions/performance-collector/handler_test.ts` plus
+`deno check supabase/functions/performance-collector/index.ts` locally.
+
+Before rollout, confirm which ingress, Edge Function, API and database logs (and
+log drains) retain IP, User-Agent, Referer, request URLs, headers or request bodies.
+Record who can access those logs, retention by plan and destination, what can be
+disabled or redacted, and how deletion and processor disclosures apply. Check with
+synthetic traffic on the intended platform before enabling telemetry. Application
+table retention does not configure platform logging. [Privacy review #195](https://github.com/RosePinkDragon/glowing-palm-tree/issues/195)
+
+Client batching and consent enforcement are the next slice. Before rollout, test
+that the client sends zero collector requests before opt-in and drops pending
+observations on withdrawal, including when page visibility changes or a flush is
+scheduled. Verify that consented requests carry no account credentials or full page
+URLs. Backend tests use synthetic traffic and cover the schema, IP limit and expiry.
+
 ### 8. Purges (retention)
 
 The following purge functions are callable by `service_role` (and by `postgres` in the SQL editor):
