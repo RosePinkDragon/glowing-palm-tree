@@ -73,3 +73,18 @@ export async function ownerOtpSignIn(page, { email, phone = fixturePhone, code =
   await page.getByLabel('6-digit code', { exact: true }).filter({ visible: true }).fill(code);
   await page.getByRole('button', { name: 'Verify and continue', exact: true }).click();
 }
+
+// Cart helpers (#343): the cart's "Ordering for" row replaced the old "Delivery details" card.
+/** Wait until the cart page shows its "Ordering for" row (the cart is open and signed-in checkout has rendered). */
+export const cartReady = page => page.getByText('Ordering for', { exact: true }).filter({ visible: true }).waitFor();
+
+/**
+ * The account holder's name and mobile as the cart will use them: the typed fields when "Me" shows them, otherwise what the group
+ * announces to screen readers (the details are not shown, #343). A value is '' when neither says anything.
+ */
+export async function ownDetails(page) {
+  const field = async label => { const input = page.getByLabel(label, { exact: true }).filter({ visible: true }); return await input.count() ? await input.inputValue() : null; };
+  const note = (await page.locator('[id="ordering-for-me"]').allTextContents()).join(' ');
+  const hidden = { name: /Ordering as (.*?)(?:, mobile |$)/.exec(note)?.[1] ?? null, phone: /mobile (\d+)/.exec(note)?.[1] ?? null };
+  return { name: (await field('Name')) ?? hidden.name ?? '', phone: (await field('Mobile number')) ?? hidden.phone ?? '' };
+}

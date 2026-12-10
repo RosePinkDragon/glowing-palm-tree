@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { activeContact, chooseMode, editActive, emptyRecipient, mobileFieldValue, nameToSaveAfterOrder, ownNameKey, parseOwnName, planOwnName, prefillOwn, restoreDelivery, type ProfileRead } from './recipient-model.ts';
+import { activeContact, chooseMode, visibleFields, editActive, emptyRecipient, mobileFieldValue, nameToSaveAfterOrder, ownNameKey, parseOwnName, planOwnName, prefillOwn, restoreDelivery, type ProfileRead } from './recipient-model.ts';
 
 test('mobileFieldValue gives the ten digits the Mobile field and validation accept', () => {
   assert.equal(mobileFieldValue('919876543210'), '9876543210', 'Supabase stores the phone without a plus');
@@ -94,4 +94,15 @@ test('the profile is saved after an order only for "Me", only when confirmed emp
   assert.equal(nameToSaveAfterOrder(true, read('ready', 'Asha'), 'Asha P'), null, 'an existing profile name is never overwritten by an order');
   for (const status of ['idle', 'loading', 'error'] as const) assert.equal(nameToSaveAfterOrder(true, read(status), 'Asha'), null, `${status}: unavailable is not "no name"`);
   for (const bad of ['', '   ', 'N'.repeat(121)]) assert.equal(nameToSaveAfterOrder(true, read('ready'), bad), null, `unusable name ${bad.length}`);
+});
+
+test('visibleFields shows nothing for "Me" when the account supplies a name and a mobile, and both for "Someone else"', () => {
+  const none = { name: false, phone: false };
+  assert.deepEqual(visibleFields('me', { name: 'Asha Patil', phone: '9876543210' }, none), none, 'known name and number: nothing to type or show');
+  assert.deepEqual(visibleFields('me', { name: '', phone: '9876543210' }, none), { name: true, phone: false }, 'no account name: the name is asked for, never ordered without');
+  assert.deepEqual(visibleFields('me', { name: '   ', phone: '9876543210' }, none), { name: true, phone: false }, 'a blank name is no name');
+  assert.deepEqual(visibleFields('me', { name: 'Asha Patil', phone: '' }, none), { name: false, phone: true }, 'no verified mobile: the mobile is asked for');
+  assert.deepEqual(visibleFields('me', { name: 'Asha Patil', phone: '98765' }, none), { name: false, phone: true }, 'an invalid mobile is no mobile');
+  assert.deepEqual(visibleFields('me', { name: 'A', phone: '9876543210' }, { name: true, phone: false }), { name: true, phone: false }, 'a field being typed stays on screen once valid');
+  assert.deepEqual(visibleFields('other', { name: 'Asha Patil', phone: '9876543210' }, none), { name: true, phone: true }, '"Someone else" always shows both');
 });

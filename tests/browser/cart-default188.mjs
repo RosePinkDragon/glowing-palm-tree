@@ -3,7 +3,7 @@ import { mkdir } from 'node:fs/promises';
 import { chromium } from 'playwright';
 import { serveWeb } from '../../scripts/serve-web.mjs';
 import { offerRpcMock } from './offer-mocks.mjs';
-import { profilesUnavailable } from './otp-login.mjs';
+import { profilesUnavailable, cartReady } from './otp-login.mjs';
 
 // #188 slice B (cart): which saved address the cart starts with (the phone's address within 500 m when location is ALREADY allowed, else the
 // default, flagged when it is outside this restaurant's area), the Default pill in the picker, and "Make this my default address" at checkout,
@@ -102,7 +102,7 @@ try {
     const toCart = async () => {
       await page.goto(server.url, { waitUntil: 'networkidle' });
       if (!(await cartLink().count())) await button('Add to cart').first().click();
-      await cartLink().click(); await text('Delivery details').waitFor();
+      await cartLink().click(); await cartReady(page);
       await visible(page.getByLabel('Name', { exact: true })).fill('Rohan Sawant'); await visible(page.getByLabel('Mobile number', { exact: true })).fill('9876543210');
     };
     const asked = () => page.evaluate(() => window.__geo.asked);

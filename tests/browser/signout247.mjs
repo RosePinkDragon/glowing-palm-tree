@@ -3,7 +3,7 @@ import { mkdir } from 'node:fs/promises';
 import { chromium } from 'playwright';
 import { serveWeb } from '../../scripts/serve-web.mjs';
 import { offerRpcMock } from './offer-mocks.mjs';
-import { profilesUnavailable } from './otp-login.mjs';
+import { profilesUnavailable, cartReady } from './otp-login.mjs';
 
 // #247: after customer sign-out nothing personal stays on the device, in both brands. Real customer exports and the installed SDK, synthetic HTTP only.
 // 1. Online: a cart, saved addresses, a remembered own name and an order attempt whose response was lost; sign-out looks the attempt up on the server
@@ -111,7 +111,7 @@ try {
       const toCart = async () => {
         await page.goto(server.url, { waitUntil: 'networkidle' });
         if (!(await cartLink().count())) await button('Add to cart').first().click();
-        await cartLink().click(); await text('Delivery details').waitFor();
+        await cartLink().click(); await cartReady(page);
         await visible(page.getByLabel('Name', { exact: true })).fill('Rohan Sawant'); await visible(page.getByLabel('Mobile number', { exact: true })).fill('9876543210');
         await text('Deliver to Home').waitFor().catch(async e => { console.log(errors, JSON.stringify(await dump()).slice(0,600)); throw e; });
       };

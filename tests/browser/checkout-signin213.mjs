@@ -3,7 +3,7 @@ import { mkdir } from 'node:fs/promises';
 import { chromium } from 'playwright';
 import { serveWeb } from '../../scripts/serve-web.mjs';
 import { offerRpcMock } from './offer-mocks.mjs';
-import { otpSignIn } from './otp-login.mjs';
+import { otpSignIn, cartReady } from './otp-login.mjs';
 
 // #213 checkout when the session ended (the server's INVALID_SESSION, raised before any write), both brands. The customer sees a plain message (no "result
 // may be uncertain"), the cart and the saved attempt (same idempotency key) are kept, the app goes to sign-in, and after signing back in as the same user the
@@ -71,7 +71,7 @@ async function run(slug, brand) {
   const fillAndPlace = async () => {
     await page.goto(server.url, { waitUntil: 'networkidle' });
     if (await button('Add to cart').count()) await button('Add to cart').first().click();
-    await visible(page.getByRole('button', { name: /^Cart \(/ })).click(); await text('Delivery details').waitFor(); await text('Deliver to Home').waitFor();
+    await visible(page.getByRole('button', { name: /^Cart \(/ })).click(); await cartReady(page); await text('Deliver to Home').waitFor();
     await visible(page.getByLabel('Name', { exact: true })).fill('Asha Patil');
     deadSessions = 1; await button('Place order').click();
   };

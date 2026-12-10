@@ -3,7 +3,7 @@ import { mkdir } from 'node:fs/promises';
 import { chromium } from 'playwright';
 import { serveWeb } from '../../scripts/serve-web.mjs';
 import { offerRpcMock } from './offer-mocks.mjs';
-import { answerProfile, otpSignIn, profileFixture, profilesUnavailable } from './otp-login.mjs';
+import { answerProfile, otpSignIn, profileFixture, profilesUnavailable, cartReady, ownDetails } from './otp-login.mjs';
 
 // #45 slice 2c, both brands: checkout's "Me" uses the canonical profile name. The profile name prefills "Me" once the read is confirmed;
 // a typed name is never replaced (not even by a slow read); after a successful order the typed name is saved to a profile that confirmed
@@ -71,7 +71,8 @@ async function run(slug, brand) {
   const device = user => page.evaluate(key => localStorage.getItem(key), ownKey(user));
   const until = async (condition, what) => { for (let waited = 0; !(await condition()); waited += 50) { assert.ok(waited < 6000, `timed out waiting for ${what}`); await page.waitForTimeout(50); } };
   const saves = () => profiles.writes.map(write => ({ who: write.who, name: write.body.full_name }));
-  const nameValue = () => field('Name').inputValue();
+  const nameValue = async () => (await ownDetails(page)).name;
+  const phoneValue = async () => (await ownDetails(page)).phone;
   const frame = () => page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
   // After the order confirmation, wait until the number of in-flight requests has stayed at zero before asserting no profile write occurred.
   const networkSettled = () => page.waitForLoadState('networkidle');
@@ -85,7 +86,7 @@ async function run(slug, brand) {
   const addDish = async () => { if (await button('Add to cart').count()) await button('Add to cart').first().click(); }; // a cart left by a checked-but-unordered visit already holds the dish
   const openCart = async ({ read = true } = {}) => {
     await page.goto(server.url, { waitUntil: 'networkidle' }); await addDish();
-    await (read ? afterRead : action => action())(() => visible(page.getByRole('button', { name: /^Cart \(/ })).click()); await text('Delivery details').waitFor(); await text('Deliver to Home').waitFor();
+    await (read ? afterRead : action => action())(() => visible(page.getByRole('button', { name: /^Cart \(/ })).click()); await cartReady(page); await text('Deliver to Home').waitFor();
   };
   const place = async expected => {
     const before = orders.length; await button('Place order').click(); await page.waitForURL(/\/orders\//); assert.equal(orders.length, before + 1);
@@ -98,27 +99,27 @@ async function run(slug, brand) {
     await page.goto(server.url, { waitUntil: 'networkidle' }); await signIn(users[0]);
     await openCart();
     assert.equal(await radio('Me').getAttribute('aria-checked'), 'true');
-    assert.deepEqual({ name: await nameValue(), phone: await field('Mobile number').inputValue() }, { name: 'Asha Patil', phone: '9876543210' }, 'Name from the profile, Mobile from the verified login');
+    assert.deepEqual({ name: await nameValue(), phone: await phoneValue() }, { name: 'Asha Patil', phone: '9876543210' }, 'Name from the profile, Mobile from the verified login');
     assert.equal(await page.evaluate(() => document.body.innerText.includes('Stale Metadata Name')), false, 'user_metadata is never used');
     await shot('me-prefilled-390');
     await radio('Someone else').click();
     assert.equal(await field('Recipient name').inputValue(), '', 'the other recipient does not inherit the prefill');
     await field('Recipient name').fill('Ravi Kadam'); await field('Recipient mobile number').fill('9000011111');
     await radio('Me').click();
-    assert.deepEqual({ name: await nameValue(), phone: await field('Mobile number').inputValue() }, { name: 'Asha Patil', phone: '9876543210' }, 'switching back keeps the account holder prefill');
+    assert.deepEqual({ name: await nameValue(), phone: await phoneValue() }, { name: 'Asha Patil', phone: '9876543210' }, 'switching back keeps the account holder prefill');
     await radio('Someone else').click(); assert.equal(await field('Recipient name').inputValue(), 'Ravi Kadam', 'the other recipient is kept separately');
     await radio('Me').click();
-    await field('Name').fill('Unsent Edit'); await openCart();
-    assert.equal(await nameValue(), 'Asha Patil', 'reopening after an unsent edit restores the saved profile name');
-    // 2. A name that exists is never replaced by an order, even an edited one; nothing is saved.
-    await field('Name').fill('Asha P'); await place({ name: 'Asha P', phone: '+919876543210' });
+    assert.equal(await field('Name').count(), 0, 'with "Me" and a profile name the Name field is not shown (#343)'); await openCart();
+    assert.equal(await nameValue(), 'Asha Patil', 'reopening the cart shows the saved profile name');
+    // 2. An order that carries the existing profile name saves nothing (the own name cannot be edited with a profile name any more, #343).
+    await place({ name: 'Asha Patil', phone: '+919876543210' }); // the own name can no longer be edited with a profile name (#343), so the order carries it unchanged
     await networkSettled(); assert.deepEqual(saves(), [], 'an existing profile name is not overwritten by an order');
     assert.equal(profiles.names[users[0].id], 'Asha Patil');
 
     // 3. A typed name wins over a slow profile read: the read is delayed, the customer types first, the answer lands afterwards.
     profiles.delay = 1500; await page.goto(server.url, { waitUntil: 'networkidle' }); await addDish();
     const slow = page.waitForResponse(response => new URL(response.url()).pathname === '/rest/v1/profiles' && response.request().method() === 'GET');
-    await visible(page.getByRole('button', { name: /^Cart \(/ })).click(); await text('Delivery details').waitFor(); await text('Deliver to Home').waitFor();
+    await visible(page.getByRole('button', { name: /^Cart \(/ })).click(); await cartReady(page); await text('Deliver to Home').waitFor();
     assert.equal(await nameValue(), '', 'nothing is shown while the read is slow');
     await field('Name').fill('Typed Early'); await slow; await frame(); profiles.delay = 0;
     assert.equal(await nameValue(), 'Typed Early', 'the late profile read did not overwrite the typed name');
@@ -128,7 +129,9 @@ async function run(slug, brand) {
     // 4. No saved name: the typed name is saved to the profile after the order (and only the name is sent).
     await signOut(); await signIn(users[1]);
     await openCart();
-    assert.deepEqual({ name: await nameValue(), phone: await field('Mobile number').inputValue() }, { name: '', phone: '9123456780' }, 'no profile name: Name empty, and the previous account\'s name is not shown');
+    assert.deepEqual({ name: await nameValue(), phone: await phoneValue() }, { name: '', phone: '9123456780' }, 'no profile name: Name empty, and the previous account\'s name is not shown');
+    await field('Name').fill('Unsent Edit'); await openCart();
+    assert.equal(await field('Name').inputValue(), '', 'an unsent edit of the own name is discarded when the cart is reopened'); assert.deepEqual(saves(), [], 'and nothing was saved');
     await field('Name').fill('  Meera Joshi '); await place({ name: 'Meera Joshi', phone: '+919123456780' });
     await until(() => saves().length === 1, 'the profile save');
     assert.deepEqual(saves(), [{ who: users[1].id, name: 'Meera Joshi' }]); assert.deepEqual(profiles.writes[0].body, { full_name: 'Meera Joshi' });
@@ -195,7 +198,7 @@ async function run(slug, brand) {
     await page.evaluate(key => localStorage.setItem(key, 'not json'), ownKey(users[2])); await openCart();
     await until(async () => (await device(users[2])) === null, 'the unusable device value to be removed');
     // Nothing writes the own name on the device any more.
-    await field('Name').fill('Typed After'); await place({ name: 'Typed After', phone: '+919000011111' });
+    delete profiles.names[users[2].id]; await openCart(); await field('Name').fill('Typed Device'); await place({ name: 'Typed Device', phone: '+919000011111' });
     assert.equal(await page.evaluate(() => Object.keys(localStorage).filter(key => key.includes('own-name')).length), 0, 'no own name is written to the device');
 
     // 9. Another account never sees the previous name in "Me", not even while its own profile read is slow.
@@ -208,7 +211,7 @@ async function run(slug, brand) {
     profiles.delay = 1500; delete profiles.names[users[1].id]; await signIn(users[1]);
     await page.goto(server.url, { waitUntil: 'networkidle' }); await addDish();
     const nextRead = page.waitForResponse(response => new URL(response.url()).pathname === '/rest/v1/profiles' && response.request().method() === 'GET');
-    await visible(page.getByRole('button', { name: /^Cart \(/ })).click(); await text('Delivery details').waitFor(); await text('Deliver to Home').waitFor();
+    await visible(page.getByRole('button', { name: /^Cart \(/ })).click(); await cartReady(page); await text('Deliver to Home').waitFor();
     await nextRead; await networkSettled(); await frame(); profiles.delay = 0;
     assert.equal(await page.evaluate(() => sessionStorage.getItem('sawAsha')), null, 'the previous account\'s name was never on screen for the next account');
     assert.equal(await nameValue(), '', 'the next account with no name sees an empty Name');
@@ -232,7 +235,7 @@ async function run(slug, brand) {
       releaseSave();
       await until(() => profiles.writes.length === beforeSwitch + 1, 'the held profile save');
       assert.deepEqual(saves().at(-1), { who: users[1].id, name: 'Order Account Name' }, 'the save uses the identity that placed the order');
-      assert.equal(profiles.names[users[2].id], 'Old Device Name', 'the account signed in later is unchanged');
+      assert.equal(profiles.names[users[2].id], 'Typed Device', 'the account signed in later is unchanged');
     } finally { releaseSave(); await page.unroute(profilePath, heldRoute); }
     assert.deepEqual(errors, []);
     console.log(`PASS: ${slug} checkout "Me" uses the profile name: prefill, typed name kept, save after order, unavailable, migration and account switch`);

@@ -28,6 +28,16 @@ export function mobileFieldValue(phone: string | null | undefined): string {
   return /^[6-9]\d{9}$/.test(local) ? local : '';
 }
 
+/**
+ * Which fields the cart's "Ordering for" row shows (#343). "Someone else" always needs both. "Me" uses the account's name and verified
+ * mobile and shows nothing, unless the account cannot supply one (no usable name, no valid mobile): an order never goes out without them.
+ * `edited` keeps a field on screen once the customer started typing in it, so it does not vanish when what they typed becomes valid.
+ */
+export function visibleFields(mode: RecipientMode, own: Contact, edited: { name: boolean; phone: boolean }): { name: boolean; phone: boolean } {
+  if (mode === 'other') return { name: true, phone: true };
+  return { name: edited.name || !normalizeFullName(own.name).valid, phone: edited.phone || !mobileFieldValue(own.phone) };
+}
+
 /** What an order is sent with: the active person's details. */
 export const activeContact = (state: RecipientState): Contact => state.mode === 'me' ? state.own : state.other;
 
