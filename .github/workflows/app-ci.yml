@@ -2,7 +2,10 @@ name: App CI
 
 on:
   push:
-    branches: [main]
+    branches:
+      - main
+      # Validate this replacement branch before the #339 PR opens.
+      - feature/monorepo-339-performance-collector-clean
   pull_request:
   workflow_dispatch:
 
@@ -251,6 +254,10 @@ jobs:
         run: |
           deno test supabase/functions/add-owner/add_owner_test.ts
           deno check supabase/functions/add-owner/index.ts
+      - name: Typecheck and test the performance collector
+        run: |
+          deno test supabase/functions/performance-collector/handler_test.ts
+          deno check supabase/functions/performance-collector/index.ts
       - name: Typecheck and test dish photo validation and lifecycle
         working-directory: supabase/functions/menu-photos
         run: deno test --frozen --allow-read photos_test.ts && deno check --frozen index.ts
