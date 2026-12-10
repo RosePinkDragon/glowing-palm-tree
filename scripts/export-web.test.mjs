@@ -22,6 +22,8 @@ function fixture(t) {
   const notificationsDirectory = join(root, 'packages', 'notifications');
   mkdirSync(appDirectory, { recursive: true });
   mkdirSync(notificationsDirectory, { recursive: true });
+  mkdirSync(join(notificationsDirectory, 'src'));
+  writeFileSync(join(notificationsDirectory, 'src', 'google-tag-loader.js'), 'loader');
   writeFileSync(join(appDirectory, 'package.json'), JSON.stringify({ name: appKey }));
   writeFileSync(join(notificationsDirectory, 'package.json'), JSON.stringify({
     name: '@market/notifications',
@@ -49,6 +51,7 @@ test('fixed app export runs Expo first and bundles the public Firebase worker be
   });
 
   assert.equal(resultPath, workerOutput);
+  assert.equal(readFileSync(join(appDirectory, 'dist', 'web', 'google-tag-loader.js'), 'utf8'), 'loader');
   assert.deepEqual(calls, [
     {
       command: 'npm',

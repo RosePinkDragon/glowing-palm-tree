@@ -1,5 +1,5 @@
 import { initializeApp, getApps, type FirebaseOptions } from '@firebase/app';
-import { initializeAnalytics, isSupported as analyticsSupported, logEvent, type Analytics } from '@firebase/analytics';
+import { isSupported as analyticsSupported } from '@firebase/analytics';
 import { getMessaging, getToken, deleteToken, isSupported as messagingSupported, onMessage, type Messaging } from '@firebase/messaging';
 import { scrubEvent, setErrorReporter } from './index.ts';
 import type { AnalyticsPort, MessagingPort, MonitoringPort, TokenResult } from './index';
@@ -23,30 +23,71 @@ function clearAnalyticsCookies() {
     for (let i = 0; i < host.length - 1; i++) document.cookie = `${name}=; Max-Age=0; path=/; domain=${host.slice(i).join('.')}; SameSite=Lax`;
   }
 }
+function fetchGoogleTag(measurementId: string, signal: AbortSignal): Promise<Blob> {
+  const worker = new Worker('/google-tag-loader.js');
+  return new Promise<Blob>((resolve, reject) => {
+    const unavailable = () => reject(new Error('Google Analytics could not be loaded.'));
+    worker.onmessage = ({ data }) => data instanceof Blob ? resolve(data) : unavailable();
+    worker.onerror = unavailable;
+    signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+    worker.postMessage(measurementId);
+  }).finally(() => worker.terminate());
+}
 /** Set this attestation only after verifying the GA4 stream in the Firebase/Google Analytics console. */
 export function createWebAnalytics(config: Partial<WebConfig>, policy?: { enhancedMeasurementDisabled?: boolean }): AnalyticsPort {
-  let analytics: Analytics | undefined;
-  let version = 0;
-  // Use the verified stream's synchronous flag. The SDK consent setter queues flag changes behind initialization.
+  let startup: AbortController | undefined;
+  let loaded = false;
+  const tag = typeof window === 'undefined' ? undefined : window as unknown as Record<string, unknown> & { dataLayer?: IArguments[] };
+  function gtag(..._args: unknown[]) { if (tag) (tag.dataLayer ??= []).push(arguments); }
+  // Disable the verified measurement ID synchronously, including during tag startup.
   const setDisabled = (disabled: boolean) => {
-    if (typeof window !== 'undefined' && config.measurementId) (window as unknown as Record<string, unknown>)[`ga-disable-${config.measurementId}`] = disabled;
+    if (tag && config.measurementId) tag[`ga-disable-${config.measurementId}`] = disabled;
   };
   return {
     async enable() {
-      const current = ++version;
       if (policy?.enhancedMeasurementDisabled !== true) throw new Error('Google Analytics is unavailable until Enhanced Measurement is disabled in the GA4 stream and explicitly verified.');
       if (!configured(config) || !config.measurementId) throw new Error('Google Analytics is not configured.');
-      if (!(await analyticsSupported())) throw new Error('Google Analytics is unsupported in this browser.');
-      if (current !== version) return;
-      setDisabled(false);
-      analytics ??= initializeAnalytics(appFor(config), { config: { send_page_view: false, page_location: `${location.origin}/`, page_referrer: '', page_title: 'App', allow_google_signals: false, allow_ad_personalization_signals: false } });
+      if (loaded) { setDisabled(false); return; }
+      const controller = new AbortController();
+      startup = controller;
+      const { signal } = controller;
+      try {
+        if (!tag || !(await analyticsSupported())) throw new Error('Google Analytics is unsupported in this browser.');
+        signal.throwIfAborted();
+        // The tag retries diagnostics by appending the current URL to its script URL.
+        // Fetch the loader without a referrer and give it a local script URL for that retry.
+        const source = URL.createObjectURL(await fetchGoogleTag(config.measurementId, signal));
+        const script = document.createElement('script');
+        try {
+          signal.throwIfAborted();
+          tag.gtag = gtag;
+          gtag('js', new Date());
+          gtag('config', config.measurementId, { send_page_view: false, page_location: `${location.origin}/`, page_referrer: '', page_title: 'App', allow_google_signals: false, allow_ad_personalization_signals: false });
+          setDisabled(false);
+          await new Promise<void>((resolve, reject) => {
+            script.onload = () => { loaded = true; resolve(); };
+            script.onerror = () => reject(new Error('Google Analytics could not be started.'));
+            signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+            script.src = source;
+            document.head.append(script);
+          });
+        } finally {
+          script.remove();
+          URL.revokeObjectURL(source);
+        }
+      } catch (error) {
+        if (tag?.dataLayer && !loaded) tag.dataLayer.length = 0;
+        if (!signal.aborted) throw error;
+      } finally {
+        if (startup === controller) startup = undefined;
+      }
     },
     async disable() {
-      version++;
       setDisabled(true);
+      startup?.abort();
       clearAnalyticsCookies();
     },
-    send(name, context) { if (analytics) logEvent(analytics, name, context); }
+    send(name, { brand, audience }) { if (loaded) gtag('event', name, { brand, audience, send_to: config.measurementId }); }
   };
 }
 

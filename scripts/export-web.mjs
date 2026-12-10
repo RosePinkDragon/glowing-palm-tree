@@ -1,4 +1,4 @@
-import { readFileSync, rmSync, statSync } from 'node:fs';
+import { copyFileSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { relative, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -69,6 +69,7 @@ export function exportWeb(appKey, { root = defaultRoot, runCommand = spawnSync }
   ], { cwd: notificationsDirectory, stdio: 'inherit' });
   assertCommandSucceeded(workerResult, `Firebase messaging worker bundle for ${appKey}`);
   assertNonemptyFile(workerOutput, `Firebase messaging worker bundle for ${appKey}`);
+  copyFileSync(resolve(notificationsDirectory, 'src', 'google-tag-loader.js'), resolve(appDirectory, 'dist', 'web', 'google-tag-loader.js'));
   return workerOutput;
 }
 
