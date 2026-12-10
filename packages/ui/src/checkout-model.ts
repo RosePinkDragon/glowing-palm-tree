@@ -55,6 +55,31 @@ export const addressOutsideReason = 'Outside delivery area';
 /** Whether an address can be picked: only inside this restaurant's area. */
 export const selectable = (address: SavedAddress) => address.inArea;
 
+/** The cart preselects the saved address the phone is at: within this distance of an address inside the restaurant's area (#188). */
+export const nearbyAddressM = 500;
+/** The most the cart waits for a quiet location read before it falls back to the default address; it never blocks ordering. */
+export const cartLocationWaitMs = 1000;
+/**
+ * Which saved address the cart starts with, decided once when it opens (#188). A phone that already shares its location and is within
+ * `nearbyAddressM` of a deliverable address gets the closest such address; otherwise the default, even when it is outside this
+ * restaurant's area (the cart then flags it and asks, rather than swapping it silently). With no default marked, the first
+ * deliverable address, as before. `null` means nothing is preselected.
+ */
+export function initialAddressId(addresses: readonly SavedAddress[], fix: { latitude: number; longitude: number } | null): string | null {
+  if (fix) {
+    let best: { id: string; metres: number } | null = null;
+    for (const address of addresses) {
+      if (!selectable(address)) continue;
+      const metres = distanceMetres(fix, address);
+      if (metres <= nearbyAddressM && (!best || metres < best.metres)) best = { id: address.id, metres };
+    }
+    if (best) return best.id;
+  }
+  const marked = addresses.find(address => address.isDefault);
+  if (marked) return marked.id;
+  return addresses.find(selectable)?.id ?? null;
+}
+
 /** How long checkout waits for the phone before treating it as no location; web geolocation has no timeout of its own. */
 export const phoneFixTimeoutMs = 8000;
 /** The fix, or null when it fails or doesn't answer in time. Never rejects, so it can't hold checkout up. */

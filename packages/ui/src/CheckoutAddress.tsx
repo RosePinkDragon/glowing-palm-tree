@@ -7,7 +7,8 @@ import { AddressForm, type FirstAddressLeave } from './AddressForm';
 import { MarketPill } from './MarketChips';
 import { MarketIcon, type MarketIconName } from './MarketIcons';
 import { formatDistance } from './address-model';
-import { addressOutsideReason, selectable, type ConfirmationCopy } from './checkout-model';
+import { addressOutsideReason, cartLocationWaitMs, initialAddressId, selectable, withTimeout, type ConfirmationCopy } from './checkout-model';
+import { grantedLocation } from './location';
 import { sameIdentity } from './checkout-state';
 import { messageOf, type useMarket } from './useMarket';
 import { useMarketFonts, useMarketTheme } from './theme';
@@ -21,18 +22,22 @@ export function useCheckoutAddresses(market: Market, enabled: boolean) {
   const [error, setError] = useState(''), [reload, setReload] = useState(0);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [dialog, setDialog] = useState<'picker' | 'form' | null>(null), [notice, setNotice] = useState('');
+  const [makeDefault, setMakeDefault] = useState(false);
   const firstAddressLeave: FirstAddressLeave = useRef(null);
   const auto = useRef(false), trigger = useRef<HTMLElement | null>(null);
   const userId = market.session?.user.id;
   useEffect(() => { setAddresses(null); setSelectedId(null); setDialog(null); setNotice(''); setError(''); auto.current = false; }, [userId, market.identityVersion]);
+  useEffect(() => setMakeDefault(false), [selectedId]);
   useEffect(() => {
     if (!enabled || !userId) return;
     let active = true; const started = market.identity.current;
-    market.services.listAddresses().then(list => {
+    // The starting address is decided once, when the list first arrives (#188): the phone's position only counts if location is already
+    // allowed and answers within a moment (it never asks); a late answer is dropped, so nothing the customer can see ever changes under them.
+    const first = !auto.current;
+    Promise.all([market.services.listAddresses(), first ? withTimeout(grantedLocation(), cartLocationWaitMs) : Promise.resolve(null)]).then(([list, fix]) => {
       if (!active || !sameIdentity(started, market.identity.current)) return;
       setAddresses(list); setError('');
-      // Pick the first usable address once, as in the design; later changes are the customer's.
-      if (!auto.current) { auto.current = true; const first = list.find(selectable); if (first) setSelectedId(first.id); }
+      if (!auto.current) { auto.current = true; const id = initialAddressId(list, fix); if (id) setSelectedId(id); }
     }).catch(e => { if (active && sameIdentity(started, market.identity.current)) { setAddresses(current => current ?? []); setError(messageOf(e)); } });
     return () => { active = false; };
   }, [enabled, userId, market.services, market.identity, market.identityVersion, reload]);
@@ -48,7 +53,11 @@ export function useCheckoutAddresses(market: Market, enabled: boolean) {
     if (fresh && selectable(fresh)) { setSelectedId(fresh.id); close(); }
     else { setNotice('Address saved, but we don\'t deliver there. Choose another address.'); setDialog('picker'); }
   };
-  return { firstAddressLeave, enabled, addresses, error, selected, selectedId, dialog, notice, open, close, setDialog, saveNew, select: setSelectedId, refresh: () => setReload(value => value + 1) };
+  // A default outside this restaurant's area is shown as such and the customer must choose another address; it is never swapped silently.
+  const flagged = !selected ? addresses?.find(address => address.id === selectedId && address.isDefault && !selectable(address)) ?? null : null;
+  // Offered only when the chosen address is not the default of a list that has one.
+  const canMakeDefault = !!selected && !selected.isDefault && !!addresses?.some(address => address.isDefault);
+  return { firstAddressLeave, enabled, addresses, error, selected, flagged, selectedId, makeDefault: canMakeDefault && makeDefault, canMakeDefault, setMakeDefault, dialog, notice, open, close, setDialog, saveNew, select: setSelectedId, refresh: () => setReload(value => value + 1) };
 }
 
 /**
@@ -75,7 +84,9 @@ function useRowStyle() {
 export function CheckoutAddressSummary({ ctrl }: { ctrl: CheckoutAddresses }) {
   const { colors, fonts, bold } = useRowStyle();
   const { statusHeader } = useMarketTheme();
-  const { addresses, error, selected } = ctrl;
+  const { addresses, error, selected, flagged } = ctrl;
+  // react-native-web turns Enter into a press for every role but Space only for button-like roles; Space toggles the checkbox here (as in AddressForm).
+  const spaceToggles = Platform.OS === 'web' ? { onKeyDown: (event: { key: string; preventDefault(): void }) => { if (event.key === ' ' || event.key === 'Spacebar') { event.preventDefault(); ctrl.setMakeDefault(value => !value); } } } as object : {};
   const muted = { color: colors.muted, fontSize: 15, lineHeight: 22 };
   const card = { backgroundColor: colors.surface, borderColor: colors.border, borderWidth: 1, borderRadius: 20, padding: 16, gap: 12 };
   if (!ctrl.enabled) return <View style={card}><Text style={muted}>Sign in to choose a delivery address.</Text></View>;
@@ -97,8 +108,9 @@ export function CheckoutAddressSummary({ ctrl }: { ctrl: CheckoutAddresses }) {
           <MarketIcon name={icon} color={band ? colors.onPrimary : colors.primary} size={20} />
         </View>
         <View style={{ flex: 1, gap: 2 }}>
-          <Text style={{ color: colors.ink, fontSize: 17, lineHeight: 24, ...bold }}>{selected ? `Deliver to ${addressTitle(selected)}` : 'No address chosen'}</Text>
-          <Text style={{ ...muted, ...(fonts.body ? { fontFamily: fonts.body } : {}) }}>{selected ? `${addressLine(selected)}${selected.distanceM !== null ? ` · ${formatDistance(selected.distanceM)}` : ''}` : 'Choose where we should deliver this order.'}</Text>
+          <Text style={{ color: colors.ink, fontSize: 17, lineHeight: 24, ...bold }}>{selected ? `Deliver to ${addressTitle(selected)}` : flagged ? 'Your default address is outside our delivery area' : 'No address chosen'}</Text>
+          <Text style={{ ...muted, ...(fonts.body ? { fontFamily: fonts.body } : {}) }}>{selected ? `${addressLine(selected)}${selected.distanceM !== null ? ` · ${formatDistance(selected.distanceM)}` : ''}` : flagged ? `${addressTitle(flagged)}, ${addressLine(flagged)}. Choose another address for this order.` : 'Choose where we should deliver this order.'}</Text>
+          {flagged ? <View style={{ alignSelf: 'flex-start', marginTop: 4 }}><MarketPill label={addressOutsideReason} tone="neutral" /></View> : null}
         </View>
         <Pressable accessibilityRole="button" accessibilityLabel={selected ? 'Change delivery address' : 'Choose delivery address'} onPress={() => ctrl.open()} style={{ minHeight: 48, justifyContent: 'center', paddingHorizontal: 8 }}>
           <Text style={{ color: colors.primary, fontSize: 15, ...bold }}>{selected ? 'Change' : 'Choose'}</Text>
@@ -108,6 +120,13 @@ export function CheckoutAddressSummary({ ctrl }: { ctrl: CheckoutAddresses }) {
         <MarketIcon name="check" color={colors.positive} size={16} />
         <Text style={{ color: colors.positive, fontSize: 14, lineHeight: 20 }}>Inside our delivery area</Text>
       </View> : null}
+      {ctrl.canMakeDefault ? <Pressable accessibilityRole="checkbox" accessibilityLabel="Make this my default address" accessibilityState={{ checked: ctrl.makeDefault }} aria-checked={ctrl.makeDefault} onPress={() => ctrl.setMakeDefault(value => !value)} {...spaceToggles}
+        style={{ minHeight: 48, flexDirection: 'row', alignItems: 'center', gap: 12 }}>
+        <View accessible={false} style={{ width: 24, height: 24, borderRadius: 6, borderWidth: 2, borderColor: colors.primary, alignItems: 'center', justifyContent: 'center', backgroundColor: ctrl.makeDefault ? colors.primary : colors.surface }}>
+          {ctrl.makeDefault ? <MarketIcon name="check" color={colors.onPrimary} size={16} /> : null}
+        </View>
+        <Text style={{ flex: 1, color: colors.ink, fontSize: 15, lineHeight: 22 }}>Make this my default address</Text>
+      </Pressable> : null}
     </> : null}
   </View>;
 }
@@ -136,7 +155,7 @@ function Picker({ ctrl }: { ctrl: CheckoutAddresses }) {
       {addresses.map((address, index) => {
         const title = addressTitle(address), usable = selectable(address), checked = usable && pending === address.id, distance = formatDistance(address.distanceM);
         return <Pressable key={address.id} accessibilityRole="radio" aria-checked={checked} aria-disabled={!usable} disabled={!usable}
-          accessibilityLabel={`${title}, ${addressLine(address)}${distance ? `, ${distance}` : ''}${usable ? '' : `, ${addressOutsideReason.toLowerCase()}`}`}
+          accessibilityLabel={`${title}, ${addressLine(address)}${distance ? `, ${distance}` : ''}${address.isDefault ? ', default address' : ''}${usable ? '' : `, ${addressOutsideReason.toLowerCase()}`}`}
           accessibilityState={{ checked, disabled: !usable }} onPress={() => setPending(address.id)}
           style={{ flexDirection: 'row', alignItems: 'flex-start', gap: 12, minHeight: 48, paddingTop: index ? 12 : 0, borderTopWidth: index ? 1 : 0, borderTopColor: colors.border, opacity: usable ? 1 : 0.75 }}>
           {ammu ? <View style={{ alignItems: 'center', gap: 4, width: 52 }}>
@@ -150,6 +169,7 @@ function Picker({ ctrl }: { ctrl: CheckoutAddresses }) {
           <View style={{ flex: 1, gap: 4 }}>
             <View style={{ flexDirection: 'row', alignItems: 'baseline', flexWrap: 'wrap', gap: 8 }}>
               <Text style={{ color: usable ? colors.ink : colors.muted, fontSize: 18, lineHeight: 26, ...(fonts.heading ? { fontFamily: fonts.heading } : { fontWeight: '700' as const }) }}>{title}</Text>
+              {address.isDefault ? <MarketPill label="Default" tone="brand" /> : null}
               {!ammu && distance ? <Text style={{ color: colors.muted, fontSize: 13 }}>{distance}</Text> : null}
               {ammu && checked ? <MarketPill label="Selected" tone="positive" /> : null}
             </View>

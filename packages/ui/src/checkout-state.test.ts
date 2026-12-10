@@ -165,6 +165,27 @@ test('the phone fix is dropped, not awaited forever, when it fails or never answ
   assert.equal(await withTimeout(new Promise(() => {}), 20), null);
 });
 
+test('the cart starts with the nearest deliverable address within 500 m, else the default, else the first deliverable one (#188)', async () => {
+  const { initialAddressId, withTimeout, nearbyAddressM } = await import('./checkout-model.ts');
+  const at = (id: string, north: number, over: { isDefault?: boolean; inArea?: boolean } = {}) => ({ id, version: 1, label: 'home' as const, house: 'x', streetArea: 'y', latitude: 17.72 + north / 111_195, longitude: 73.39, locationSource: 'pin' as const, updatedAtISO: '', isDefault: false, inArea: true, distanceM: 1000, ...over });
+  const phone = { latitude: 17.72, longitude: 73.39 };
+  assert.equal(nearbyAddressM, 500);
+  const list = [at('home', 4000, { isDefault: true }), at('work', 300), at('near', 120), at('out', 50, { inArea: false })];
+  assert.equal(initialAddressId(list, phone), 'near', 'the closest deliverable address within 500 m, not the default and not an out-of-area one');
+  assert.equal(initialAddressId(list, { latitude: 17.72 + 1500 / 111_195, longitude: 73.39 }), 'home', 'farther than 500 m from every deliverable address: the default');
+  assert.equal(initialAddressId([at('home', 4000, { isDefault: true }), at('work', 499)], phone), 'work', 'just inside 500 m counts');
+  assert.equal(initialAddressId([at('home', 4000, { isDefault: true }), at('work', 520)], phone), 'home', 'just outside 500 m does not');
+  assert.equal(initialAddressId(list, null), 'home', 'no permission, a failed or too slow location: the default');
+  assert.equal(initialAddressId([at('only', 9000, { isDefault: true })], null), 'only', 'a single saved address is the default');
+  assert.equal(initialAddressId([at('home', 4000, { isDefault: true, inArea: false }), at('work', 300)], null), 'home', 'a default outside the area is kept, so the cart can flag it, never swapped silently');
+  assert.equal(initialAddressId([at('home', 4000, { isDefault: true, inArea: false }), at('work', 300)], phone), 'work', 'but an address the phone is at beats it');
+  assert.equal(initialAddressId([at('a', 9000, { inArea: false }), at('b', 8000), at('c', 7000)], null), 'b', 'no default marked: the first deliverable address, as before');
+  assert.equal(initialAddressId([at('a', 9000, { inArea: false })], null), null);
+  assert.equal(initialAddressId([], phone), null);
+  // A permitted but slow location read is given up on, so ordering is never held up.
+  assert.equal(await withTimeout(new Promise(resolve => setTimeout(() => resolve({ latitude: 1, longitude: 1 }), 200)), 20), null);
+});
+
 // #52 leave rules (kept here so the package test list stays unchanged)
 
 const link = (slug: 'ammu-sammu' | 'kokani-dine-inn', name: string, generation: string, state: LeaveLink['state'] = 'active'): LeaveLink => ({ businessSlug: slug, businessName: name, generation, state });
