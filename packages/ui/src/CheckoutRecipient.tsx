@@ -18,7 +18,7 @@ export function CheckoutRecipient({ mode, setMode, details, setDetails, locked, 
   const show = visibleFields(mode, details, { name: edited.name || !!typed?.name, phone: edited.phone || !!typed?.phone });
   // With "Me" the account's details are not shown, but a screen reader is told who the order is for (read with the group; hidden from sight).
   const using = !other ? [!show.name ? `Ordering as ${details.name}` : '', !show.phone ? `mobile ${details.phone}` : ''].filter(Boolean).join(', ') : '';
-  return <View style={{ backgroundColor: colors.surface, borderColor: colors.border, borderWidth: 1, borderRadius: 20, paddingHorizontal: 16, paddingVertical: 10, gap: 10 }}>
+  return <View style={{ backgroundColor: colors.surface, borderColor: colors.border, borderWidth: 1, borderRadius: 20, paddingHorizontal: 14, paddingVertical: 6, gap: 8 }}>
     <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
       <Text accessibilityRole="header" aria-level={2} style={{ color: colors.muted, fontSize: 12, lineHeight: 16, letterSpacing: 1.2, textTransform: 'uppercase', ...(fonts.bodyBold ? { fontFamily: fonts.bodyBold } : { fontWeight: '700' as const }) }}>Ordering for</Text>
       <View accessibilityRole="radiogroup" accessibilityLabel="Who is this order for?" {...(using ? { 'aria-describedby': 'ordering-for-me', accessibilityHint: using } : {})} style={{ flexDirection: 'row', gap: 8, flexWrap: 'wrap' }}>

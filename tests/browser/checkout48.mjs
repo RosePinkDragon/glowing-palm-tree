@@ -93,11 +93,11 @@ try {
       assert.equal(await page.getByLabel('Delivery address', { exact: true }).count(), 0, 'no typed address field');
       assert.equal(await button('Check my delivery location').count(), 0);
       await text('Deliver to Home').waitFor();
-      await text('Flat 3, Sai Krupa Apartments, Bharne Naka · 1.2 km').waitFor();
+      await text('Flat 3, Sai Krupa Apartments, Bharne Naka').waitFor(); await text('1.2 km').waitFor(); // the one-line address (#343)
       // Checkout layout (#39 slice 4): in-area strip, bill summary with a final total, cash on delivery, and a pinned To pay / Place order bar.
-      await text('Inside our delivery area').waitFor();
+      assert.equal(await page.getByText('Inside our delivery area').count(), 0, 'no in-area strip: the app only speaks up when something is wrong (#343)'); assert.equal(await page.getByText('outside our delivery area').count() + await button('Choose delivery address').count(), 0, 'a chosen in-area address shows no warning and no Choose');
       await text('Cash on delivery').waitFor();
-      assert.equal(await visible(page.getByText('To pay', { exact: true })).count(), 2, 'To pay in the bill and in the pinned bar');
+      assert.equal(await visible(page.getByText('To pay', { exact: true })).count(), 1, 'the bill is one To pay line (#343)'); await button(/^Place order$/).waitFor(); assert.match(await button('Place order').innerText(), /^Place order · ₹\d+$/, 'and the pinned bar button carries the amount'); await button(/^To pay ₹/).click(); await text('Delivery fee').waitFor();
       await text('This is the final amount. You pay it in cash when the food arrives. Any price changes need your OK before you order.').waitFor();
       const bar = await button('Place order').evaluate(node => { const bar = node.parentElement.getBoundingClientRect(), view = window.innerHeight; return { inView: bar.bottom <= view + 1 && bar.top >= 0, height: node.getBoundingClientRect().height }; });
       assert.equal(bar.inView, true, 'Place order bar is on screen without scrolling'); assert.ok(bar.height >= 44, 'Place order is at least 44px tall');
@@ -111,7 +111,7 @@ try {
       await visible(page.getByLabel('Name', { exact: true })).focus();
       for (let step = 0; step < 14; step++) {
         await page.keyboard.press('Tab'); await page.waitForTimeout(80);
-        const hidden = await page.evaluate(() => { const bar = [...document.querySelectorAll('[role=button]')].find(node => node.textContent === 'Place order')?.parentElement; const focus = document.activeElement; if (focus === document.body) return 'end'; if (!bar || !focus || bar.contains(focus) || !focus.getBoundingClientRect().height) return false; return focus.getBoundingClientRect().bottom > bar.getBoundingClientRect().top + 1 && focus.getBoundingClientRect().top < bar.getBoundingClientRect().bottom; });
+        const hidden = await page.evaluate(() => { const bar = [...document.querySelectorAll('[role=button]')].find(node => node.textContent?.startsWith('Place order'))?.parentElement; const focus = document.activeElement; if (focus === document.body) return 'end'; if (!bar || !focus || bar.contains(focus) || !focus.getBoundingClientRect().height) return false; return focus.getBoundingClientRect().bottom > bar.getBoundingClientRect().top + 1 && focus.getBoundingClientRect().top < bar.getBoundingClientRect().bottom; });
         if (hidden === 'end') break;
         assert.equal(hidden, false, (await page.evaluate(() => document.activeElement.outerHTML.slice(0, 160))) + ` focused control ${step + 1} is not covered by the pinned bar`);
       }
@@ -140,7 +140,7 @@ try {
       await button('Use my current location').click(); await text('Delivery pin set from your phone\'s location.').waitFor();
       await button('Save address').click();
       await text('Deliver to Home').waitFor();
-      await text('Flat 7, Market Road · 900 m').waitFor();
+      await text('Flat 7, Market Road').waitFor(); await text('900 m').waitFor();
       assert.ok(fixture.listCalls >= 2, 'the list is read again after saving');
       fixture.rows.pop(); fixture.rows[0].version = 1;
       await page.reload({ waitUntil: 'networkidle' }); await text('Deliver to Home').waitFor();
@@ -219,7 +219,7 @@ try {
       // Change address from the sheet, then close the picker: focus goes back to Place order, not to the page.
       await button('Change address').click(); await visible(page.getByRole('heading', { name: 'Delivery address', exact: true })).first().waitFor();
       await button('Close').click();
-      await page.waitForFunction(() => document.activeElement?.textContent === 'Place order');
+      await page.waitForFunction(() => document.activeElement?.textContent?.startsWith('Place order'));
       await button('Place order').click(); await text('We couldn\'t confirm where you are').waitFor({ timeout: 20000 });
       await button('Yes, place order').click(); await page.waitForURL(/\/orders\//);
       assert.equal(orders.length, 1); assert.equal(orders[0].p_location, null);
@@ -231,7 +231,7 @@ try {
       const before = fixture.listCalls; fixture.mode = 'changed'; fixture.rows[0].version = 2; fixture.rows[0].house = 'Flat 3A';
       await button('Place order').click();
       await text('This address changed. Check it and try again.').waitFor();
-      await text('Flat 3A, Sai Krupa Apartments, Bharne Naka · 1.2 km').waitFor(); assert.ok(fixture.listCalls > before, 'addresses refreshed');
+      await text('Flat 3A, Sai Krupa Apartments, Bharne Naka').waitFor(); await text('1.2 km').waitFor(); assert.ok(fixture.listCalls > before, 'addresses refreshed');
       assert.equal(await attempt(), null, 'a definite rejection releases the attempt, so it is not replayed');
       assert.equal(orders.length, 1);
       fixture.mode = 'placed'; await button('Place order').click(); await page.waitForURL(/\/orders\//);

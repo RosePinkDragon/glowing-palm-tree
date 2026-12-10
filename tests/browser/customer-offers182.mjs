@@ -150,8 +150,8 @@ try {
       // Two dishes: the automatic offer applies, capped at Rs 100. Total = 500 + 20 - 100.
       await button('Add one Offer fixture meal').click();
       await text('Offer applied: Launch offer').waitFor();
-      await text('Saves ₹100').waitFor(); await text('−₹100').waitFor(); await text('You saved ₹100').waitFor();
-      await text('₹420').first().waitFor(); assert.equal(await text('To pay').count(), 2, 'To pay in the bill and in the pinned bar');
+      await text('Saves ₹100').waitFor(); await text('You saved ₹100').waitFor(); await visible(page.getByRole('button', { name: /^To pay ₹/ })).click(); await text('−₹100').waitFor(); // the bill opens to its discount row (#343)
+      await text('₹420').first().waitFor(); assert.equal(await text('To pay').count(), 1, 'one To pay line (the bill); the pinned bar shows Place order with the amount'); assert.match(await visible(page.getByRole('button', { name: 'Place order', exact: true })).innerText(), /^Place order · ₹420$/);
       assert.equal(lastQuote().p_offer_code, null); assert.equal(lastQuote().p_items[0].quantity, 2);
       await page.screenshot({ path: `${shots}/${slug}-offers-cart-390.png`, fullPage: true });
 

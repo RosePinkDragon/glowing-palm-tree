@@ -58,7 +58,7 @@ export function CartOffer(p: CartOfferProps) {
   const applied = p.signedIn ? p.pricing?.offer : undefined;
   const apply = (code: string) => { if (code.trim()) want.current = 'applied'; p.onApply(code); };
   const link = (label: string, onPress: () => void, name = label, ref?: typeof haveRef) => <Pressable ref={ref} accessibilityRole="button" accessibilityLabel={name} disabled={p.disabled} onPress={onPress} style={{ minHeight: 44, justifyContent: 'center' }}><Text style={{ color: colors.primary, fontSize: 15, ...bold }}>{label}</Text></Pressable>;
-  const card = { backgroundColor: colors.surface, borderColor: colors.border, borderWidth: 1, borderRadius: 20, padding: 16, gap: 8 };
+  const card = { backgroundColor: colors.surface, borderColor: colors.border, borderWidth: 1, borderRadius: 20, paddingHorizontal: 16, paddingVertical: 8, gap: 6 };
   if (!p.signedIn) {
     if (!p.offers.length) return null;
     return <View style={card}><OfferBanner offers={p.offers} />{link('Sign in to apply', p.onSignIn)}</View>;
