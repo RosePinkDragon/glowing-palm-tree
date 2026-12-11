@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { Platform } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { createMarketServices } from '@market/services';
+import { createWebPerformanceCollector } from '@market/notifications/performance';
 import type { AppAudience, BusinessSlug } from '@market/core';
 import { useNotificationPreferences } from './useNotificationPreferences';
 import { attemptKey, readAttempt, type CheckoutAttempt, type Identity } from './checkout-state';
@@ -11,7 +12,20 @@ import { useMarketOrders } from './useMarketOrders';
 import { useMarketProfile } from './useMarketProfile';
 export function messageOf(error: unknown) { return error instanceof Error ? error.message : 'Something went wrong. Please try again.'; }
 export function useMarket(businessId: BusinessSlug, audience: AppAudience = 'customer') {
-  const services = useMemo(() => createMarketServices({ businessSlug: businessId, audience }), [businessId, audience]);
+  const performanceCollector = useMemo(() => createWebPerformanceCollector({
+    enabled: Platform.OS === 'web' && process.env.EXPO_PUBLIC_PERFORMANCE_COLLECTOR_ENABLED === 'true',
+    supabaseUrl: process.env.EXPO_PUBLIC_SUPABASE_URL,
+    brand: businessId, audience,
+  }), [businessId, audience]);
+  const services = useMemo(() => {
+    const base = createMarketServices({ businessSlug: businessId, audience });
+    if (!performanceCollector || base.mode !== 'backend') return base;
+    return {
+      ...base,
+      getMenu: performanceCollector.measure('menu_load', base.getMenu),
+      placeOrder: performanceCollector.measure('checkout_submit', base.placeOrder),
+    };
+  }, [businessId, audience, performanceCollector]);
   const identity = useRef<Identity>({ userId: null, generation: 0 });
   const [error, setError] = useState('');
   const [attempt, setAttempt] = useState<CheckoutAttempt | null>(null);
@@ -21,7 +35,7 @@ export function useMarket(businessId: BusinessSlug, audience: AppAudience = 'cus
   const catalog = useMarketCatalog(services, audience === 'customer');
   const orders = useMarketOrders(services, auth.session, identity, auth.identityVersion, audience === 'customer');
   const { profile } = useMarketProfile(services, auth.session, identity, auth.identityVersion, auth.authReady, audience === 'customer');
-  const preferences = useNotificationPreferences(businessId, audience, auth.session, services, orders.refreshOrders);
+  const preferences = useNotificationPreferences(businessId, audience, auth.session, services, orders.refreshOrders, performanceCollector);
   useEffect(() => {
     let active = true;
     const onStorage = (event: StorageEvent) => {

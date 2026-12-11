@@ -9,8 +9,12 @@ import { chromium } from 'playwright';
 import { serveWeb } from './serve-web.mjs';
 import { offerRpcMock } from '../tests/browser/offer-mocks.mjs';
 import { otpSignIn, profilesUnavailable } from '../tests/browser/otp-login.mjs';
+import { MAX_BYTES, parsePerformanceBatch } from '../supabase/functions/_shared/performance.ts';
 
 const api = 'https://market-fixture.supabase.co';
+const performancePath = '/functions/v1/performance-collector';
+const performanceBatches = [];
+let performanceRequests = 0;
 const firebaseAppId = '1:247000000001:web:2470000000000000000001';
 const measurementId = 'G-FIXTURE247';
 const sentryHost = 'o1.ingest.sentry.io';
@@ -38,6 +42,7 @@ if (!existingWebRoot) execFileSync(process.execPath, ['scripts/export-web.mjs', 
   env: {
     ...process.env,
     EXPO_PUBLIC_SUPABASE_URL: api,
+    EXPO_PUBLIC_PERFORMANCE_COLLECTOR_ENABLED: 'true',
     EXPO_PUBLIC_SUPABASE_ANON_KEY: 'sb_publishable_fixture_only',
     EXPO_PUBLIC_TURNSTILE_SITE_KEY: '',
     EXPO_PUBLIC_FIREBASE_API_KEY: 'telemetry-fixture-api-key',
@@ -282,6 +287,29 @@ try {
     if (url.origin === server.url || url.origin === headerless?.url) return route.fallback();
     const json = value => route.fulfill({ json: value, headers: { 'access-control-allow-origin': '*' } });
     if (url.origin === api) {
+      if (url.pathname === performancePath) {
+        performanceRequests++;
+        assert.equal(url.href, api + performancePath);
+        assert.ok(['POST', 'OPTIONS'].includes(request.method()));
+        const cors = { 'access-control-allow-origin': '*', 'access-control-allow-methods': 'POST, OPTIONS',
+          'access-control-allow-headers': 'content-type' };
+        if (request.method() === 'POST') {
+          const headers = await request.allHeaders();
+          assert.equal(headers['content-type'], 'application/json');
+          for (const name of ['authorization', 'apikey', 'cookie', 'referer']) assert.equal(headers[name], undefined, name);
+          const body = request.postData();
+          assert.ok(body && Buffer.byteLength(body) <= MAX_BYTES, 'collector POST respects the byte cap');
+          const batch = request.postDataJSON();
+          const validated = parsePerformanceBatch(batch);
+          assert.ok(validated, 'collector POST matches the shared contract');
+          assert.deepEqual(validated, batch);
+          assert.equal(validated.brand, brand);
+          assert.equal(validated.audience, 'customer');
+          inspect(leaks, url.hostname, 'performance body', body);
+          performanceBatches.push(batch);
+        }
+        return route.fulfill({ status: 204, headers: cors });
+      }
       const offers = offerRpcMock(url, json);
       if (offers) return offers;
       switch (url.pathname) {
@@ -376,8 +404,9 @@ try {
   await page.goto(server.url);
   await button('Add to cart').waitFor();
   await page.waitForLoadState('networkidle');
-  await page.clock.runFor(25_000);
+  await page.clock.runFor(65_000);
   assert.deepEqual(providerRequests, [], 'signed-in browsing before opt-in makes zero telemetry requests');
+  assert.equal(performanceRequests, 0, 'the enabled collector makes zero requests before opt-in');
   await openAccount();
   await choice('Usage analytics').waitFor();
   assert.equal(await choice('Usage analytics').isChecked(), false);
@@ -412,6 +441,12 @@ try {
   assert.equal(placed.customer_name, canaries['English name']);
   assert.equal(placed.customer_phone, canaries['international phone']);
   assert.equal(placed.saved_address_id, address.id);
+  await Promise.all([
+    page.waitForResponse(response => response.url() === api + performancePath && response.request().method() === 'POST'),
+    page.clock.runFor(61_000),
+  ]);
+  assert.ok(performanceBatches.some(batch => batch.samples.some(sample => sample.metric === 'checkout_submit')),
+    'consented checkout produces a coarse performance histogram');
   await expectSentryEvent('after checkout');
   const orderUrl = new URL(`/orders/${orderId}`, server.url);
   orderUrl.searchParams.set('canary', canaries['query canary']);
@@ -466,8 +501,17 @@ try {
   assert.equal(sentryEvents.length, 2, 'withdrawing crash reports stops later Sentry events');
   await choice('Crash reports').click();
   await message('Crash report preference saved.').waitFor();
+  const [menuResponse] = await Promise.all([
+    page.waitForResponse(response => new URL(response.url()).pathname === '/rest/v1/menu_items'),
+    page.evaluate(() => window.dispatchEvent(new Event('online'))),
+  ]);
+  await menuResponse.finished();
   await choice('Usage analytics').click();
   await message('Usage analytics is off.').waitFor();
+  const sentPerformance = performanceRequests;
+  await page.clock.runFor(65_000);
+  assert.equal(performanceRequests, sentPerformance, 'withdrawal stops pending performance sends');
+  console.log(`PASS: ${brand} collector batches opted-in checkout and cancels pending sends on withdrawal`);
   assert.equal((await context.cookies(server.url)).some(cookie => /^_ga(?:_|$)/.test(cookie.name)), false, 'withdrawal clears analytics cookies');
   assert.equal(await choice('Crash reports').isChecked(), true, 'withdrawing analytics leaves crash reporting enabled');
   const crashOnlyStart = providerRequests.length;

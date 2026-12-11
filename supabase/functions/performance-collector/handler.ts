@@ -1,24 +1,8 @@
 import { isIP } from 'node:net';
 
-const MAX_BYTES = 4096;
-const MAX_ENTRIES = 20;
-const MAX_OBSERVATIONS = 100;
+import { MAX_BYTES, parsePerformanceBatch, type PerformanceBatch } from '../_shared/performance.ts';
 
-const BRANDS = ['ammu-sammu', 'kokani-dine-inn'] as const;
-const AUDIENCES = ['customer', 'admin'] as const;
-const BROWSERS = ['chromium', 'firefox', 'safari', 'other'] as const;
-const METRICS = ['app_start', 'menu_load', 'checkout_submit'] as const;
-
-type Sample = { metric: typeof METRICS[number]; bucket: number; count: number };
-type Batch = {
-  version: 1;
-  brand: typeof BRANDS[number];
-  audience: typeof AUDIENCES[number];
-  browserFamily: typeof BROWSERS[number];
-  browserMajor: number | null;
-  samples: Sample[];
-};
-type Ingest = (network: string, batch: Batch) => Promise<boolean>;
+type Ingest = (network: string, batch: PerformanceBatch) => Promise<boolean>;
 
 // Intake is public and credential-free. Allow app and preview origins without coupling quota enforcement to CORS.
 const CORS = {
@@ -28,39 +12,6 @@ const CORS = {
   'cache-control': 'no-store',
 };
 const reply = (status: number, error: string) => Response.json({ error }, { status, headers: CORS });
-
-function hasKeys(value: unknown, keys: string[]): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value) &&
-    Object.keys(value).length === keys.length && keys.every(key => Object.hasOwn(value, key));
-}
-
-function oneOf<T extends string>(value: unknown, choices: readonly T[]): value is T {
-  return choices.some(choice => value === choice);
-}
-
-function integerIn(value: unknown, min: number, max: number): value is number {
-  return typeof value === 'number' && Number.isInteger(value) && value >= min && value <= max;
-}
-
-function parseBatch(value: unknown): Batch | null {
-  if (!hasKeys(value, ['version', 'brand', 'audience', 'browserFamily', 'browserMajor', 'samples'])) return null;
-  const { version, brand, audience, browserFamily, browserMajor, samples } = value;
-  if (version !== 1 || !oneOf(brand, BRANDS) || !oneOf(audience, AUDIENCES) || !oneOf(browserFamily, BROWSERS) ||
-    !(browserMajor === null || (browserFamily !== 'other' && integerIn(browserMajor, 1, 999))) ||
-    !Array.isArray(samples) || samples.length < 1 || samples.length > MAX_ENTRIES) return null;
-
-  const validated: Sample[] = [];
-  let observations = 0;
-  for (const sample of samples) {
-    if (!hasKeys(sample, ['metric', 'bucket', 'count'])) return null;
-    const { metric, bucket, count } = sample;
-    if (!oneOf(metric, METRICS) || !integerIn(bucket, 0, 4) || !integerIn(count, 1, MAX_OBSERVATIONS)) return null;
-    observations += count;
-    if (observations > MAX_OBSERVATIONS) return null;
-    validated.push({ metric, bucket, count });
-  }
-  return { version, brand, audience, browserFamily, browserMajor, samples: validated };
-}
 
 class PayloadTooLarge extends Error {}
 
@@ -119,9 +70,9 @@ export async function handle(request: Request, ingest?: Ingest): Promise<Respons
     return reply(415, 'unsupported_media_type');
   }
 
-  let batch: Batch | null;
+  let batch: PerformanceBatch | null;
   try {
-    batch = parseBatch(await readBody(request));
+    batch = parsePerformanceBatch(await readBody(request));
   } catch (error) {
     return error instanceof PayloadTooLarge ? reply(413, 'payload_too_large') : reply(400, 'invalid_batch');
   }
