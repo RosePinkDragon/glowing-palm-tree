@@ -48,7 +48,7 @@ jobs:
           RELEASE_ENABLED: ${{ vars.NATIVE_RELEASE_ENABLED }}
           EXPECTED_FINGERPRINT: ${{ inputs.expected_fingerprint }}
         run: |
-          if [[ "$MODE" == build ]]; then
+          if [[ "$MODE" != dry-run ]]; then
             if [[ "$GITHUB_REF" != refs/heads/main ]]; then
               echo "Dispatch live native builds from main." >&2
               exit 1
@@ -97,7 +97,7 @@ jobs:
         with:
           node-version: 24
           cache: npm
-      - run: npm ci --no-audit
+      - run: npm ci --no-audit --ignore-scripts
       - name: Bind the selected EAS project
         env:
           APP: ${{ inputs.app }}

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { load } from 'js-yaml';
@@ -83,9 +83,11 @@ test('live build requests fail visibly when the ref, enable flag or fingerprint 
   for (const [overrides, message] of [
     [{ GITHUB_REF: 'refs/heads/fixture' }, /from main/],
     [{ GITHUB_REF: 'refs/tags/fixture' }, /from main/],
+    [{ MODE: 'BUILD', GITHUB_REF: 'refs/heads/fixture' }, /from main/],
     [{ RELEASE_ENABLED: '' }, /NATIVE_RELEASE_ENABLED=true/],
     [{ RELEASE_ENABLED: 'false' }, /NATIVE_RELEASE_ENABLED=true/],
     [{ EXPECTED_FINGERPRINT: '' }, /requires expected_fingerprint/],
+    [{ MODE: 'BUILD', EXPECTED_FINGERPRINT: '' }, /requires expected_fingerprint/],
   ]) {
     const result = invoke(overrides);
     assert.equal(result.status, 1);
@@ -130,6 +132,7 @@ test('the cloud command requires an explicit main dispatch, a successful validat
     "vars.NATIVE_RELEASE_ENABLED == 'true'",
   ]);
   assert.equal(build.environment, 'release');
+  assert.ok(build.steps.some(step => step.run === 'npm ci --no-audit --ignore-scripts' && step['working-directory'] === undefined));
   for (const { steps } of Object.values(native.jobs)) {
     const checkout = steps.find(step => step.uses?.startsWith('actions/checkout@'));
     assert.deepEqual(checkout.with, { ref: '${{ github.sha }}', 'persist-credentials': false });
@@ -140,6 +143,52 @@ test('the cloud command requires an explicit main dispatch, a successful validat
   assert.match(command.run, /\.bin\/eas" build .*--platform/);
   assert.match(command.run, /--non-interactive/);
   assert.doesNotMatch(command.run, /--auto-submit|\beas\b.*\b(?:submit|update)\b/);
+});
+
+test('the build step keeps its token out of logs and a missing token prevents the CLI call', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'native-build-command-test-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const bin = join(dir, '.github/tools/eas/node_modules/.bin');
+  mkdirSync(bin, { recursive: true });
+  mkdirSync(join(dir, 'apps/fixture'), { recursive: true });
+  writeFileSync(join(bin, 'eas'), '#!/bin/sh\nprintf "%s\\n" "fixture CLI called"\n', { mode: 0o700 });
+  const token = 'token-fixture';
+  const build = native.jobs.build.steps.find(step => step.env?.EXPO_TOKEN);
+  for (const value of [token, '']) {
+    const result = spawnSync('bash', ['-euo', 'pipefail', '-c', build.run], {
+      cwd: dir, encoding: 'utf8',
+      env: { PATH: '/usr/bin:/bin', GITHUB_WORKSPACE: dir, GITHUB_SHA: 'fixture', APP: 'fixture',
+        PLATFORM: 'ios', PROFILE: 'preview', EXPO_TOKEN: value },
+    });
+    assert.ok(![result.stdout, result.stderr].join('\n').includes(token));
+    if (value) {
+      assert.equal(result.status, 0, result.stderr);
+      assert.equal(result.stdout.trim(), 'fixture CLI called');
+    } else {
+      assert.equal(result.status, 1);
+      assert.match(result.stderr, /Configure EXPO_TOKEN/);
+      assert.equal(result.stdout, '');
+    }
+  }
+});
+
+test('the build exports only the selected project UUID through GITHUB_ENV', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'native-build-project-test-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const step = native.jobs.build.steps.find(step => step.name === 'Bind the selected EAS project');
+  assert.match(step.run, /node \.github\/scripts\/native-build\.mjs project-id "\$APP"/);
+  const projects = { [targets[0]]: 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', [targets[1]]: 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb' };
+  const raw = JSON.stringify(projects);
+  for (const app of Object.keys(projects)) {
+    const GITHUB_ENV = join(dir, app);
+    const result = spawnSync('bash', ['-euo', 'pipefail', '-c', step.run], {
+      cwd: root, encoding: 'utf8',
+      env: { PATH: dirname(process.execPath) + ':/usr/bin:/bin', APP: app, EAS_PROJECT_ID: raw, GITHUB_ENV },
+    });
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stdout, '');
+    assert.equal(readFileSync(GITHUB_ENV, 'utf8'), `EXPO_PUBLIC_EAS_PROJECT_ID=${projects[app]}\n`);
+  }
 });
 
 test('validation and builds have bounded timeouts and builds are serialized per app', () => {
@@ -265,6 +314,7 @@ test('a fingerprint mismatch refuses the request before the cloud job can begin'
   assert.doesNotThrow(() => checkFingerprint(actual));
   assert.doesNotThrow(() => checkFingerprint(actual, actual));
   assert.throws(() => checkFingerprint(actual, 'b'.repeat(40)), /Native fingerprint differs/);
+  assert.throws(() => checkFingerprint(actual, actual.slice(0, -1) + 'b'), /Native fingerprint differs/);
   assert.throws(() => checkFingerprint(actual, 'fixture'), /same app and platform/);
   assert.throws(() => checkFingerprint('fixture'), /did not produce/);
 });
