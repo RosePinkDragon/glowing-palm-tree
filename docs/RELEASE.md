@@ -216,12 +216,17 @@ times menu reads and checkout submissions that begin and finish during the same
 consent period, including failed operations. Timings are grouped into the
 collector's fixed buckets. The payload contains the schema version, brand,
 audience, browser family and major version, metric, bucket and count. The client uses an anonymous POST
-with an omitted referrer. Native builds leave collection off.
+with an omitted referrer. The endpoint is derived from the origin of
+`EXPO_PUBLIC_SUPABASE_URL`. If you use a custom Supabase domain, add that origin to
+`connect-src` in each app's `vercel.json`. Native builds leave collection off.
 
 The browser keeps at most one pending batch and one send or retry in memory.
 It flushes a pending batch after one minute, drops excess observations when
 that batch is full, and gives each request five seconds. A 429, a server error
-or a network failure can schedule two retries with 30- and 60-second delays.
+or a network failure can schedule retries after fixed delays of 30 seconds and
+then 60 seconds. The client does not read `Retry-After` and the collector does not
+send it. There is intentionally no `pagehide` handler or `sendBeacon` flush.
+Sessions that end before the first flush at about 60 seconds report no samples.
 Withdrawal clears the batches and timers and aborts the active request. A new
 grant begins with an empty queue. The client checks the locally saved consent
 revision before observing or sending, so another tab's withdrawal and renewed
@@ -233,9 +238,11 @@ schema and caps, zero collection before consent, cancellation of pending sends
 and retries, rejection of late callbacks after withdrawal and renewed consent,
 and bounded handling of unavailable intake. The database suite checks that a
 batched histogram produces the expected daily counts and that the detail rows
-expire. The two brand telemetry journeys intercept the collector to check zero
-requests before opt-in, a consented checkout histogram and zero additional
-requests after withdrawal. Run `npm test --workspace @market/notifications` for the client tests.
+expire. The two brand telemetry journeys in `scripts/check-telemetry-privacy.mjs`
+intercept the collector to check zero requests before opt-in and a consented
+checkout histogram. Their withdrawal check is a negative test for additional
+requests after opt-out. The client unit tests exercise withdrawal with a queued
+batch and with a request in flight. Run `npm test --workspace @market/notifications` for those tests.
 
 Hosted behavior is unverified. Before rollout, use a synthetic account and
 intercept collector requests from each configured web app. Confirm zero requests
@@ -246,7 +253,14 @@ and that the request carries zero account credentials or page referrer. Check
 for zero user IDs, order IDs, URLs, screen size or timezone in the body.
 Withdraw first with a pending batch and then with a delayed response or pending
 retry. Verify that no old observations send after withdrawal or renewed
-consent. Record the results under the hosted launch check. [Hosted verification #295](https://github.com/RosePinkDragon/glowing-palm-tree/issues/295)
+consent. Record the results in the owner launch checklist. [Hosted verification #295](https://github.com/RosePinkDragon/glowing-palm-tree/issues/295)
+
+- [ ] Confirm the hosted ingress overwrites `cf-connecting-ip` and every route to
+  the function passes through that ingress.
+- [ ] Record the first successful scheduled `purge-performance-samples` run from
+  `cron.job_run_details` before enabling intake.
+- [ ] With the rollout gates met, confirm one real opted-in web request reaches
+  the hosted collector and returns `204`.
 
 ### 8. Purges (retention)
 
@@ -313,7 +327,7 @@ Do these on the deployed domains before enabling ordering for real customers. Us
    ```
 
    Any row is a photo that did not come through the function, for example one uploaded by hand during setup. Open that dish in the owners' app, choose **Replace photo** (or **Choose another photo**) and upload the photo again. The function re-encodes it and queues the old files for cleanup; then use **Retry photo cleanup** in the owner menu.
-9. With both privacy settings and push off, confirm the browser sends zero Firebase Analytics or Sentry requests. Enable **Usage analytics** and complete a test checkout. Confirm the analytics event reaches its dashboard and a test error sends nothing to Sentry. Turn analytics off and confirm queued sends stop and the browser clears its `_ga` cookies. Enable **Crash reports**, send a test error and confirm Sentry receives it and Analytics receives no requests. Turn crash reports off and confirm no queued reports go out. Verify that checkout makes zero requests to `firebaselogging.googleapis.com` and `firebaselogging-pa.googleapis.com`.
+9. With both privacy settings and push off, confirm the browser sends zero Firebase Analytics or Sentry requests. Enable **Usage analytics** and complete a test checkout. Under the tightened CSP (#247), confirm in Network that a `/g/collect` hit sends successfully and check that the corresponding event appears in Google Analytics Realtime. Confirm a test error sends nothing to Sentry. Turn analytics off and confirm queued sends stop and the browser clears its `_ga` cookies. Enable **Crash reports**, send a test error and confirm Sentry receives it and Analytics receives no requests. Turn crash reports off and confirm no queued reports go out. Verify that checkout makes zero requests to `firebaselogging.googleapis.com` and `firebaselogging-pa.googleapis.com`.
 9a. On each of the four deployed sites, open DevTools, enable **Preserve log** in Console and Network, and reload. Confirm the document CSP blocks direct requests to Google Tag Manager and the `google-tag-loader.js` worker response has its own CSP allowing only the public tag script fetch. If Google samples a diagnostic request in the page, confirm Network marks it as blocked. Investigate CSP violations that affect the checks below.
    - Sign in through Turnstile on both customer sites and both owner sites.
    - On each customer site, allow location at checkout and confirm the browser supplies a location. Check that menu photos load on the customer sites and dish photo previews load on the owner sites.
