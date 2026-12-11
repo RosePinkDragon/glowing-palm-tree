@@ -3,5 +3,11 @@
   "build": {
     "preview": { "distribution": "internal", "channel": "preview", "autoIncrement": true },
     "production": { "channel": "production", "autoIncrement": true }
+  },
+  "submit": {
+    "internal-testing": {
+      "android": { "track": "internal", "releaseStatus": "completed" },
+      "ios": {}
+    }
   }
 }

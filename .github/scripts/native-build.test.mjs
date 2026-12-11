@@ -12,6 +12,7 @@ const root = fileURLToPath(new URL('../..', import.meta.url));
 const workflow = name => load(readFileSync(join(root, '.github/workflows', name), 'utf8'));
 const native = workflow('manual-eas-build.yml');
 const ci = workflow('app-ci.yml');
+const submit = workflow('manual-eas-submit.yml');
 const targets = Object.keys(JSON.parse(readFileSync(join(root, 'config/app-targets.json'), 'utf8')));
 
 const validEas = {
@@ -98,7 +99,7 @@ test('live build requests fail visibly when the ref, enable flag or fingerprint 
 });
 
 test('shell and github-script steps pass expressions through data and actions are pinned', () => {
-  for (const spec of [native, ci]) {
+  for (const spec of [native, ci, submit]) {
     for (const [id, job] of Object.entries(spec.jobs)) {
       const steps = job.steps ?? [];
       for (const step of steps) {
@@ -114,7 +115,7 @@ test('shell and github-script steps pass expressions through data and actions ar
 
 test('release and App CI jobs have no OIDC write access and build credentials stay off the job environment', () => {
   assert.deepEqual(native.jobs.build.env ?? {}, {}, 'credentials must be provided to the live step only');
-  for (const spec of [native, ci]) {
+  for (const spec of [native, ci, submit]) {
     for (const [id, { permissions }] of [[spec.name, spec], ...Object.entries(spec.jobs)]) {
       assert.notEqual(permissions, 'write-all', id);
       assert.notEqual(permissions?.['id-token'], 'write', id);
@@ -251,13 +252,16 @@ if env | grep -Eq '^(EXPO_TOKEN|GIT_DIR)='; then exit 1; fi
 [ "$EXPO_NO_DOTENV" = 1 ]
 printf '%s\\n' "$@"
 `);
-  const result = execFileSync('bash', ['.github/scripts/native-build-offline.sh', 'verify', 'ammu-sammu-admin', 'ios', 'preview'], {
-    cwd: root, encoding: 'utf8',
-    env: { PATH: dir + ':/usr/bin:/bin', HOME: dir, EXPO_TOKEN: 'fixture', GIT_DIR: dir },
-  });
-  assert.deepEqual(result.trim().split('\n'), [
-    '.github/scripts/native-build.mjs', 'verify', 'ammu-sammu-admin', 'ios', 'preview',
-  ]);
+  for (const [script, ...args] of [
+    ['native-build.mjs', 'verify', 'ammu-sammu-admin', 'ios', 'preview'],
+    ['native-submit.mjs', 'verify-submit-all'],
+  ]) {
+    const result = execFileSync('bash', ['.github/scripts/native-build-offline.sh', ...args], {
+      cwd: root, encoding: 'utf8',
+      env: { PATH: dir + ':/usr/bin:/bin', HOME: dir, EXPO_TOKEN: 'fixture', GIT_DIR: dir },
+    });
+    assert.deepEqual(result.trim().split('\n'), ['.github/scripts/' + script, ...args]);
+  }
 });
 
 test('the plan validates selections, committed channels, and remote versioning', t => {
