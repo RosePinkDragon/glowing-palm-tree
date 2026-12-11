@@ -251,6 +251,11 @@ jobs:
         run: |
           deno test supabase/functions/add-owner/add_owner_test.ts
           deno check supabase/functions/add-owner/index.ts
+      - name: Typecheck and test the performance collector
+        run: |
+          # Run without the npm workspace install, including Node types used by built-in imports.
+          deno test --node-modules-dir=none supabase/functions/performance-collector/handler_test.ts
+          deno check --node-modules-dir=none supabase/functions/performance-collector/index.ts
       - name: Typecheck and test dish photo validation and lifecycle
         working-directory: supabase/functions/menu-photos
         run: deno test --frozen --allow-read photos_test.ts && deno check --frozen index.ts
