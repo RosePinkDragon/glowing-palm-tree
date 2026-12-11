@@ -80,7 +80,8 @@ export function checkWorkflow(workflow, shardNames) {
   for (const shard of shardNames) if (!matrix.includes(shard)) errors.push(`Shard "${shard}" is in ${manifestPath} but not in the ${workflowPath} suites matrix, so no job would run it. Fix: add "- shard: ${shard}" to the matrix.`);
   for (const shard of matrix) if (!shardNames.includes(shard)) errors.push(`The ${workflowPath} matrix runs shard "${shard}" but ${manifestPath} does not define it. Fix: add it to the manifest or remove it from the matrix.`);
   if (new Set(matrix).size !== matrix.length) errors.push(`The ${workflowPath} matrix lists a shard more than once.`);
-  if (!/scripts\/browser-journeys\.mjs\s+run\s+\$\{\{\s*matrix\.shard\s*\}\}/.test(workflow)) errors.push(`The ${workflowPath} suites job must run "node scripts/browser-journeys.mjs run \${{ matrix.shard }}" so every shard comes from the manifest, not from hand-written commands.`);
+  const routedShard = /^[ \t]+BROWSER_SHARD:[ \t]+\$\{\{\s*matrix\.shard\s*\}\}[ \t]*\r?\n[ \t]+run: node scripts\/browser-journeys\.mjs run "\$BROWSER_SHARD"[ \t]*\r?$/m;
+  if (!routedShard.test(workflow)) errors.push(`The ${workflowPath} suites job must run "node scripts/browser-journeys.mjs run" with the quoted BROWSER_SHARD variable set from the matrix.`);
   return errors;
 }
 

@@ -1,0 +1,7 @@
+{
+  "name": "native-release-tools",
+  "private": true,
+  "dependencies": {
+    "eas-cli": "27.9.0"
+  }
+}

@@ -74,7 +74,7 @@ describe('checkJourneys', () => {
 });
 
 describe('checkWorkflow', () => {
-  const workflow = '        include:\n          - shard: one\n          - shard: two\n      - run: node scripts/browser-journeys.mjs run ${{ matrix.shard }}\n';
+  const workflow = '        include:\n          - shard: one\n          - shard: two\n      - name: Run shard\n        env:\n          BROWSER_SHARD: ${{ matrix.shard }}\n        run: node scripts/browser-journeys.mjs run "$BROWSER_SHARD"\n';
   test('passes when the matrix matches the manifest', () => assert.deepEqual(checkWorkflow(workflow, ['one', 'two']), []));
   test('NEGATIVE: a manifest shard missing from the matrix, and a matrix shard missing from the manifest, fail', () => {
     assert.ok(checkWorkflow(workflow, ['one', 'two', 'three']).some(error => /Shard "three" is in .* but not in the .* matrix/.test(error)));

@@ -1,7 +1,7 @@
 {
-  "cli": { "version": ">= 27.9.0" },
+  "cli": { "version": ">= 27.9.0", "appVersionSource": "remote" },
   "build": {
-    "preview": { "distribution": "internal", "channel": "preview" },
-    "production": { "channel": "production" }
+    "preview": { "distribution": "internal", "channel": "preview", "autoIncrement": true },
+    "production": { "channel": "production", "autoIncrement": true }
   }
 }

@@ -3,6 +3,12 @@ name: Manual EAS Build
 on:
   workflow_dispatch:
     inputs:
+      mode:
+        description: Verify offline or request a protected EAS build
+        required: true
+        type: choice
+        default: dry-run
+        options: [dry-run, build]
       app:
         description: App target
         required: true
@@ -16,63 +22,106 @@ on:
         description: Build platform
         required: true
         type: choice
-        options:
-          - all
-          - android
-          - ios
+        options: [all, android, ios]
       profile:
         description: EAS build profile
         required: true
         type: choice
-        options:
-          - preview
-          - production
+        options: [preview, production]
+      expected_fingerprint:
+        description: Required in build mode. Use the fingerprint from a matching dry-run.
+        type: string
+        required: false
 
 permissions:
   contents: read
 
 jobs:
-  build:
-    if: github.ref == 'refs/heads/main'
-    runs-on: ubuntu-latest
-    timeout-minutes: 60
-    environment: ${{ inputs.app }}
-    env:
-      APP: ${{ inputs.app }}
-      PLATFORM: ${{ inputs.platform }}
-      PROFILE: ${{ inputs.profile }}
-      EAS_PROJECT_ID: ${{ vars.EAS_PROJECT_ID }}
-      EXPO_PUBLIC_EAS_PROJECT_ID: ${{ vars.EAS_PROJECT_ID }}
-      EXPO_OWNER: ${{ vars.EXPO_OWNER }}
-      EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+  validate:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
+      - name: Reject invalid live build requests
+        env:
+          MODE: ${{ inputs.mode }}
+          RELEASE_ENABLED: ${{ vars.NATIVE_RELEASE_ENABLED }}
+          EXPECTED_FINGERPRINT: ${{ inputs.expected_fingerprint }}
+        run: |
+          if [[ "$MODE" == build ]]; then
+            if [[ "$GITHUB_REF" != refs/heads/main ]]; then
+              echo "Dispatch live native builds from main." >&2
+              exit 1
+            fi
+            if [[ "$RELEASE_ENABLED" != true ]]; then
+              echo "Live native builds require NATIVE_RELEASE_ENABLED=true." >&2
+              exit 1
+            fi
+            if [[ -z "$EXPECTED_FINGERPRINT" ]]; then
+              echo "Build mode requires expected_fingerprint from a matching dry-run." >&2
+              exit 1
+            fi
+          fi
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
-          ref: main
+          ref: ${{ github.sha }}
           persist-credentials: false
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 24
           cache: npm
-      - name: Validate manual build request and credentials
-        shell: bash
+      - run: npm ci --no-audit --ignore-scripts
+      - name: Verify inputs, EAS config and fingerprint offline
+        env:
+          APP: ${{ inputs.app }}
+          PLATFORM: ${{ inputs.platform }}
+          PROFILE: ${{ inputs.profile }}
+          EXPECTED_FINGERPRINT: ${{ inputs.expected_fingerprint }}
+        run: bash .github/scripts/native-build-offline.sh verify "$APP" "$PLATFORM" "$PROFILE" "$EXPECTED_FINGERPRINT"
+
+  build:
+    needs: validate
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.mode == 'build' && vars.NATIVE_RELEASE_ENABLED == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    environment: release
+    concurrency:
+      group: native-build-${{ inputs.app }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci --no-audit
+      - name: Bind the selected EAS project
+        env:
+          APP: ${{ inputs.app }}
+          EAS_PROJECT_ID: ${{ vars.EAS_PROJECT_ID }}
         run: |
-          case "$APP" in
-            ammu-sammu-customer|ammu-sammu-admin|kokani-dine-inn-customer|kokani-dine-inn-admin) ;;
-            *) echo "Unknown app target." >&2; exit 1 ;;
-          esac
-          if [[ ! -f "apps/$APP/package.json" ]]; then echo "The selected app workspace is not present on this branch." >&2; exit 1; fi
-          case "$PLATFORM" in all|android|ios) ;; *) echo "Unknown platform." >&2; exit 1 ;; esac
-          case "$PROFILE" in preview|production) ;; *) echo "Unknown profile." >&2; exit 1 ;; esac
-          if [[ -z "$EXPO_TOKEN" ]]; then echo "EXPO_TOKEN is required in this app's GitHub environment." >&2; exit 1; fi
-          if [[ ! "$EAS_PROJECT_ID" =~ ^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$ ]]; then
-            echo "EAS_PROJECT_ID must be configured as a UUID in this app's GitHub environment." >&2
+          project_id=$(node .github/scripts/native-build.mjs project-id "$APP")
+          printf 'EXPO_PUBLIC_EAS_PROJECT_ID=%s\n' "$project_id" >> "$GITHUB_ENV"
+      - name: Install locked EAS CLI without release credentials
+        working-directory: .github/tools/eas
+        run: |
+          npm ci --no-audit --no-fund --ignore-scripts
+          npm ls eas-cli@27.9.0 --depth=0
+      - name: Start the approved EAS build
+        env:
+          APP: ${{ inputs.app }}
+          PLATFORM: ${{ inputs.platform }}
+          PROFILE: ${{ inputs.profile }}
+          EXPO_OWNER: ${{ vars.EXPO_OWNER }}
+          EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+        run: |
+          if [[ -z "$EXPO_TOKEN" ]]; then
+            echo "Configure EXPO_TOKEN in the protected release environment." >&2
             exit 1
           fi
-      - run: npm ci
-      - name: Verify pinned EAS CLI
-        run: npx --yes eas-cli@27.9.0 --version
-      - name: Start the requested EAS build
-        run: |
-          cd "apps/$APP"
-          npx --yes eas-cli@27.9.0 build --platform "$PLATFORM" --profile "$PROFILE" --non-interactive --message "Manual $PROFILE build for $APP"
+          cd -- "apps/$APP"
+          "$GITHUB_WORKSPACE/.github/tools/eas/node_modules/.bin/eas" build --platform "$PLATFORM" --profile "$PROFILE" \
+            --non-interactive --message "CI $PROFILE build for $APP at $GITHUB_SHA"
