@@ -29,7 +29,7 @@ on:
         type: choice
         options: [preview, production]
       expected_fingerprint:
-        description: Optional fingerprint from a dry-run of the same app and platform
+        description: Required in build mode. Use the fingerprint from a matching dry-run.
         type: string
         required: false
 
@@ -42,6 +42,26 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
+      - name: Reject invalid live build requests
+        env:
+          MODE: ${{ inputs.mode }}
+          RELEASE_ENABLED: ${{ vars.NATIVE_RELEASE_ENABLED }}
+          EXPECTED_FINGERPRINT: ${{ inputs.expected_fingerprint }}
+        run: |
+          if [[ "$MODE" == build ]]; then
+            if [[ "$GITHUB_REF" != refs/heads/main ]]; then
+              echo "Dispatch live native builds from main." >&2
+              exit 1
+            fi
+            if [[ "$RELEASE_ENABLED" != true ]]; then
+              echo "Live native builds require NATIVE_RELEASE_ENABLED=true." >&2
+              exit 1
+            fi
+            if [[ -z "$EXPECTED_FINGERPRINT" ]]; then
+              echo "Build mode requires expected_fingerprint from a matching dry-run." >&2
+              exit 1
+            fi
+          fi
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: ${{ github.sha }}
@@ -78,8 +98,6 @@ jobs:
           node-version: 24
           cache: npm
       - run: npm ci --no-audit
-      - name: Install pinned EAS CLI without release credentials
-        run: npm install --prefix "$RUNNER_TEMP/eas-cli" --no-audit --no-fund --ignore-scripts eas-cli@27.9.0
       - name: Bind the selected EAS project
         env:
           APP: ${{ inputs.app }}
@@ -87,6 +105,11 @@ jobs:
         run: |
           project_id=$(node .github/scripts/native-build.mjs project-id "$APP")
           printf 'EXPO_PUBLIC_EAS_PROJECT_ID=%s\n' "$project_id" >> "$GITHUB_ENV"
+      - name: Install locked EAS CLI without release credentials
+        working-directory: .github/tools/eas
+        run: |
+          npm ci --no-audit --no-fund --ignore-scripts
+          npm ls eas-cli@27.9.0 --depth=0
       - name: Start the approved EAS build
         env:
           APP: ${{ inputs.app }}
@@ -100,5 +123,5 @@ jobs:
             exit 1
           fi
           cd -- "apps/$APP"
-          "$RUNNER_TEMP/eas-cli/node_modules/.bin/eas" build --platform "$PLATFORM" --profile "$PROFILE" \
+          "$GITHUB_WORKSPACE/.github/tools/eas/node_modules/.bin/eas" build --platform "$PLATFORM" --profile "$PROFILE" \
             --non-interactive --message "CI $PROFILE build for $APP at $GITHUB_SHA"

@@ -52,14 +52,30 @@ export function checkFingerprint(actual, expected = '') {
   if (actual !== expected) throw new Error('Native fingerprint differs from the expected value. Review the native changes.');
 }
 
-async function inspect(plan, expected) {
-  const { hash, sources } = await createFingerprintAsync(plan.appDir, { platforms: plan.platforms });
+export function verifyFingerprintResult({ hash, sources }, expected) {
   if (!sources.some(source => source.type === 'contents' && source.id === 'expoConfig')) {
     throw new Error('Expo did not resolve the app configuration.');
   }
   checkFingerprint(hash, expected);
+  return hash;
+}
+
+async function inspect(plan, expected) {
+  const fingerprint = await createFingerprintAsync(plan.appDir, { platforms: plan.platforms });
+  const hash = verifyFingerprintResult(fingerprint, expected);
   const { app, platform, profile, channel } = plan;
   console.log(JSON.stringify({ app, platform, profile, channel, fingerprint: hash }));
+}
+
+export async function verifyAll(repo, inspectPlan = inspect) {
+  const targets = readJson(join(repo, 'config/app-targets.json'));
+  for (const target of Object.keys(targets)) {
+    for (const platform of ['all', ...platforms]) {
+      const [preview] = profiles.map(profile => buildPlan(repo, target, platform, profile));
+      // Both profiles use the same native source; their settings were validated separately.
+      await inspectPlan(preview);
+    }
+  }
 }
 
 async function main(args) {
@@ -69,14 +85,7 @@ async function main(args) {
     return;
   }
   if (operation === 'verify-all' && args.length === 1) {
-    const targets = readJson(join(root, 'config/app-targets.json'));
-    for (const target of Object.keys(targets)) {
-      for (const platform of ['all', ...platforms]) {
-        const plans = profiles.map(profile => buildPlan(root, target, platform, profile));
-        // Both profiles use the same native source; profile configuration was checked separately.
-        await inspect(plans[0]);
-      }
-    }
+    await verifyAll(root);
     return;
   }
   if (operation === 'verify' && (args.length === 4 || args.length === 5)) {

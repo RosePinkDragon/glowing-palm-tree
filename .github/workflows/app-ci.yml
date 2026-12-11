@@ -217,7 +217,9 @@ jobs:
           name: web-builds
           path: apps
       - name: Run ${{ matrix.shard }} suites
-        run: node scripts/browser-journeys.mjs run ${{ matrix.shard }}
+        env:
+          BROWSER_SHARD: ${{ matrix.shard }}
+        run: node scripts/browser-journeys.mjs run "$BROWSER_SHARD"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:
