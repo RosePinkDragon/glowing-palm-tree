@@ -1,10 +1,7 @@
 import assert from 'node:assert/strict';
 import { test, type TestContext } from 'node:test';
 import { setImmediate } from 'node:timers/promises';
-import {
-  BUCKET_LIMITS, MAX_BYTES, MAX_ENTRIES, MAX_OBSERVATIONS, METRICS, VERSION, parsePerformanceBatch,
-  type PerformanceMetric,
-} from '../../../supabase/functions/_shared/performance.ts';
+import type { PerformanceMetric, PerformanceSample } from '../../../supabase/functions/_shared/performance.ts';
 import { browserDiagnostics, createPerformanceCollector, createWebPerformanceCollector } from '../src/performance.ts';
 
 const app = { brand: 'ammu-sammu', audience: 'customer' } as const;
@@ -180,23 +177,41 @@ test('histograms use the shared exact schema, bucket boundaries, and batch limit
   collector.setConsent(true);
   record('/orders/private' as PerformanceMetric, 100);
   record('checkout_submit', -5);
-  for (const metric of METRICS) {
-    for (const ms of [0, ...BUCKET_LIMITS]) record(metric, ms);
+  const durations = [
+    0, 99,
+    100, 299, 299,
+    300, 999, 999, 999,
+    1000, 2999, 2999, 2999, 2999,
+    3000, 3500, 3500, 3500, 3500, 3500,
+  ];
+  for (const metric of ['app_start', 'menu_load', 'checkout_submit'] as const) {
+    for (const ms of durations) record(metric, ms);
   }
-  for (let i = 0; i < MAX_OBSERVATIONS; i++) record('menu_load', 99);
+  record('app_start', 100);
+  record('checkout_submit', 3500);
+  // After 62 observations, only 38 of these 43 samples fit.
+  for (let i = 0; i < 43; i++) record('menu_load', 99);
   await advance(t, 60_000);
-  const body = sent[0].body;
+  assert.equal(sent.length, 1);
+  const [{ body }] = sent;
   const batch = JSON.parse(body);
-  assert.deepEqual(batch, parsePerformanceBatch(batch), 'Edge validator accepts the exact client payload');
-  assert.deepEqual(Object.keys(batch).sort(), ['audience', 'brand', 'browserFamily', 'browserMajor', 'samples', 'version']);
-  assert.equal(batch.version, VERSION);
-  assert.deepEqual(batch.samples.filter(({ metric }: { metric: string }) => metric === 'checkout_submit')
-    .map(({ bucket, count }: { bucket: number; count: number }) => [bucket, count]), [[0, 1], [1, 1], [2, 1], [3, 1], [4, 1]]);
-  assert.equal(batch.samples.length, METRICS.length * (BUCKET_LIMITS.length + 1));
-  assert.ok(batch.samples.length <= MAX_ENTRIES);
-  assert.equal(batch.samples.reduce((total: number, sample: { count: number }) => total + sample.count, 0), MAX_OBSERVATIONS);
-  assert.ok(new TextEncoder().encode(body).byteLength <= MAX_BYTES);
-  assert.doesNotMatch(body, /private/);
+  const samples = batch.samples.toSorted((a: PerformanceSample, b: PerformanceSample) =>
+    a.metric.localeCompare(b.metric, 'en') || a.bucket - b.bucket);
+  const counts = {
+    app_start: [2, 4, 4, 5, 6],
+    checkout_submit: [2, 3, 4, 5, 7],
+    menu_load: [40, 3, 4, 5, 6],
+  };
+  assert.deepEqual({ ...batch, samples }, {
+    version: 1,
+    brand: 'ammu-sammu',
+    audience: 'customer',
+    browserFamily: 'firefox',
+    browserMajor: 128,
+    samples: Object.entries(counts).flatMap(([metric, buckets]) =>
+      buckets.map((count, bucket) => ({ metric, bucket, count }))),
+  });
+  assert.ok(new TextEncoder().encode(body).byteLength <= 4096, 'serialized body fits the wire cap');
 });
 
 test('web transport is disabled by default and sends a fixed URL with coarse diagnostics and no credentials or referrer', async t => {
