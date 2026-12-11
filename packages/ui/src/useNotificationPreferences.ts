@@ -3,9 +3,10 @@ import { AppState, Platform } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { createAnalytics, createEventOnce, createMessaging, createMonitoring, type Availability, type EventName } from '@market/notifications';
 import type { AppAudience, BusinessSlug } from '@market/core';
+import type { createPerformanceCollector } from '@market/notifications/performance';
 import type { MarketServices } from '@market/services';
 import { preferenceAdapters } from './preferences-platform';
-import { legacyPreferenceKey, preferenceKey, preferencesOff, readPreferences, requestConsent, storePreferences, type Preferences } from './preferences-model';
+import { legacyPreferenceKey, preferenceKey, preferencesOff, readPerformanceConsentRevision, readPreferences, requestConsent, storePreferences, type Preferences } from './preferences-model';
 
 type Session = Awaited<ReturnType<MarketServices['auth']['session']>>;
 type Consent = 'analytics' | 'crashReports';
@@ -18,7 +19,8 @@ function explain(result: Availability): string {
   return 'Could not update notifications. Please try again.';
 }
 
-export function useNotificationPreferences(business: BusinessSlug, audience: AppAudience, session: Session, services: MarketServices, refreshOrders: () => Promise<void>) {
+export function useNotificationPreferences(business: BusinessSlug, audience: AppAudience, session: Session, services: MarketServices, refreshOrders: () => Promise<void>,
+  performanceCollector?: ReturnType<typeof createPerformanceCollector>) {
   const [prefs, setPrefs] = useState<Preferences>(preferencesOff);
   const [ready, setReady] = useState(false);
   const [analyticsMessage, setAnalyticsMessage] = useState('');
@@ -62,12 +64,13 @@ export function useNotificationPreferences(business: BusinessSlug, audience: App
   const key = userId ? preferenceKey(business, audience, userId) : '';
   const legacyKey = userId ? legacyPreferenceKey(business, audience, userId) : '';
   const save = useCallback((changes?: Partial<Preferences>, canWrite?: () => boolean) => {
-    const store = () => storePreferences(AsyncStorage, key, changes, canWrite, legacyKey);
+    const store = () => storePreferences(AsyncStorage, key, changes, canWrite, legacyKey,
+      performanceCollector ? () => globalThis.crypto?.randomUUID?.() : undefined);
     if (Platform.OS === 'web' && typeof navigator !== 'undefined' && navigator.locks) {
       return navigator.locks.request(key, store);
     }
     return store();
-  }, [key, legacyKey]);
+  }, [key, legacyKey, performanceCollector]);
   const latestPreferences = useCallback((fallback: Preferences = preferencesOff) => {
     let value = fallback;
     if (Platform.OS === 'web' && typeof window !== 'undefined') {
@@ -79,10 +82,18 @@ export function useNotificationPreferences(business: BusinessSlug, audience: App
       crashReports: pendingWithdrawal.current.crashReports === key ? false : value.crashReports,
     };
   }, [key]);
+  const getPerformanceRevision = useCallback(() => {
+    if (!userId || currentSession.current?.user.id !== userId || signingOut.current || pendingWithdrawal.current.analytics === key) return undefined;
+    try { return readPerformanceConsentRevision(window.localStorage.getItem(key)); } catch { return undefined; }
+  }, [key, userId]);
   const applyConsent = useCallback((kind: Consent, enabled: boolean) => {
     if (enabled && signingOut.current) return Promise.resolve();
+    if (kind === 'analytics' && performanceCollector) {
+      const revision = enabled ? getPerformanceRevision() : undefined;
+      performanceCollector.setConsent(revision !== undefined, () => getPerformanceRevision() === revision);
+    }
     return requestConsent(requestedConsent.current, kind, enabled, value => controllers[kind].setConsent(value));
-  }, [controllers]);
+  }, [controllers, performanceCollector, getPerformanceRevision]);
   const stopTelemetry = useCallback(() => {
     void applyConsent('analytics', false).catch(() => {});
     void applyConsent('crashReports', false);

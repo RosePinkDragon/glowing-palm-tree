@@ -131,7 +131,7 @@ Use these Supabase dashboard views for server-side timing and errors:
 
 Report names can differ by plan and dashboard version (**confirm in dashboard**). Check them on launch day after the first real orders.
 
-### 7d. Performance collector backend (#339)
+### 7d. App-controlled performance collector (#339)
 
 The `performance-collector` Edge Function accepts an anonymous JSON POST with exactly
 `version` (1), `brand` (`ammu-sammu` or `kokani-dine-inn`), `audience` (`customer` or
@@ -207,11 +207,46 @@ disabled or redacted, and how deletion and processor disclosures apply. Check wi
 synthetic traffic on the intended platform before enabling telemetry. Application
 table retention does not configure platform logging. [Privacy review #195](https://github.com/RosePinkDragon/glowing-palm-tree/issues/195)
 
-Client batching and consent enforcement are the next slice. Before rollout, test
-that the client sends zero collector requests before opt-in and drops pending
-observations on withdrawal, including when page visibility changes or a flush is
-scheduled. Verify that consented requests carry no account credentials or full page
-URLs. Backend tests use synthetic traffic and cover the schema, IP limit and expiry.
+The web client is inert by default. Enable
+`EXPO_PUBLIC_PERFORMANCE_COLLECTOR_ENABLED=true` only after the hosted ingress,
+secret and scheduled cleanup checks above. Before enabling it, align the Usage
+analytics disclosure with app-owned timing collection and record in #195 whether
+existing Google Analytics choices require renewed consent. The client then follows the signed-in user's **Usage analytics** choice. It
+times menu reads and checkout submissions that begin and finish during the same
+consent period, including failed operations. Timings are grouped into the
+collector's fixed buckets. The payload contains the schema version, brand,
+audience, browser family and major version, metric, bucket and count. The client uses an anonymous POST
+with an omitted referrer. Native builds leave collection off.
+
+The browser keeps at most one pending batch and one send or retry in memory.
+It flushes a pending batch after one minute, drops excess observations when
+that batch is full, and gives each request five seconds. A 429, a server error
+or a network failure can schedule two retries with 30- and 60-second delays.
+Withdrawal clears the batches and timers and aborts the active request. A new
+grant begins with an empty queue. The client checks the locally saved consent
+revision before observing or sending, so another tab's withdrawal and renewed
+grant invalidate the old batch even before its storage event is handled. A
+request already accepted by the collector may still contribute to its counts.
+
+Local tests use synthetic fixtures and a fake clock to verify the exact wire
+schema and caps, zero collection before consent, cancellation of pending sends
+and retries, rejection of late callbacks after withdrawal and renewed consent,
+and bounded handling of unavailable intake. The database suite checks that a
+batched histogram produces the expected daily counts and that the detail rows
+expire. The two brand telemetry journeys intercept the collector to check zero
+requests before opt-in, a consented checkout histogram and zero additional
+requests after withdrawal. Run `npm test --workspace @market/notifications` for the client tests.
+
+Hosted behavior is unverified. Before rollout, use a synthetic account and
+intercept collector requests from each configured web app. Confirm zero requests
+with the flag off, with **Usage analytics** off, and with only **Crash reports**
+on. While opted in, trigger a menu read or synthetic checkout and inspect the
+POST after one minute. Check that the body matches the shared schema and caps
+and that the request carries zero account credentials or page referrer. Check
+for zero user IDs, order IDs, URLs, screen size or timezone in the body.
+Withdraw first with a pending batch and then with a delayed response or pending
+retry. Verify that no old observations send after withdrawal or renewed
+consent. Record the results under the hosted launch check. [Hosted verification #295](https://github.com/RosePinkDragon/glowing-palm-tree/issues/295)
 
 ### 8. Purges (retention)
 

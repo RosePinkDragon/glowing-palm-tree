@@ -1,6 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { legacyPreferenceKey, preferenceKey, preferenceKeys, preferencesOff, readLegacyPreferences, readPreferences, requestConsent, storePreferences } from './preferences-model.ts';
+import { setImmediate } from 'node:timers/promises';
+import { createPerformanceCollector } from '@market/notifications/performance';
+import { legacyPreferenceKey, preferenceKey, preferenceKeys, preferencesOff, readLegacyPreferences, readPerformanceConsentRevision, readPreferences, requestConsent, storePreferences } from './preferences-model.ts';
 
 test('old usage consent applies to both providers and a saved split choice is independent', () => {
   for (const enabled of [false, true]) {
@@ -26,6 +28,64 @@ const memory = (initial: Record<string, string> = {}) => {
   } };
 };
 const legacy = legacyPreferenceKey('ammu-sammu', 'customer', 'fixture/user'), v2 = preferenceKey('ammu-sammu', 'customer', 'fixture/user');
+
+test('the saved performance revision is stable across unrelated writes and replaced on a new grant', async () => {
+  const { storage, records } = memory({ [v2]: '{"analytics":true}' });
+  const revisions = ['first grant', 'second grant', 'third grant'];
+  const generate = () => revisions.shift();
+  const current = () => readPerformanceConsentRevision(records.get(v2) ?? null);
+
+  assert.equal(current(), undefined, 'an older saved choice has no performance revision');
+  await storePreferences(storage, v2, undefined, undefined, legacy, generate);
+  assert.equal(current(), 'first grant');
+  await storePreferences(storage, v2, { push: true }, undefined, legacy, generate);
+  assert.equal(current(), 'first grant');
+  await storePreferences(storage, v2, { analytics: false }, undefined, legacy, generate);
+  assert.equal(current(), undefined);
+  await storePreferences(storage, v2, { analytics: true }, undefined, legacy, generate);
+  assert.equal(current(), 'second grant');
+  await storePreferences(storage, v2, { analytics: false }, () => false, legacy, generate);
+  await storePreferences(storage, v2, { analytics: true }, undefined, legacy, generate);
+  assert.equal(current(), 'third grant', 'a grant replaces the epoch even when its preceding OFF write was superseded');
+  assert.deepEqual(readPreferences(records.get(v2) ?? null), { analytics: true, crashReports: false, push: true });
+});
+
+for (const writeWithdrawal of [true, false]) {
+  test(`a new cross-tab grant invalidates a pending batch when the withdrawal write was ${writeWithdrawal ? 'saved' : 'superseded'}`, async t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const { storage, records } = memory();
+    const revisions = ['first grant', 'second grant'];
+    const save = (analytics: boolean, canWrite = () => true) =>
+      storePreferences(storage, v2, { analytics }, canWrite, legacy, () => revisions.shift());
+    const current = () => readPerformanceConsentRevision(records.get(v2) ?? null);
+    const sent: string[] = [];
+    const collector = createPerformanceCollector({ brand: 'ammu-sammu', audience: 'customer' }, {
+      now: () => 0,
+      readBrowser: () => ({ browserFamily: 'other', browserMajor: null }),
+      async send(body) { sent.push(body); return 204; },
+    });
+    await save(true);
+    const prior = current();
+    collector.setConsent(true, () => current() === prior);
+    collector.start('checkout_submit')();
+
+    await save(false, () => writeWithdrawal);
+    await save(true);
+    // The timer may fire while both storage events are still queued on this tab.
+    t.mock.timers.tick(60_000);
+    await setImmediate();
+    assert.deepEqual(sent, []);
+
+    const renewed = current();
+    collector.setConsent(true, () => current() === renewed);
+    collector.start('menu_load')();
+    t.mock.timers.tick(60_000);
+    await setImmediate();
+    assert.equal(sent.length, 1);
+    assert.deepEqual(JSON.parse(sent[0]).samples, [{ metric: 'menu_load', bucket: 0, count: 1 }]);
+    assert.doesNotMatch(sent[0], /grant/);
+  });
+}
 
 test('split preferences live under a versioned key and clean-up covers both keys', () => {
   assert.equal(legacy, 'market:preferences:ammu-sammu:customer:fixture%2Fuser');

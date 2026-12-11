@@ -13,26 +13,37 @@ export const preferenceKey = (business: Business, audience: string, userId: stri
 /** Every key that holds this account's preferences; withdrawal and clean-up paths must remove all of them. */
 export const preferenceKeys = (business: Business, audience: string, userId: string) => [preferenceKey(business, audience, userId), legacyPreferenceKey(business, audience, userId)];
 
-function parse(raw: string | null, deriveCrashReports: boolean): Preferences {
-  if (!raw) return preferencesOff;
+function parseRecord(raw: string | null): Record<string, unknown> | undefined {
+  if (!raw) return undefined;
   try {
-    const value = JSON.parse(raw);
-    if (!value || typeof value !== 'object' || Array.isArray(value)) return preferencesOff;
-    const analytics = value.analytics === true;
-    return {
-      analytics,
-      crashReports: deriveCrashReports && !Object.hasOwn(value, 'crashReports') ? analytics : value.crashReports === true,
-      push: value.push === true,
-    };
-  } catch {
-    return preferencesOff;
-  }
+    const value: unknown = JSON.parse(raw);
+    if (value && typeof value === 'object' && !Array.isArray(value)) return value as Record<string, unknown>;
+  } catch { /* Missing or invalid preferences are off. */ }
+}
+
+function parse(raw: string | null, deriveCrashReports: boolean): Preferences {
+  const value = parseRecord(raw);
+  if (!value) return preferencesOff;
+  const analytics = value.analytics === true;
+  return {
+    analytics,
+    crashReports: deriveCrashReports && !Object.hasOwn(value, 'crashReports') ? analytics : value.crashReports === true,
+    push: value.push === true,
+  };
 }
 
 /** A split-consent (v2) record. A missing crashReports value means off, never "follow analytics". */
 export const readPreferences = (raw: string | null): Preferences => parse(raw, false);
 /** The former combined record: its single choice applies to both providers. Used only for the one-time migration. */
 export const readLegacyPreferences = (raw: string | null): Preferences => parse(raw, true);
+
+/** Local-only revision that changes on a new grant. Never include this value in a collector request. */
+export function readPerformanceConsentRevision(raw: string | null): string | undefined {
+  const value = parseRecord(raw);
+  if (value?.analytics === true && typeof value.performanceConsentRevision === 'string' && value.performanceConsentRevision) {
+    return value.performanceConsentRevision;
+  }
+}
 
 type PreferenceStorage = {
   getItem(key: string): Promise<string | null>;
@@ -42,7 +53,8 @@ type PreferenceStorage = {
 const writes = new Map<string, Promise<Preferences>>();
 
 /** Update one stored record at a time, including on platforms without Web Locks. */
-export function storePreferences(storage: PreferenceStorage, key: string, changes?: Partial<Preferences>, canWrite = () => true, legacyKey?: string): Promise<Preferences> {
+export function storePreferences(storage: PreferenceStorage, key: string, changes?: Partial<Preferences>, canWrite = () => true,
+  legacyKey?: string, newPerformanceRevision?: () => string | undefined): Promise<Preferences> {
   const prior = writes.get(key) ?? Promise.resolve();
   const write = prior.catch(() => {}).then(async () => {
     const stored = await storage.getItem(key);
@@ -53,7 +65,10 @@ export function storePreferences(storage: PreferenceStorage, key: string, change
     if (!canWrite()) return current;
     const next = { ...current, ...changes };
     if (raw !== null || changes) {
-      const serialized = JSON.stringify(next);
+      // An explicit grant always starts a new epoch, even when it supersedes an OFF write still waiting on storage.
+      const previousRevision = changes?.analytics === true ? undefined : readPerformanceConsentRevision(stored);
+      const revision = next.analytics ? previousRevision ?? newPerformanceRevision?.() : undefined;
+      const serialized = JSON.stringify(revision ? { ...next, performanceConsentRevision: revision } : next);
       if (serialized !== stored) await storage.setItem(key, serialized);
     }
     return next;

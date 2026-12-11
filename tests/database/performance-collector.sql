@@ -104,4 +104,16 @@ select public.test_assert((select accepted = 12 from performance_private.rate_wi
 select public.test_assert((select count(*) = 3 from performance_private.rate_windows),
   'cleanup preserves current and previous window budgets');
 
+-- A web batch can combine multiple timing buckets in one request and count 100 operations.
+set local role service_role;
+select public.test_assert(public.record_performance_batch(repeat('e', 64), '{
+  "version":1,"brand":"kokani-dine-inn","audience":"customer","browserFamily":"safari","browserMajor":17,
+  "samples":[{"metric":"menu_load","bucket":0,"count":50},{"metric":"menu_load","bucket":4,"count":30},
+    {"metric":"checkout_submit","bucket":2,"count":20}]
+}'), 'the storage RPC accepts the browser histogram at the aggregate observation cap');
+reset role;
+select public.test_assert(
+  (select count(*) = 3 and sum(observations) = 100 from performance_private.daily_counts where brand = 'kokani-dine-inn'),
+  'one browser batch adds counts to three independent histogram buckets');
+
 rollback;
