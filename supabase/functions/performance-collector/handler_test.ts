@@ -112,6 +112,8 @@ Deno.test('fails closed without the trusted IP or secret and groups IPv6 address
     ['2001:db8::a:b:c:d', '2001:db8:0:0::/64'],
     ['2001:db8:0:1:abcd:ef01:1234:5678', '2001:db8:0:1::/64'],
     ['::ffff:192.0.2.12', clientIp],
+    ['::1', '0:0:0:0::/64'],
+    ['::', '0:0:0:0::/64'],
   ]) {
     assert.equal((await handle(post(valid, { ...headers, 'cf-connecting-ip': input }), async ip => {
       assert.equal(ip, canonical);

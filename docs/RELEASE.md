@@ -145,9 +145,9 @@ including user and order IDs, raw URLs, screen size, timezone and raw User-Agent
 
 The function admits up to 12 valid batches per IPv4 address or IPv6 /64 per
 fixed UTC 15-minute window. IPv4-mapped IPv6 addresses share the IPv4 budget.
-The wildcard CORS policy is deliberate. The endpoint is anonymous and accepts
-only the JSON content header from app and preview origins. Rate limiting also
-applies to callers outside a browser.
+CORS deliberately permits any origin for this anonymous endpoint. Preflight
+allows the `Content-Type` header, and POST bodies must be JSON. Rate limiting
+applies to browser and non-browser callers.
 
 Before enabling intake, verify on the hosted ingress that Cloudflare overwrites
 `cf-connecting-ip` and that no alternate route can bypass that ingress. The
@@ -183,6 +183,11 @@ where job.jobname = 'purge-performance-samples' and runs.status = 'succeeded'
 order by runs.end_time desc
 limit 1;
 ```
+
+If the query returns no rows, wait for the next `:53` run and re-run the check.
+To exercise cleanup immediately, run `select public.purge_performance_samples();`
+once, then re-run the check after the scheduled job. The cron history records the
+scheduled run separately.
 
 **Do not enable intake until `cron.job_run_details` shows a successful run of
 `purge-performance-samples`.** The job deletes details once their entire UTC

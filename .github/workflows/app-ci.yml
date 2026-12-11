@@ -2,10 +2,7 @@ name: App CI
 
 on:
   push:
-    branches:
-      - main
-      # Validate this replacement branch before the #339 PR opens.
-      - feature/monorepo-339-performance-collector-reviewed
+    branches: [main]
   pull_request:
   workflow_dispatch:
 
