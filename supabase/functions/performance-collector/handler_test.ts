@@ -59,10 +59,32 @@ Deno.test('invalid versions, unknown fields, identifiers and invalid buckets fai
 });
 
 Deno.test('limits batch rows and observations across rows, including exact limits', async () => {
-  const entries = Array.from({ length: 20 }, () => sample);
-  assert.equal((await handle(post({ ...valid, samples: entries }), async () => true)).status, 204);
-  for (const samples of [[], [...entries, { ...sample, count: 1 }], [{ ...sample, count: 100 }, sample]]) {
-    assert.equal((await handle(post({ ...valid, samples }), unexpected)).status, 400);
+  const rows = (length: number, count: number) => Array.from({ length }, () => ({ ...sample, count }));
+  const accepted = [
+    { label: 'both caps', batch: { ...valid, samples: rows(20, 5) } },
+    { label: 'observation cap across distinct metrics', batch: {
+      ...valid, brand: 'kokani-dine-inn', audience: 'admin',
+      samples: [{ ...sample, count: 87 }, { metric: 'checkout_submit', bucket: 4, count: 13 }],
+    } },
+  ];
+  for (const { label, batch } of accepted) {
+    const stored: unknown[] = [];
+    const response = await handle(post(batch), async (_, payload) => { stored.push(payload); return true; });
+    assert.equal(response.status, 204, label);
+    assert.deepEqual(stored, [batch], label);
+  }
+
+  const rejected = [
+    { label: 'empty batch', samples: [] },
+    { label: 'row cap only', samples: rows(21, 1) },
+    { label: 'observation cap only', samples: [{ ...sample, count: 99 }, { metric: 'checkout_submit', bucket: 4, count: 2 }] },
+  ];
+  for (const { label, samples } of rejected) {
+    let storageCalls = 0;
+    const response = await handle(post({ ...valid, samples }), async () => { storageCalls++; return true; });
+    assert.equal(storageCalls, 0, label);
+    assert.equal(response.status, 400, label);
+    assert.deepEqual(await response.json(), { error: 'invalid_batch' }, label);
   }
 });
 

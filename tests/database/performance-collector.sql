@@ -111,9 +111,17 @@ select public.test_assert(public.record_performance_batch(repeat('e', 64), '{
   "samples":[{"metric":"menu_load","bucket":0,"count":50},{"metric":"menu_load","bucket":4,"count":30},
     {"metric":"checkout_submit","bucket":2,"count":20}]
 }'), 'the storage RPC accepts the browser histogram at the aggregate observation cap');
+select public.test_assert(public.record_performance_batch(repeat('f', 64), '{
+  "version":1,"brand":"kokani-dine-inn","audience":"admin","browserFamily":"firefox","browserMajor":128,
+  "samples":[{"metric":"menu_load","bucket":0,"count":7},{"metric":"checkout_submit","bucket":4,"count":11}]
+}'), 'an admin batch can report a bucket also reported by customers');
 reset role;
 select public.test_assert(
-  (select count(*) = 3 and sum(observations) = 100 from performance_private.daily_counts where brand = 'kokani-dine-inn'),
-  'one browser batch adds counts to three independent histogram buckets');
+  (select jsonb_agg(jsonb_build_array(audience, metric, bucket, observations)
+                    order by audience collate "C", metric collate "C", bucket)
+   from performance_private.daily_counts where brand = 'kokani-dine-inn')
+  = '[["admin","checkout_submit",4,11],["admin","menu_load",0,7],
+      ["customer","checkout_submit",2,20],["customer","menu_load",0,50],["customer","menu_load",4,30]]'::jsonb,
+  'daily counts preserve each audience, metric, bucket and observation count');
 
 rollback;
