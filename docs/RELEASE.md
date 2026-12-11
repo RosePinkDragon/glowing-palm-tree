@@ -4,7 +4,7 @@ This repository does not create provider projects, configure credentials, or dep
 
 ## Web launch runbook (owner)
 
-This is the one ordered checklist for a web-only launch on your own Supabase project and Vercel. Work top to bottom; later steps depend on earlier ones. Agents never deploy, link a Supabase project or run `npm run supabase:config-push -- --db --project-ref <project-ref>`: you run the commands below from a trusted machine. Detail and rationale for each step is in the sections further down; native builds (EAS) are out of scope here. Anything marked **confirm in dashboard** is not defined by this repository.
+This is the ordered checklist for a web launch on your own Supabase project and Vercel. Work top to bottom; later steps depend on earlier ones. Agents never deploy, link a Supabase project or run `npm run supabase:config-push -- --db --project-ref <project-ref>`: you run the commands below from a trusted machine. See [Native release](#native-release) for the separate native launch. Anything marked **confirm in dashboard** is not defined by this repository.
 
 Before you start: the customer and owners' WhatsApp sign-in screens (#50 slices B and C) are on `main`; deploy from a `main` commit that includes them, because the apps cannot sign in without them.
 
@@ -569,7 +569,7 @@ Known limit: Supabase Auth's own `signInWithOtp` is public, so someone could req
 directly. It is bounded by CAPTCHA, the 30-second resend interval and the project SMS limit, and it never grants access
 (an owner session needs an admin membership), but it is not covered by the table above.
 
-## EAS native builds
+## Native release
 
 Native builds use a separate EAS project per target. The identifiers in `config/app-targets.json` are:
 
@@ -580,7 +580,19 @@ Native builds use a separate EAS project per target. The identifiers in `config/
 | `kokani-dine-inn-customer` | `com.rosepinkdragon.kokanidineinn.customer` |
 | `kokani-dine-inn-admin` | `com.rosepinkdragon.kokanidineinn.admin` |
 
-Create each EAS project and a matching GitHub environment. Add `EXPO_TOKEN` as an environment secret, that project's UUID as the `EAS_PROJECT_ID` environment variable, and `EXPO_OWNER` if needed. The manual workflow maps the ID to `EXPO_PUBLIC_EAS_PROJECT_ID`. Once provider settings and signing credentials are ready, run **Actions → Manual EAS Build**, choosing the app, platform and preview or production profile. No build or store submission starts automatically. Review signing, store metadata, and privacy separately.
+### Owner setup
+
+1. Set up Apple Developer, Google Play Console and Expo accounts. Reserve the identifiers above, create the store listings, and set up signing credentials in EAS. Keep platform credentials in the provider's credential store.
+2. Create and link a separate Expo project for each app. In GitHub, create the `release` environment with the owner as required reviewer, disable bypass and restrict deployments to the `main` branch. The dispatch actor cannot also approve when **Prevent self-review** is enabled.
+3. Set `EXPO_TOKEN` as a secret on `release`. Set the environment variable `EAS_PROJECT_ID` to a JSON object keyed by the app names above, with each app mapped to its own Expo project UUID. Set `EXPO_OWNER` on that environment if needed. The workflow passes the selected UUID as `EXPO_PUBLIC_EAS_PROJECT_ID`.
+4. After checking the reviewer and branch protections, set the repository variable `NATIVE_RELEASE_ENABLED=true`. The [owner checklist #295](https://github.com/RosePinkDragon/glowing-palm-tree/issues/295) tracks these steps and the first live build.
+
+### Build a release candidate
+
+- Use **Actions → Manual EAS Build**. The existing [manual-eas-build.yml](../.github/workflows/manual-eas-build.yml) is the build workflow. It has a manual dispatch trigger. Pick an app, Android, iOS or both, and profile `preview` for internal distribution or `production` for a store build. The profile names match the channels in each app's `eas.json`.
+- Start with `dry-run`. It checks the workspace, profile and native source fingerprint with no Expo network access or credentials. PR CI runs the same offline check with `bash .github/scripts/native-build-offline.sh verify-all` on its Linux runner. To pin a later request, copy the fingerprint from the dry-run on the same commit with the same app and platform selection into `expected_fingerprint`. A mismatch stops the request before the protected job.
+- To request an actual build, dispatch from `main` with mode `build` and approve the protected job. It checks out the exact dispatch commit. The profiles use EAS remote versioning with automatic build-number increments. Verify the build result and record the commit, app, platform, profile, fingerprint, store version and build number from the run and EAS.
+- Store submission and OTA publishing are subsequent slices of #309. Promote to production manually in the store. Release tags record successful releases from `main` after the owner-approved release steps.
 
 Register the four native identifiers with Firebase when native integration is implemented; native push currently requires additional provider integration, development builds, and APNs/FCM setup. Do not commit native provider files or private credentials. See [notification notes](../packages/notifications/README.md).
 

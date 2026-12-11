@@ -109,6 +109,16 @@ jobs:
       - name: Audit pinned npm dependencies
         run: node .github/scripts/dependency-audit.mjs
       - run: npm ci --no-audit
+      - name: Lint GitHub workflows
+        run: |
+          lint_dir=$(mktemp -d)
+          curl --fail --silent --show-error --location --retry 2 \
+            https://github.com/rhysd/actionlint/releases/download/v1.7.11/actionlint_1.7.11_linux_amd64.tar.gz -o "$lint_dir/actionlint.tar.gz"
+          echo "900919a84f2229bac68ca9cd4103ea297abc35e9689ebb842c6e34a3d1b01b0a  $lint_dir/actionlint.tar.gz" | sha256sum --check --status
+          tar -xzf "$lint_dir/actionlint.tar.gz" -C "$lint_dir" actionlint
+          "$lint_dir/actionlint" -color
+      - name: Verify native build choices and fingerprints offline
+        run: bash .github/scripts/native-build-offline.sh verify-all
       - name: Typecheck
         if: needs.changes.outputs.app == 'true'
         run: npm run typecheck
