@@ -10,14 +10,16 @@ The [#205 inventory](test-quality-baseline-205.md) established the suite-audit m
 | Docs/policy is read by a test | Strengthen | Ruleset and npm audit policies each route a policy-only PR to Node tests and static analysis. The two paths get independent, labeled assertions. See the audit-policy mutant below. |
 | A script-only change runs the Node tests and nothing else | Keep | Preflight files and the migration-policy configuration route to Node tests and static analysis without app, browser, function or database jobs. No substitute or targeted mutant. |
 | A database-only change runs only the database suites | Keep | Migration, database suite and seed paths route to PostGIS/RLS without app or function jobs. No substitute or targeted mutant. |
-| Function-only and browser-test-only changes stay narrow | Keep | Edge Function changes run their suites and static analysis. Browser journey changes run browser jobs. No substitute or targeted mutant. |
-| An app change runs the app and browser jobs | Keep | Each app, package, config, script, TypeScript config and shared fixture path enables app, browser and static analysis. No substitute or targeted mutant. |
+| Function-only changes include static analysis and browser-test-only changes stay narrow | Keep | Edge Function changes run their suites and static analysis. Browser journey changes run browser jobs. No substitute or targeted mutant. |
+| An app change runs the app and browser jobs but not the database or function jobs | Keep | Each app, package, config, script, TypeScript config and shared fixture path enables app, browser and static analysis. No substitute or targeted mutant. |
 | Mixed changes combine flags | Keep | Database and script work in the same PR both receive checks, alongside docs. No substitute or targeted mutant. |
 | A change to the classifier itself runs everything | Strengthen | Editing either classifier file requests every job. An unrelated policy script stays on the narrow route. Assert the complete routing result. See the missing database flag mutant below. |
 | Workflow, package and lockfile changes run everything | Strengthen | Each trigger enables every job. Only a workflow path sets `workflows`. The mixed docs case also checks that adding docs keeps the full route. See the lockfile mutant below. |
-| An unrecognised path is treated conservatively | Strengthen | An unknown path enables every job, both alone and alongside docs. Assert the complete routing result. See the missing database flag mutant below. |
+| An unrecognised path is not trusted to be safe | Strengthen | An unknown path enables every job, both alone and alongside docs. Assert the complete routing result. See the missing database flag mutant below. |
 | Pushes, manual runs and an empty or failed diff run everything | Strengthen | Non-PR events and the classifier's empty input use the full route. The workflow supplies empty input after a failed diff. Assert the complete routing result. See the missing database flag mutant below. |
 | A lockfile-only or audit-policy-only pull request routes to quality | Merge | The workflow/package/lockfile test checks `package-lock.json` alone and includes the `app` flag. The policy-docs test keeps the exact audit-policy-only route. See the links and runs below. |
+
+Five tests deliberately assert the complete full-route output, including the failed-diff CLI test added in slice 2. Adding a flag to the full route makes these tests fail until the expected `allJobs` object reflects the new contract.
 
 ## Targeted mutation results
 
@@ -25,9 +27,9 @@ Baseline `6d9c3fa5cc5e`, Node 24.22.3. Each selected test ran by itself on the o
 
 | Defect in the classifier | Original test result | Revised test result |
 | --- | --- | --- |
-| Ignore the root lockfile as a generated file | The standalone test failed because `app` was false. | The [workflow/package/lockfile test](../.github/scripts/ci-changes.test.mjs#L64) failed for `package-lock.json`. The actual route had `docs_only: true` and disabled the app and browser jobs. |
-| Treat the npm audit allowlist as ordinary documentation | The standalone test failed because the route was `docs_only`. | The [policy-only test](../.github/scripts/ci-changes.test.mjs#L27) failed for `docs/policy/npm-audit-allowlist.json`. It expected `scripts` and `static_analysis` and received `docs_only`. |
-| Leave `all` true but omit the PostGIS/RLS job flag from the full route | The classifier-edit and event-fallback tests passed. The workflow/package/lockfile and unknown-path tests failed. | The [classifier-edit](../.github/scripts/ci-changes.test.mjs#L57), [workflow/package/lockfile](../.github/scripts/ci-changes.test.mjs#L64), [unknown-path](../.github/scripts/ci-changes.test.mjs#L74) and [event-fallback](../.github/scripts/ci-changes.test.mjs#L79) tests each failed with `db: false` in the actual flags. |
+| Ignore the root lockfile as a generated file | The standalone test failed because `app` was false. | The [workflow/package/lockfile test](../.github/scripts/ci-changes.test.mjs#L107) failed for `package-lock.json`. The actual route had `docs_only: true` and disabled the app and browser jobs. |
+| Treat the npm audit allowlist as ordinary documentation | The standalone test failed because the route was `docs_only`. | The [policy-only test](../.github/scripts/ci-changes.test.mjs#L67) failed for `docs/policy/npm-audit-allowlist.json`. It expected `scripts` and `static_analysis` and received `docs_only`. |
+| Leave `all` true but omit the PostGIS/RLS job flag from the full route | The classifier-edit and event-fallback tests passed. The workflow/package/lockfile and unknown-path tests failed. | The [classifier-edit](../.github/scripts/ci-changes.test.mjs#L100), [workflow/package/lockfile](../.github/scripts/ci-changes.test.mjs#L107), [unknown-path](../.github/scripts/ci-changes.test.mjs#L117) and [event-fallback](../.github/scripts/ci-changes.test.mjs#L122) tests each failed with `db: false` in the actual flags. |
 
 To reproduce, copy `ci-changes.mjs` and `ci-changes.test.mjs` from `.github/scripts/` into the same temporary directory and run the focused suite there. Reset the classifier from the original copy before each variant.
 

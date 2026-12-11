@@ -1,5 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { classify } from './ci-changes.mjs';
 
 const on = flags => Object.entries(flags).filter(([name, value]) => value && name !== 'secrets').map(([name]) => name).sort();
@@ -16,6 +21,41 @@ const allJobs = {
   all: true,
 };
 const workflowJobs = { ...allJobs, workflows: true };
+const classifier = fileURLToPath(new URL('./ci-changes.mjs', import.meta.url));
+
+function diffFixture(t) {
+  const cwd = mkdtempSync(join(tmpdir(), 'ci-changes-test-'));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^GIT_/i.test(name)));
+  const git = (...args) => execFileSync('git', args, { cwd, env, encoding: 'utf8' }).trim();
+  git('init', '--quiet', '--template=');
+  git('config', 'user.name', 'CI test');
+  git('config', 'user.email', 'ci@example.invalid');
+  git('config', 'commit.gpgSign', 'false');
+
+  const commit = file => {
+    const path = join(cwd, file);
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, 'fixture\n');
+    git('add', '--', file);
+    git('commit', '--quiet', '-m', file);
+    return git('rev-parse', 'HEAD');
+  };
+
+  const publishedFlags = base => {
+    const output = join(cwd, 'github-output');
+    writeFileSync(output, '');
+    execFileSync(process.execPath, [classifier], {
+      cwd,
+      env: { ...env, GITHUB_EVENT_NAME: 'pull_request', BASE_SHA: base, GITHUB_OUTPUT: output, GITHUB_STEP_SUMMARY: '' },
+    });
+    return Object.fromEntries(readFileSync(output, 'utf8').trimEnd().split('\n').map(line => {
+      const separator = line.indexOf('=');
+      return [line.slice(0, separator), line.slice(separator + 1)];
+    }));
+  };
+  return { commit, publishedFlags };
+}
 
 test('docs-only changes still scan committed secrets', () => {
   const flags = classify(['docs/RELEASE.md', 'AGENTS.md', 'README.md', 'packages/notifications/README.md', '.agents/skills/team-lead/SKILL.md']);
@@ -31,12 +71,15 @@ test('docs/policy is read by a test, so it is not docs-only', () => {
 });
 
 test('a script-only change runs the Node tests and nothing else', () => {
-  assert.deepEqual(on(classify(['.github/scripts/pr-preflight.mjs', '.github/scripts/pr-preflight.test.mjs'])), ['scripts', 'static_analysis']);
-  assert.deepEqual(on(classify(['supabase/migration-policy.json'])), ['scripts', 'static_analysis']);
+  for (const file of ['.github/scripts/pr-preflight.mjs', '.github/scripts/pr-preflight.test.mjs', 'supabase/migration-policy.json']) {
+    assert.deepEqual(on(classify([file])), ['scripts', 'static_analysis'], file);
+  }
 });
 
 test('a database-only change runs only the database suites', () => {
-  assert.deepEqual(on(classify(['supabase/migrations/20261201000000_x.sql', 'tests/database/offers.sql', 'supabase/seed.sql'])), ['db']);
+  for (const file of ['supabase/migrations/20261201000000_x.sql', 'tests/database/offers.sql', 'supabase/seed.sql']) {
+    assert.deepEqual(on(classify([file])), ['db'], file);
+  }
 });
 
 test('function-only changes include static analysis and browser-test-only changes stay narrow', () => {
@@ -81,4 +124,34 @@ test('pushes, manual runs and an empty or failed diff run everything', () => {
     assert.deepEqual(classify(['docs/RELEASE.md'], { event }), workflowJobs, event);
   }
   assert.deepEqual(classify([]), workflowJobs, 'empty pull request diff');
+});
+
+test('the pull request publishes flags for every change since its supplied base', t => {
+  const { commit, publishedFlags } = diffFixture(t);
+  commit('docs/example.md');
+  const base = commit('supabase/functions/example/index.ts');
+  commit('supabase/seed.sql');
+  commit('docs/policy/npm-audit-allowlist.json');
+
+  assert.deepEqual(publishedFlags(base), {
+    secrets: 'true',
+    static_analysis: 'true',
+    app: 'false',
+    browser: 'false',
+    db: 'true',
+    functions: 'false',
+    scripts: 'true',
+    workflows: 'false',
+    docs_only: 'false',
+    all: 'false',
+  });
+});
+
+test('an unresolvable pull request base publishes full-run flags', t => {
+  const { commit, publishedFlags } = diffFixture(t);
+  commit('docs/example.md');
+  commit('docs/another.md');
+
+  const expected = Object.fromEntries(Object.entries(workflowJobs).map(([name, value]) => [name, String(value)]));
+  assert.deepEqual(publishedFlags('missing-base'), expected);
 });
