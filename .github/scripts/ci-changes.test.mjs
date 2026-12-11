@@ -26,7 +26,8 @@ const classifier = fileURLToPath(new URL('./ci-changes.mjs', import.meta.url));
 function diffFixture(t) {
   const cwd = mkdtempSync(join(tmpdir(), 'ci-changes-test-'));
   t.after(() => rmSync(cwd, { recursive: true, force: true }));
-  const git = (...args) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
+  const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^GIT_/i.test(name)));
+  const git = (...args) => execFileSync('git', args, { cwd, env, encoding: 'utf8' }).trim();
   git('init', '--quiet', '--template=');
   git('config', 'user.name', 'CI test');
   git('config', 'user.email', 'ci@example.invalid');
@@ -46,7 +47,7 @@ function diffFixture(t) {
     writeFileSync(output, '');
     execFileSync(process.execPath, [classifier], {
       cwd,
-      env: { ...process.env, GITHUB_EVENT_NAME: 'pull_request', BASE_SHA: base, GITHUB_OUTPUT: output, GITHUB_STEP_SUMMARY: '' },
+      env: { ...env, GITHUB_EVENT_NAME: 'pull_request', BASE_SHA: base, GITHUB_OUTPUT: output, GITHUB_STEP_SUMMARY: '' },
     });
     return Object.fromEntries(readFileSync(output, 'utf8').trimEnd().split('\n').map(line => {
       const separator = line.indexOf('=');
@@ -149,6 +150,7 @@ test('the pull request publishes flags for every change since its supplied base'
 test('an unresolvable pull request base publishes full-run flags', t => {
   const { commit, publishedFlags } = diffFixture(t);
   commit('docs/example.md');
+  commit('docs/another.md');
 
   const expected = Object.fromEntries(Object.entries(workflowJobs).map(([name, value]) => [name, String(value)]));
   assert.deepEqual(publishedFlags('missing-base'), expected);
