@@ -1,0 +1,106 @@
+name: Manual EAS Internal Submit
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: Verify offline or request a protected internal submission
+        required: true
+        type: choice
+        default: dry-run
+        options: [dry-run, submit]
+      app:
+        description: App target
+        required: true
+        type: choice
+        options:
+          - ammu-sammu-customer
+          - ammu-sammu-admin
+          - kokani-dine-inn-customer
+          - kokani-dine-inn-admin
+      platform:
+        description: Store destination
+        required: true
+        type: choice
+        options: [android, ios]
+      build_id:
+        description: Exact EAS UUID of the finished production-profile build
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Reject invalid live submission requests
+        env:
+          MODE: ${{ inputs.mode }}
+          RELEASE_ENABLED: ${{ vars.NATIVE_RELEASE_ENABLED }}
+        run: |
+          if [[ "$MODE" != dry-run ]]; then
+            if [[ "$GITHUB_REF" != refs/heads/main ]]; then
+              echo "Dispatch live native submissions from main." >&2
+              exit 1
+            fi
+            if [[ "$RELEASE_ENABLED" != true ]]; then
+              echo "Live native submissions require NATIVE_RELEASE_ENABLED=true." >&2
+              exit 1
+            fi
+          fi
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+      - name: Verify inputs and internal store destinations offline
+        env:
+          APP: ${{ inputs.app }}
+          PLATFORM: ${{ inputs.platform }}
+          BUILD_ID: ${{ inputs.build_id }}
+        run: bash .github/scripts/native-build-offline.sh verify-submit "$APP" "$PLATFORM" "$BUILD_ID"
+
+  submit:
+    needs: validate
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.mode == 'submit' && vars.NATIVE_RELEASE_ENABLED == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    environment: release
+    concurrency:
+      group: native-submit-${{ inputs.app }}-${{ inputs.platform }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            .github/tools/eas/package-lock.json
+      - run: npm ci --no-audit --ignore-scripts
+      - name: Install locked EAS CLI without release credentials
+        working-directory: .github/tools/eas
+        run: |
+          npm ci --no-audit --no-fund --ignore-scripts
+          npm ls eas-cli@27.9.0 --depth=0
+      - name: Send the approved build to internal testing
+        env:
+          APP: ${{ inputs.app }}
+          PLATFORM: ${{ inputs.platform }}
+          BUILD_ID: ${{ inputs.build_id }}
+          NATIVE_RELEASE_ENABLED: ${{ vars.NATIVE_RELEASE_ENABLED }}
+          EAS_PROJECT_ID: ${{ vars.EAS_PROJECT_ID }}
+          EXPO_OWNER: ${{ vars.EXPO_OWNER }}
+          ASC_APP_IDS: ${{ vars.ASC_APP_IDS }}
+          EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+        run: node .github/scripts/native-submit.mjs submit "$APP" "$PLATFORM" "$BUILD_ID"

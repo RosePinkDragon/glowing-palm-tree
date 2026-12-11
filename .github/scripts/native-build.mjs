@@ -1,7 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { createFingerprintAsync } from 'expo/fingerprint';
 
 const root = fileURLToPath(new URL('../..', import.meta.url));
 const readJson = path => JSON.parse(readFileSync(path, 'utf8'));
@@ -27,7 +26,7 @@ export function buildPlan(repo, app, platform, profile) {
   if (eas.cli?.appVersionSource !== 'remote' || config.autoIncrement !== true) {
     throw new Error('Native build profiles require EAS remote versioning and automatic build-number increments.');
   }
-  return { app, appDir, platform, profile, channel: config.channel, platforms: platform === 'all' ? platforms : [platform] };
+  return { app, appDir, identifier: targets[app].identifier, platform, profile, channel: config.channel, platforms: platform === 'all' ? platforms : [platform] };
 }
 
 export function releaseProjectId(repo, app, value) {
@@ -61,6 +60,7 @@ export function verifyFingerprintResult({ hash, sources }, expected) {
 }
 
 async function inspect(plan, expected) {
+  const { createFingerprintAsync } = await import('expo/fingerprint');
   const fingerprint = await createFingerprintAsync(plan.appDir, { platforms: plan.platforms });
   const hash = verifyFingerprintResult(fingerprint, expected);
   const { app, platform, profile, channel } = plan;

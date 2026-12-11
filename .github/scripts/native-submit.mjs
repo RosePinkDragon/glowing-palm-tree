@@ -1,0 +1,123 @@
+import { spawnSync } from 'node:child_process';
+import { readFileSync, writeFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { isDeepStrictEqual } from 'node:util';
+import { buildPlan, releaseProjectId } from './native-build.mjs';
+
+const root = fileURLToPath(new URL('../..', import.meta.url));
+const internalProfile = 'internal-testing';
+const platforms = ['android', 'ios'];
+const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
+const expectedProfile = {
+  android: { track: 'internal', releaseStatus: 'completed' },
+  ios: {},
+};
+
+export function submitPlan(repo, app, platform, buildId) {
+  if (!platforms.includes(platform)) throw new Error('Choose one submit platform, android or ios.');
+  if (!uuid.test(buildId ?? '')) throw new Error('Provide the exact EAS build UUID.');
+  const { appDir, identifier } = buildPlan(repo, app, platform, 'production');
+  if (typeof identifier !== 'string' || !identifier) throw new Error('App target is missing its store identifier.');
+  const { submit } = JSON.parse(readFileSync(join(appDir, 'eas.json'), 'utf8'));
+  if (!isDeepStrictEqual(submit?.[internalProfile], expectedProfile)) {
+    throw new Error('Expected the internal-testing profile for Play internal testing and TestFlight.');
+  }
+  return { app, appDir, identifier, platform, buildId: buildId.toLowerCase() };
+}
+
+function appStoreId(app, value) {
+  let apps;
+  try { apps = JSON.parse(value); } catch { throw new Error('ASC_APP_IDS must be a JSON object keyed by app.'); }
+  if (!apps || typeof apps !== 'object' || Array.isArray(apps) || !Object.hasOwn(apps, app)) {
+    throw new Error('ASC_APP_IDS must contain an App Store Connect app ID for the selected app.');
+  }
+  const ids = Object.values(apps);
+  if (!ids.every(id => typeof id === 'string' && /^[0-9]{1,30}$/.test(id))) {
+    throw new Error('Each App Store Connect app ID must be a string of digits.');
+  }
+  if (new Set(ids).size !== ids.length) throw new Error('Use a separate App Store Connect app ID per app.');
+  return apps[app];
+}
+
+function checkBuild(build, plan, projectId) {
+  if (typeof build?.id !== 'string' || build.id.toLowerCase() !== plan.buildId ||
+      typeof build.app?.id !== 'string' || build.app.id.toLowerCase() !== projectId.toLowerCase()) {
+    throw new Error('EAS build ID does not belong to the selected project.');
+  }
+  if (build.platform !== plan.platform.toUpperCase() || build.appIdentifier !== plan.identifier) {
+    throw new Error('EAS build does not match the selected app identifier and platform.');
+  }
+  if (build.status !== 'FINISHED' || build.buildProfile !== 'production' || build.distribution !== 'STORE' || build.isForIosSimulator === true) {
+    throw new Error('Use a finished production-profile store build for internal submission.');
+  }
+}
+
+function withAppStoreId(plan, ascAppId, submit) {
+  if (ascAppId === undefined) return submit();
+  const path = join(plan.appDir, 'eas.json');
+  const original = readFileSync(path, 'utf8');
+  const config = JSON.parse(original);
+  // The pinned EAS JSON resolver does not interpolate ascAppId.
+  config.submit[internalProfile].ios.ascAppId = ascAppId;
+  try {
+    writeFileSync(path, JSON.stringify(config) + '\n');
+    return submit();
+  } finally {
+    writeFileSync(path, original);
+  }
+}
+
+export function submitRelease(repo, plan, env, invoke) {
+  if (!env.EXPO_TOKEN) throw new Error('Configure EXPO_TOKEN in the protected release environment.');
+  const projectId = releaseProjectId(repo, plan.app, env.EAS_PROJECT_ID);
+  const ascAppId = plan.platform === 'ios' ? appStoreId(plan.app, env.ASC_APP_IDS) : undefined;
+  const cliEnv = { ...env, EXPO_PUBLIC_EAS_PROJECT_ID: projectId };
+  const options = { cwd: plan.appDir, env: cliEnv, encoding: 'utf8' };
+
+  const lookup = invoke(['build:view', plan.buildId, '--json'], options);
+  if (lookup.status !== 0) throw new Error('EAS build lookup failed. Check the selected build in EAS.');
+  let build;
+  try { build = JSON.parse(lookup.stdout); } catch { throw new Error('EAS build lookup did not return valid JSON.'); }
+  checkBuild(build, plan, projectId);
+
+  const args = ['submit', '--id', plan.buildId, '--platform', plan.platform,
+    '--profile', internalProfile, '--non-interactive', '--wait'];
+  if (plan.platform === 'ios') args.push('--no-auto-testflight-setup');
+  const result = withAppStoreId(plan, ascAppId, () => invoke(args, options));
+  if (result.status !== 0) throw new Error('EAS submission did not finish successfully. Check its status in EAS before retrying.');
+}
+
+function main(args) {
+  const [operation, app, platform, buildId] = args;
+  if (operation === 'verify-submit-all' && args.length === 1) {
+    const targets = JSON.parse(readFileSync(join(root, 'config/app-targets.json'), 'utf8'));
+    for (const target of Object.keys(targets)) {
+      for (const os of platforms) submitPlan(root, target, os, 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa');
+    }
+    console.log('All native apps have valid TestFlight and Play internal submit settings.');
+    return;
+  }
+  if (args.length === 4 && ['verify-submit', 'submit'].includes(operation)) {
+    const plan = submitPlan(root, app, platform, buildId);
+    const destination = platform === 'ios' ? 'TestFlight' : 'Play internal testing';
+    if (operation === 'verify-submit') {
+      console.log(JSON.stringify({ app, platform, buildId: plan.buildId, destination }));
+      return;
+    }
+    if (process.env.GITHUB_EVENT_NAME !== 'workflow_dispatch' || process.env.GITHUB_REF !== 'refs/heads/main' ||
+        process.env.NATIVE_RELEASE_ENABLED !== 'true') {
+      throw new Error('Live submission requires an enabled manual dispatch from main.');
+    }
+    const cli = join(root, '.github/tools/eas/node_modules/.bin/eas');
+    submitRelease(root, plan, process.env, (args, options) => spawnSync(cli, args, options));
+    console.log(`EAS submission completed for ${app} build ${plan.buildId} to ${destination}.`);
+    return;
+  }
+  throw new Error('Usage: native-submit.mjs verify-submit APP PLATFORM BUILD_ID, verify-submit-all, or submit APP PLATFORM BUILD_ID');
+}
+
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  try { main(process.argv.slice(2)); }
+  catch (error) { console.error(error.message); process.exitCode = 1; }
+}

@@ -119,6 +119,8 @@ jobs:
           "$lint_dir/actionlint" -color
       - name: Verify native build choices and fingerprints offline
         run: bash .github/scripts/native-build-offline.sh verify-all
+      - name: Verify native internal submit settings offline
+        run: bash .github/scripts/native-build-offline.sh verify-submit-all
       - name: Typecheck
         if: needs.changes.outputs.app == 'true'
         run: npm run typecheck
