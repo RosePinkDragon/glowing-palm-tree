@@ -16,6 +16,7 @@ import { AccessiblePanel, capturePanelFocus, restorePanelFocus } from './Accessi
 import { dishIsDirty } from './discard-model';
 import { useDiscardGuard } from './DiscardGuard';
 import { preparePhotoForUpload } from './photo-compress';
+import { PHOTO_INPUT_BYTES, PHOTO_INPUT_SIZE_ERROR, prepareNativePhoto, type validateNativePhoto } from './native-photo-compress';
 
 const message = (error: unknown) => error instanceof Error ? error.message : 'Please try again.';
 const focusById = (id: string) => { if (Platform.OS === 'web' && typeof document !== 'undefined') setTimeout(() => document.getElementById(id)?.focus(), 0); };
@@ -190,7 +191,7 @@ function MenuPhotoEditor({ item: currentItem, services, onSaved, onClose }: {
 }) {
   const { colors } = useMarketTheme();
   const [item] = useState(currentItem);
-  const [selected, setSelected] = useState<DocumentPickerAsset | null>(null);
+  const [selected, setSelected] = useState<(DocumentPickerAsset & { nativePhoto?: ReturnType<typeof validateNativePhoto> }) | null>(null);
   const [removing, setRemoving] = useState(false);
   const preview = removing ? undefined : selected?.uri ?? item.imageUrl;
   const [busy, setBusy] = useState(false);
@@ -206,17 +207,28 @@ function MenuPhotoEditor({ item: currentItem, services, onSaved, onClose }: {
   }, [selected]);
   const choose = async () => {
     if (active.current) return;
+    active.current = true;
     setError('');
     try {
       const result = await getDocumentAsync({ type: ['image/jpeg', 'image/png', 'image/webp'], multiple: false, copyToCacheDirectory: true, base64: false });
       if (result.canceled) return;
       const asset = result.assets[0];
-      if ((asset.size ?? asset.file?.size ?? 0) > 5 * 1024 * 1024) {
+      if ((asset.size ?? asset.file?.size ?? 0) > PHOTO_INPUT_BYTES) {
         if (Platform.OS === 'web' && asset.uri.startsWith('blob:')) URL.revokeObjectURL(asset.uri);
-        setError('Choose a photo up to 5 MB.'); return;
+        setError(PHOTO_INPUT_SIZE_ERROR); return;
       }
-      setSelected(asset); setRemoving(false); setBroken(false);
+      if (Platform.OS === 'web') setSelected(asset);
+      else {
+        try {
+          const { readNativePhoto } = await import('./native-photo-encoder');
+          // The preview decodes the file too, so validate it before assigning its URI.
+          const nativePhoto = await readNativePhoto(asset.uri);
+          setSelected({ ...asset, nativePhoto });
+        } catch (error) { setError(message(error)); return; }
+      }
+      setRemoving(false); setBroken(false);
     } catch { setError('The photo picker could not open. Please try again.'); }
+    finally { active.current = false; }
   };
   const save = async () => {
     if (active.current) return;
@@ -231,10 +243,13 @@ function MenuPhotoEditor({ item: currentItem, services, onSaved, onClose }: {
           // Large phone photos are shrunk on the device first (#310); a failed re-encode throws and nothing is uploaded.
           bytes = await preparePhotoForUpload(selected.file);
         } else {
-          const { File } = await import('expo-file-system');
-          bytes = await new File(selected.uri).arrayBuffer();
+          if (!selected.nativePhoto) throw new Error('Choose this photo again.');
+          bytes = await prepareNativePhoto(selected.nativePhoto, async () => {
+            const { loadNativePhoto } = await import('./native-photo-encoder');
+            return loadNativePhoto(selected.uri);
+          });
         }
-        if (!bytes.byteLength || bytes.byteLength > 5 * 1024 * 1024) throw new Error('Choose a photo up to 5 MB.');
+        if (!bytes.byteLength || bytes.byteLength > PHOTO_INPUT_BYTES) throw new Error(PHOTO_INPUT_SIZE_ERROR);
       }
       sent = true;
       const result = removing ? await services.removeMenuPhoto(item) : await services.uploadMenuPhoto(item, bytes!);
