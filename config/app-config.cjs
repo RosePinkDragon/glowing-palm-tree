@@ -51,7 +51,11 @@ function getAppConfig(appKey) {
       'android.permission.ACCESS_FINE_LOCATION',
     ];
   }
-  if (projectId) config.extra.eas = { projectId };
+  if (projectId) {
+    config.extra.eas = { projectId };
+    config.updates = { url: `https://u.expo.dev/${projectId}` };
+    config.runtimeVersion = { policy: 'fingerprint' };
+  }
   if (owner) config.owner = owner;
   if (basePath) config.experiments = { baseUrl: basePath };
   return config;

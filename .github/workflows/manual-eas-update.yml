@@ -1,0 +1,115 @@
+name: Manual EAS OTA Update
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: Verify offline or request a protected OTA publish
+        required: true
+        type: choice
+        default: dry-run
+        options: [dry-run, publish]
+      app:
+        description: App target
+        required: true
+        type: choice
+        options:
+          - ammu-sammu-customer
+          - ammu-sammu-admin
+          - kokani-dine-inn-customer
+          - kokani-dine-inn-admin
+      platform:
+        description: Native update platform
+        required: true
+        type: choice
+        options: [android, ios]
+      channel:
+        description: Existing EAS update channel
+        required: true
+        type: choice
+        options: [preview, production]
+      build_id:
+        description: Exact EAS UUID of the finished native build for this channel
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Reject invalid live OTA requests
+        env:
+          MODE: ${{ inputs.mode }}
+          RELEASE_ENABLED: ${{ vars.NATIVE_RELEASE_ENABLED }}
+        run: |
+          if [[ "$MODE" != dry-run ]]; then
+            if [[ "$GITHUB_REF" != refs/heads/main ]]; then
+              echo "Dispatch live OTA updates from main." >&2
+              exit 1
+            fi
+            if [[ "$RELEASE_ENABLED" != true ]]; then
+              echo "Live OTA updates require NATIVE_RELEASE_ENABLED=true." >&2
+              exit 1
+            fi
+          fi
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+      - run: npm ci --no-audit --ignore-scripts
+      - name: Verify OTA settings and the local runtime offline
+        env:
+          APP: ${{ inputs.app }}
+          PLATFORM: ${{ inputs.platform }}
+          CHANNEL: ${{ inputs.channel }}
+          BUILD_ID: ${{ inputs.build_id }}
+        run: bash .github/scripts/native-build-offline.sh verify-update "$APP" "$PLATFORM" "$CHANNEL" "$BUILD_ID"
+
+  publish:
+    needs: validate
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.mode == 'publish' && vars.NATIVE_RELEASE_ENABLED == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    environment: release
+    concurrency:
+      group: native-ota-${{ inputs.app }}-${{ inputs.channel }}-${{ inputs.platform }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            .github/tools/eas/package-lock.json
+      - run: npm ci --no-audit --ignore-scripts
+      - name: Install locked EAS CLI without release credentials
+        working-directory: .github/tools/eas
+        run: |
+          npm ci --no-audit --no-fund --ignore-scripts
+          npm ls eas-cli@27.9.0 --depth=0
+      - name: Publish the OTA update after fingerprint verification
+        env:
+          APP: ${{ inputs.app }}
+          PLATFORM: ${{ inputs.platform }}
+          CHANNEL: ${{ inputs.channel }}
+          BUILD_ID: ${{ inputs.build_id }}
+          NATIVE_RELEASE_ENABLED: ${{ vars.NATIVE_RELEASE_ENABLED }}
+          EAS_PROJECT_ID: ${{ vars.EAS_PROJECT_ID }}
+          EXPO_OWNER: ${{ vars.EXPO_OWNER }}
+          OTA_PUBLIC_CONFIG: ${{ vars.OTA_PUBLIC_CONFIG }}
+          EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+        run: node .github/scripts/native-ota.mjs publish "$APP" "$PLATFORM" "$CHANNEL" "$BUILD_ID"
