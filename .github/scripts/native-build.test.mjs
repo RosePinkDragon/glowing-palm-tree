@@ -13,6 +13,7 @@ const workflow = name => load(readFileSync(join(root, '.github/workflows', name)
 const native = workflow('manual-eas-build.yml');
 const ci = workflow('app-ci.yml');
 const submit = workflow('manual-eas-submit.yml');
+const ota = workflow('manual-eas-update.yml');
 const targets = Object.keys(JSON.parse(readFileSync(join(root, 'config/app-targets.json'), 'utf8')));
 
 const validEas = {
@@ -99,7 +100,7 @@ test('live build requests fail visibly when the ref, enable flag or fingerprint 
 });
 
 test('shell and github-script steps pass expressions through data and actions are pinned', () => {
-  for (const spec of [native, ci, submit]) {
+  for (const spec of [native, ci, submit, ota]) {
     for (const [id, job] of Object.entries(spec.jobs)) {
       const steps = job.steps ?? [];
       for (const step of steps) {
@@ -115,7 +116,7 @@ test('shell and github-script steps pass expressions through data and actions ar
 
 test('release and App CI jobs have no OIDC write access and build credentials stay off the job environment', () => {
   assert.deepEqual(native.jobs.build.env ?? {}, {}, 'credentials must be provided to the live step only');
-  for (const spec of [native, ci, submit]) {
+  for (const spec of [native, ci, submit, ota]) {
     for (const [id, { permissions }] of [[spec.name, spec], ...Object.entries(spec.jobs)]) {
       assert.notEqual(permissions, 'write-all', id);
       assert.notEqual(permissions?.['id-token'], 'write', id);
@@ -256,6 +257,8 @@ printf '%s\\n' "$@"
   for (const [script, ...args] of [
     ['native-build.mjs', 'verify', 'ammu-sammu-admin', 'ios', 'preview'],
     ['native-submit.mjs', 'verify-submit-all'],
+    ['native-ota.mjs', 'verify-update-all'],
+    ['native-ota.mjs', 'verify-update', 'ammu-sammu-admin', 'ios', 'preview', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'],
   ]) {
     const result = execFileSync('bash', ['.github/scripts/native-build-offline.sh', ...args], {
       cwd: root, encoding: 'utf8',

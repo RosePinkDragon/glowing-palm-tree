@@ -8,6 +8,7 @@ trap 'rm -rf "$offline_home"' EXIT
 script=.github/scripts/native-build.mjs
 case "${1:-}" in
   verify-submit|verify-submit-all) script=.github/scripts/native-submit.mjs ;;
+  verify-update|verify-update-all) script=.github/scripts/native-ota.mjs ;;
 esac
 
 # The GitHub-hosted runner has sudo. Run the check as the runner user in a
