@@ -1,4 +1,5 @@
 name: Manual EAS Build
+run-name: Native build | ${{ inputs.mode }} | ${{ inputs.app }} | ${{ inputs.platform }} | ${{ inputs.profile }}
 
 on:
   workflow_dispatch:

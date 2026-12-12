@@ -21,7 +21,7 @@ const ancestor = 'a'.repeat(40);
 const onMain = sha => sha === ancestor;
 
 function releaseFixture(t, app = targets[0], platform = 'ios') {
-  const plan = submitPlan(root, app, platform, buildId);
+  const plan = submitPlan(root, app, platform, buildId, ancestor);
   const appDir = mkdtempSync(join(tmpdir(), 'native-submit-build-'));
   t.after(() => rmSync(appDir, { recursive: true, force: true }));
   const original = readFileSync(join(plan.appDir, 'eas.json'), 'utf8');
@@ -42,13 +42,14 @@ function releaseFixture(t, app = targets[0], platform = 'ios') {
 
 test('only an approved main dispatch can start the internal submission job', () => {
   assert.deepEqual(Object.keys(workflowSubmit.on), ['workflow_dispatch']);
-  const { mode, platform, app, build_id, ...other } = workflowSubmit.on.workflow_dispatch.inputs;
+  const { mode, platform, app, build_id, release_commit, ...other } = workflowSubmit.on.workflow_dispatch.inputs;
   assert.deepEqual(other, {});
   assert.equal(mode.default, 'dry-run');
   assert.deepEqual(mode.options, ['dry-run', 'submit']);
   assert.deepEqual(platform.options, ['android', 'ios']);
   assert.deepEqual(app.options, targets);
   assert.equal(build_id.required, true);
+  assert.equal(release_commit.required, true);
   assert.deepEqual(workflowSubmit.permissions, { contents: 'read' });
   assert.deepEqual(Object.keys(workflowSubmit.jobs), ['validate', 'submit']);
   const { validate, submit } = workflowSubmit.jobs;
@@ -58,7 +59,7 @@ test('only an approved main dispatch can start the internal submission job', () 
   assert.deepEqual(validate.env ?? {}, {});
   assert.doesNotMatch(JSON.stringify(validate), /secrets\.|EXPO_TOKEN|\beas-cli\b/);
   assert.deepEqual(validate.steps.filter(step => step.run).slice(1).map(step => step.run), [
-    'bash .github/scripts/native-build-offline.sh verify-submit "$APP" "$PLATFORM" "$BUILD_ID"',
+    'bash .github/scripts/native-build-offline.sh verify-submit "$APP" "$PLATFORM" "$BUILD_ID" "$RELEASE_COMMIT"',
   ]);
   assert.deepEqual(submit.if.split(' && '), [
     "github.event_name == 'workflow_dispatch'",
@@ -80,9 +81,9 @@ test('only an approved main dispatch can start the internal submission job', () 
   assert.equal(submit.steps.filter(step => step.env?.EXPO_TOKEN).length, 1);
   assert.equal(command.env.EXPO_TOKEN, '${{ secrets.EXPO_TOKEN }}');
   assert.deepEqual(Object.keys(command.env).sort(), [
-    'APP', 'ASC_APP_IDS', 'BUILD_ID', 'EAS_PROJECT_ID', 'EXPO_OWNER', 'EXPO_TOKEN', 'NATIVE_RELEASE_ENABLED', 'PLATFORM',
+    'APP', 'ASC_APP_IDS', 'BUILD_ID', 'EAS_PROJECT_ID', 'EXPO_OWNER', 'EXPO_TOKEN', 'NATIVE_RELEASE_ENABLED', 'PLATFORM', 'RELEASE_COMMIT',
   ]);
-  assert.equal(command.run, 'node .github/scripts/native-submit.mjs submit "$APP" "$PLATFORM" "$BUILD_ID"');
+  assert.equal(command.run, 'node .github/scripts/native-submit.mjs submit "$APP" "$PLATFORM" "$BUILD_ID" "$RELEASE_COMMIT"');
   const rootInstall = submit.steps.find(step => step.run === 'npm ci --no-audit --ignore-scripts');
   const tools = submit.steps.find(step => step['working-directory'] === '.github/tools/eas');
   assert.ok(rootInstall);
@@ -114,14 +115,16 @@ test('a misconfigured live submit request fails instead of silently skipping', (
 test('submit plans require one platform, an explicit build ID and exact internal destinations', t => {
   for (const app of targets) {
     for (const platform of ['android', 'ios']) {
-      const plan = submitPlan(root, app, platform, buildId.toUpperCase());
+      const plan = submitPlan(root, app, platform, buildId.toUpperCase(), ancestor.toUpperCase());
       assert.equal(plan.buildId, buildId);
       assert.equal(plan.platform, platform);
+      assert.equal(plan.releaseCommit, ancestor);
     }
   }
-  assert.throws(() => submitPlan(root, targets[0], 'all', buildId), /one submit platform/);
-  assert.throws(() => submitPlan(root, targets[0], 'ios', '--latest'), /exact EAS build UUID/);
-  assert.throws(() => submitPlan(root, 'unknown', 'ios', buildId), /Unknown app/);
+  assert.throws(() => submitPlan(root, targets[0], 'all', buildId, ancestor), /one submit platform/);
+  assert.throws(() => submitPlan(root, targets[0], 'ios', '--latest', ancestor), /exact EAS build UUID/);
+  assert.throws(() => submitPlan(root, 'unknown', 'ios', buildId, ancestor), /Unknown app/);
+  assert.throws(() => submitPlan(root, targets[0], 'ios', buildId, 'fixture'), /full EAS build source SHA/);
   const temp = mkdtempSync(join(tmpdir(), 'native-submit-profile-'));
   t.after(() => rmSync(temp, { recursive: true, force: true }));
   const appDir = join(temp, 'apps', 'fixture');
@@ -138,7 +141,7 @@ test('submit plans require one platform, an explicit build ID and exact internal
   ]) {
     eas.submit['internal-testing'] = { android: { track: 'internal', releaseStatus: 'completed' }, ios: {}, ...mutation };
     writeFileSync(join(appDir, 'eas.json'), JSON.stringify(eas));
-    assert.throws(() => submitPlan(temp, 'fixture', 'android', buildId), /Expected the internal-testing profile/);
+    assert.throws(() => submitPlan(temp, 'fixture', 'android', buildId, ancestor), /Expected the internal-testing profile/);
   }
 });
 
@@ -285,7 +288,7 @@ fi
   function invoke(overrides = {}, returnedCommit = previous) {
     writeFileSync(lookup, JSON.stringify({ ...build, gitCommitHash: returnedCommit }));
     writeFileSync(calls, '');
-    const result = spawnSync(process.execPath, ['.github/scripts/native-submit.mjs', 'submit', app, 'android', buildId], {
+    const result = spawnSync(process.execPath, ['.github/scripts/native-submit.mjs', 'submit', app, 'android', buildId, previous], {
       cwd: dir, encoding: 'utf8',
       env: { ...safeEnv, GITHUB_EVENT_NAME: 'workflow_dispatch', GITHUB_REF: 'refs/heads/main', GITHUB_SHA: main,
         NATIVE_RELEASE_ENABLED: 'true', EXPO_TOKEN: token, EAS_PROJECT_ID: JSON.stringify({ [app]: projectId }),
@@ -293,7 +296,7 @@ fi
     });
     return { ...result, calls: readFileSync(calls, 'utf8') };
   }
-  return { invoke, token, offMain };
+  return { invoke, token, offMain, main };
 }
 
 test('the submit entry point refuses each invalid live gate before running the CLI', t => {
@@ -307,11 +310,15 @@ test('the submit entry point refuses each invalid live gate before running the C
 });
 
 test('the real submit entry point requires main ancestry and bounds diagnostics without exposing the token', t => {
-  const { invoke, token, offMain } = cliFixture(t);
+  const { invoke, token, offMain, main } = cliFixture(t);
   const unmerged = invoke({}, offMain);
   assert.equal(unmerged.status, 1);
   assert.match(unmerged.stderr, /ancestor of the approved main commit/);
   assert.equal(unmerged.calls, 'build:view\n');
+  const differentBuild = invoke({}, main);
+  assert.equal(differentBuild.status, 1);
+  assert.match(differentBuild.stderr, /differs from the supplied release commit/);
+  assert.equal(differentBuild.calls, 'build:view\n');
   for (const ok of [true, false]) {
     const result = invoke({ FIXTURE_SUBMIT_OK: String(ok) });
     assert.equal(result.status, ok ? 0 : 1);

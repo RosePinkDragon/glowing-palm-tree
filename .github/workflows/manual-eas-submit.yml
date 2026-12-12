@@ -1,4 +1,5 @@
 name: Manual EAS Internal Submit
+run-name: Native submit | ${{ inputs.mode }} | ${{ inputs.app }} | ${{ inputs.platform }} | ${{ inputs.release_commit }} | ${{ inputs.build_id }}
 
 on:
   workflow_dispatch:
@@ -25,6 +26,10 @@ on:
         options: [android, ios]
       build_id:
         description: Exact EAS UUID of the finished production-profile build
+        required: true
+        type: string
+      release_commit:
+        description: Full source SHA recorded on that EAS build
         required: true
         type: string
 
@@ -64,7 +69,8 @@ jobs:
           APP: ${{ inputs.app }}
           PLATFORM: ${{ inputs.platform }}
           BUILD_ID: ${{ inputs.build_id }}
-        run: bash .github/scripts/native-build-offline.sh verify-submit "$APP" "$PLATFORM" "$BUILD_ID"
+          RELEASE_COMMIT: ${{ inputs.release_commit }}
+        run: bash .github/scripts/native-build-offline.sh verify-submit "$APP" "$PLATFORM" "$BUILD_ID" "$RELEASE_COMMIT"
 
   submit:
     needs: validate
@@ -99,9 +105,10 @@ jobs:
           APP: ${{ inputs.app }}
           PLATFORM: ${{ inputs.platform }}
           BUILD_ID: ${{ inputs.build_id }}
+          RELEASE_COMMIT: ${{ inputs.release_commit }}
           NATIVE_RELEASE_ENABLED: ${{ vars.NATIVE_RELEASE_ENABLED }}
           EAS_PROJECT_ID: ${{ vars.EAS_PROJECT_ID }}
           EXPO_OWNER: ${{ vars.EXPO_OWNER }}
           ASC_APP_IDS: ${{ vars.ASC_APP_IDS }}
           EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
-        run: node .github/scripts/native-submit.mjs submit "$APP" "$PLATFORM" "$BUILD_ID"
+        run: node .github/scripts/native-submit.mjs submit "$APP" "$PLATFORM" "$BUILD_ID" "$RELEASE_COMMIT"
