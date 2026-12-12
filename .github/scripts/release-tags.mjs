@@ -109,6 +109,23 @@ export async function verifyAppRelease(request, api) {
   return { workflow, run: request.sourceRun, attempt: run.run_attempt, releasedAt: finished.completed_at, ...(extra ? { easBuild: extra } : {}) };
 }
 
+async function rejectRecordedRun(refs, run, api) {
+  // Review past dates too: a rerun keeps its ID even if its completion date changes.
+  for (let start = 0; start < refs.length; start += 8) {
+    const annotations = await Promise.all(refs.slice(start, start + 8).map(async ref => {
+      if (ref.object?.type !== 'tag' || !sha.test(ref.object.sha ?? '')) throw new Error('Could not verify an existing app release annotation.');
+      const { message } = await api('/git/tags/' + ref.object.sha);
+      let record;
+      try { record = JSON.parse(message); } catch { throw new Error('Could not read an existing app release annotation.'); }
+      if (record?.tag !== ref.ref.slice('refs/tags/'.length) || !runId.test(record.evidence?.run ?? '')) {
+        throw new Error('Could not verify an existing app release annotation.');
+      }
+      return String(record.evidence.run);
+    }));
+    if (annotations.includes(run)) throw new Error('This source run already has an app release tag.');
+  }
+}
+
 export async function recordRelease(request, { api, now, checkCommit, hasFile }) {
   if (!checkCommit(request.commit)) throw new Error('The release commit must be on the approved main history.');
   let evidence;
@@ -123,15 +140,18 @@ export async function recordRelease(request, { api, now, checkCommit, hasFile })
   const released = releaseTime(evidence.releasedAt ?? request.record.appliedAt);
   if (released > now) throw new Error('A release cannot be recorded before it happens.');
   const date = releaseDate(released);
-  const prefix = tagPrefix(request.environment, request.scope, date);
-  const refs = await api('/git/matching-refs/tags/' + prefix + '.');
-  if (!Array.isArray(refs) || !refs.every(value => typeof value?.ref === 'string' && value.ref.startsWith('refs/tags/'))) {
+  const datePrefix = tagPrefix(request.environment, request.scope, date);
+  const prefix = request.sourceRun ? datePrefix.slice(0, -date.length) : datePrefix + '.';
+  const refs = await api('/git/matching-refs/tags/' + prefix);
+  if (!Array.isArray(refs) || !refs.every(value => typeof value?.ref === 'string' && value.ref.startsWith('refs/tags/' + prefix))) {
     throw new Error('Could not verify existing release tags.');
   }
+  if (request.sourceRun) await rejectRecordedRun(refs, request.sourceRun, api);
   const tag = nextTag(request.environment, request.scope, date, refs.map(value => value.ref.slice('refs/tags/'.length)));
   const { sha: objectId } = await api('/git/tags', {
     tag, object: request.commit, type: 'commit',
-    message: JSON.stringify({ tag, commit: request.commit, evidence, release: request.record }, null, 2),
+    message: JSON.stringify({ tag, commit: request.commit, evidence,
+      ...(request.sourceRun ? { ownerReported: request.record } : { release: request.record }) }, null, 2),
   });
   if (!sha.test(objectId ?? '')) throw new Error('GitHub did not return an annotated tag object.');
   // Creating a ref is atomic. A conflicting ref fails even if it points at the same object.
@@ -142,13 +162,16 @@ export async function recordRelease(request, { api, now, checkCommit, hasFile })
 function githubApi(repository, token) {
   if (!/^[a-z0-9_.-]+\/[a-z0-9_.-]+$/i.test(repository ?? '') || !token) throw new Error('Missing GitHub Actions repository credentials.');
   return async (path, body) => {
-    const response = await fetch(`https://api.github.com/repos/${repository}${path}`, {
-      method: body ? 'POST' : 'GET',
-      headers: { Authorization: 'Bearer ' + token, Accept: 'application/vnd.github+json', 'Content-Type': 'application/json' },
-      body: body && JSON.stringify(body), signal: AbortSignal.timeout(20_000), redirect: 'error',
-    });
+    let response;
+    try {
+      response = await fetch(`https://api.github.com/repos/${repository}${path}`, {
+        method: body ? 'POST' : 'GET',
+        headers: { Authorization: 'Bearer ' + token, Accept: 'application/vnd.github+json', 'Content-Type': 'application/json' },
+        body: body && JSON.stringify(body), signal: AbortSignal.timeout(20_000), redirect: 'error',
+      });
+    } catch { throw new Error('GitHub request did not complete. Check existing tags before retrying.'); }
     if (!response.ok) throw new Error(`GitHub returned HTTP ${response.status}. Check existing tags before retrying.`);
-    return response.json();
+    try { return await response.json(); } catch { throw new Error('GitHub returned an unreadable response. Check existing tags before retrying.'); }
   };
 }
 
