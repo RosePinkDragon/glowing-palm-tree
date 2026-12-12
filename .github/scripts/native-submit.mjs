@@ -15,16 +15,17 @@ const expectedProfile = {
   ios: {},
 };
 
-export function submitPlan(repo, app, platform, buildId) {
+export function submitPlan(repo, app, platform, buildId, releaseCommit) {
   if (!platforms.includes(platform)) throw new Error('Choose one submit platform, android or ios.');
   if (!uuid.test(buildId ?? '')) throw new Error('Provide the exact EAS build UUID.');
+  if (!commitSha.test(releaseCommit ?? '')) throw new Error('Provide the full EAS build source SHA.');
   const { appDir, identifier } = buildPlan(repo, app, platform, 'production');
   if (typeof identifier !== 'string' || !identifier) throw new Error('App target is missing its store identifier.');
   const { submit } = JSON.parse(readFileSync(join(appDir, 'eas.json'), 'utf8'));
   if (!isDeepStrictEqual(submit?.[internalProfile], expectedProfile)) {
     throw new Error('Expected the internal-testing profile for Play internal testing and TestFlight.');
   }
-  return { app, appDir, identifier, platform, buildId: buildId.toLowerCase() };
+  return { app, appDir, identifier, platform, buildId: buildId.toLowerCase(), releaseCommit: releaseCommit.toLowerCase() };
 }
 
 function appStoreId(app, value) {
@@ -55,6 +56,7 @@ function checkBuild(build, plan, projectId, isOnMain) {
   if (typeof build.gitCommitHash !== 'string' || !commitSha.test(build.gitCommitHash) || !isOnMain(build.gitCommitHash)) {
     throw new Error('The selected build commit must be an ancestor of the approved main commit.');
   }
+  if (build.gitCommitHash.toLowerCase() !== plan.releaseCommit) throw new Error('The EAS build commit differs from the supplied release commit.');
 }
 
 export function isMainAncestor(repo, commit, main) {
@@ -126,17 +128,17 @@ export function submitRelease(repo, plan, env, invoke, isOnMain) {
 }
 
 function main(args) {
-  const [operation, app, platform, buildId] = args;
+  const [operation, app, platform, buildId, releaseCommit] = args;
   if (operation === 'verify-submit-all' && args.length === 1) {
     const targets = JSON.parse(readFileSync(join(root, 'config/app-targets.json'), 'utf8'));
     for (const target of Object.keys(targets)) {
-      for (const os of platforms) submitPlan(root, target, os, 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa');
+      for (const os of platforms) submitPlan(root, target, os, 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', 'a'.repeat(40));
     }
     console.log('All native apps have valid TestFlight and Play internal submit settings.');
     return;
   }
-  if (args.length === 4 && ['verify-submit', 'submit'].includes(operation)) {
-    const plan = submitPlan(root, app, platform, buildId);
+  if (args.length === 5 && ['verify-submit', 'submit'].includes(operation)) {
+    const plan = submitPlan(root, app, platform, buildId, releaseCommit);
     const destination = platform === 'ios' ? 'TestFlight' : 'Play internal testing';
     if (operation === 'verify-submit') {
       console.log(JSON.stringify({ app, platform, buildId: plan.buildId, destination }));
@@ -150,7 +152,7 @@ function main(args) {
     console.log(`EAS submission completed for ${app} build ${plan.buildId} to ${destination}.`);
     return;
   }
-  throw new Error('Usage: native-submit.mjs verify-submit APP PLATFORM BUILD_ID, verify-submit-all, or submit APP PLATFORM BUILD_ID');
+  throw new Error('Usage: native-submit.mjs verify-submit APP PLATFORM BUILD_ID RELEASE_COMMIT, verify-submit-all, or submit APP PLATFORM BUILD_ID RELEASE_COMMIT');
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

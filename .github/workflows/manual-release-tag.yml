@@ -1,0 +1,106 @@
+name: Manual Release Tag
+run-name: Record ${{ inputs.environment }} release for ${{ inputs.app }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: Validate inputs offline or create a protected release tag
+        required: true
+        type: choice
+        default: dry-run
+        options: [dry-run, tag]
+      environment:
+        description: Release destination
+        required: true
+        type: choice
+        options: [staging, prod]
+      app:
+        description: Released app or backend
+        required: true
+        type: choice
+        options: [ammu-sammu-customer, ammu-sammu-admin, kokani-dine-inn-customer, kokani-dine-inn-admin, backend]
+      commit:
+        description: Full source SHA of the completed release
+        required: true
+        type: string
+      source_run:
+        description: Successful live EAS workflow run ID for an app release
+        type: string
+      details:
+        description: JSON with per-platform EAS versions and builds, or backend migrations and functions
+        required: true
+        type: string
+      confirm_success:
+        description: Confirm the release succeeded and the record matches what shipped
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+env:
+  RELEASE_ENVIRONMENT: ${{ inputs.environment }}
+  APP: ${{ inputs.app }}
+  RELEASE_COMMIT: ${{ inputs.commit }}
+  SOURCE_RUN: ${{ inputs.source_run }}
+  RELEASE_DETAILS: ${{ inputs.details }}
+
+jobs:
+  validate:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Reject an unconfirmed live tag request
+        env:
+          MODE: ${{ inputs.mode }}
+          NATIVE_RELEASE_ENABLED: ${{ vars.NATIVE_RELEASE_ENABLED }}
+          CONFIRM_SUCCESS: ${{ inputs.confirm_success }}
+        run: |
+          if [[ "$MODE" != dry-run ]]; then
+            if [[ "$MODE" != tag || "$GITHUB_REF" != refs/heads/main || "$NATIVE_RELEASE_ENABLED" != true || "$CONFIRM_SUCCESS" != true ]]; then
+              echo "Tag creation requires an enabled main dispatch and owner confirmation." >&2
+              exit 1
+            fi
+          fi
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+      - name: Validate the release record offline
+        env:
+          MODE: dry-run
+        run: node .github/scripts/release-tags.mjs
+
+  tag:
+    needs: validate
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.mode == 'tag' && vars.NATIVE_RELEASE_ENABLED == 'true' && inputs.confirm_success == true
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: release
+    permissions:
+      actions: read
+      contents: write
+    concurrency:
+      group: release-tags
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+      - name: Record the approved release
+        env:
+          MODE: ${{ inputs.mode }}
+          NATIVE_RELEASE_ENABLED: ${{ vars.NATIVE_RELEASE_ENABLED }}
+          CONFIRM_SUCCESS: ${{ inputs.confirm_success }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node .github/scripts/release-tags.mjs

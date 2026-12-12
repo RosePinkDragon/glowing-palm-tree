@@ -1,4 +1,5 @@
 name: Manual EAS OTA Update
+run-name: Native OTA | ${{ inputs.mode }} | ${{ inputs.app }} | ${{ inputs.platform }} | ${{ inputs.channel }}
 
 on:
   workflow_dispatch:
