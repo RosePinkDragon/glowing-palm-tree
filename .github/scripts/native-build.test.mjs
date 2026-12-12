@@ -133,6 +133,7 @@ test('the cloud command requires an explicit main dispatch, a successful validat
     "vars.NATIVE_RELEASE_ENABLED == 'true'",
   ]);
   assert.equal(build.environment, 'release');
+  assert.equal((JSON.stringify(native).match(/\bsecrets\./g) ?? []).length, 1);
   assert.ok(build.steps.some(step => step.run === 'npm ci --no-audit --ignore-scripts' && step['working-directory'] === undefined));
   for (const { steps } of Object.values(native.jobs)) {
     const checkout = steps.find(step => step.uses?.startsWith('actions/checkout@'));

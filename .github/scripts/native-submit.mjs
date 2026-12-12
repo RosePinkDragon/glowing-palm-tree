@@ -9,6 +9,7 @@ const root = fileURLToPath(new URL('../..', import.meta.url));
 const internalProfile = 'internal-testing';
 const platforms = ['android', 'ios'];
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
+const commitSha = /^[a-f0-9]{40}$/i;
 const expectedProfile = {
   android: { track: 'internal', releaseStatus: 'completed' },
   ios: {},
@@ -40,7 +41,7 @@ function appStoreId(app, value) {
   return apps[app];
 }
 
-function checkBuild(build, plan, projectId) {
+function checkBuild(build, plan, projectId, isOnMain) {
   if (typeof build?.id !== 'string' || build.id.toLowerCase() !== plan.buildId ||
       typeof build.app?.id !== 'string' || build.app.id.toLowerCase() !== projectId.toLowerCase()) {
     throw new Error('EAS build ID does not belong to the selected project.');
@@ -51,6 +52,40 @@ function checkBuild(build, plan, projectId) {
   if (build.status !== 'FINISHED' || build.buildProfile !== 'production' || build.distribution !== 'STORE' || build.isForIosSimulator === true) {
     throw new Error('Use a finished production-profile store build for internal submission.');
   }
+  if (typeof build.gitCommitHash !== 'string' || !commitSha.test(build.gitCommitHash) || !isOnMain(build.gitCommitHash)) {
+    throw new Error('The selected build commit must be an ancestor of the approved main commit.');
+  }
+}
+
+export function isMainAncestor(repo, commit, main) {
+  if (![commit, main].every(sha => typeof sha === 'string' && commitSha.test(sha))) return false;
+  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^GIT_/i.test(key)));
+  const result = spawnSync('git', ['--no-replace-objects', 'merge-base', '--is-ancestor', commit, main], {
+    cwd: repo, env, stdio: 'ignore', timeout: 10_000,
+  });
+  return result.status === 0;
+}
+
+export function createEasInvoker(repo) {
+  const cli = join(repo, '.github/tools/eas/node_modules/.bin/eas');
+  return (args, options) => spawnSync(cli, args, {
+    ...options,
+    stdio: ['ignore', 'pipe', 'pipe'],
+    maxBuffer: 8 * 1024 * 1024,
+    timeout: args[0] === 'build:view' ? 60_000 : 50 * 60_000,
+    killSignal: 'SIGKILL',
+  });
+}
+
+export function describeEasFailure(result, token) {
+  const reason = result.error?.code ?? result.signal ?? `exit ${result.status}`;
+  const detail = String(result.stderr ?? '')
+    .replaceAll(token, '[redacted]')
+    .replaceAll(encodeURIComponent(token), '[redacted]')
+    .replace(/https?:\/\/\S+/gi, '[URL]')
+    .replace(/[\x00-\x20\x7f-\x9f]+/g, ' ')
+    .trim().slice(-400);
+  return `(${reason})${detail ? ' ' + detail : ''}`;
 }
 
 function withAppStoreId(plan, ascAppId, submit) {
@@ -68,7 +103,7 @@ function withAppStoreId(plan, ascAppId, submit) {
   }
 }
 
-export function submitRelease(repo, plan, env, invoke) {
+export function submitRelease(repo, plan, env, invoke, isOnMain) {
   if (!env.EXPO_TOKEN) throw new Error('Configure EXPO_TOKEN in the protected release environment.');
   const projectId = releaseProjectId(repo, plan.app, env.EAS_PROJECT_ID);
   const ascAppId = plan.platform === 'ios' ? appStoreId(plan.app, env.ASC_APP_IDS) : undefined;
@@ -76,16 +111,18 @@ export function submitRelease(repo, plan, env, invoke) {
   const options = { cwd: plan.appDir, env: cliEnv, encoding: 'utf8' };
 
   const lookup = invoke(['build:view', plan.buildId, '--json'], options);
-  if (lookup.status !== 0) throw new Error('EAS build lookup failed. Check the selected build in EAS.');
+  if (lookup.status !== 0) throw new Error(`EAS build lookup failed. ${describeEasFailure(lookup, env.EXPO_TOKEN)}`);
   let build;
   try { build = JSON.parse(lookup.stdout); } catch { throw new Error('EAS build lookup did not return valid JSON.'); }
-  checkBuild(build, plan, projectId);
+  checkBuild(build, plan, projectId, isOnMain);
 
   const args = ['submit', '--id', plan.buildId, '--platform', plan.platform,
     '--profile', internalProfile, '--non-interactive', '--wait'];
   if (plan.platform === 'ios') args.push('--no-auto-testflight-setup');
   const result = withAppStoreId(plan, ascAppId, () => invoke(args, options));
-  if (result.status !== 0) throw new Error('EAS submission did not finish successfully. Check its status in EAS before retrying.');
+  if (result.status !== 0) {
+    throw new Error(`EAS submission did not finish successfully. Check its status in EAS before retrying. ${describeEasFailure(result, env.EXPO_TOKEN)}`);
+  }
 }
 
 function main(args) {
@@ -109,8 +146,7 @@ function main(args) {
         process.env.NATIVE_RELEASE_ENABLED !== 'true') {
       throw new Error('Live submission requires an enabled manual dispatch from main.');
     }
-    const cli = join(root, '.github/tools/eas/node_modules/.bin/eas');
-    submitRelease(root, plan, process.env, (args, options) => spawnSync(cli, args, options));
+    submitRelease(root, plan, process.env, createEasInvoker(root), commit => isMainAncestor(root, commit, process.env.GITHUB_SHA));
     console.log(`EAS submission completed for ${app} build ${plan.buildId} to ${destination}.`);
     return;
   }
