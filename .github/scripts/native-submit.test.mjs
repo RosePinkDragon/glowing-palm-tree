@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import childProcess, { spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { load } from 'js-yaml';
-import { submitPlan, submitRelease } from './native-submit.mjs';
+import { createEasInvoker, describeEasFailure, submitPlan, submitRelease } from './native-submit.mjs';
 
 const root = fileURLToPath(new URL('../..', import.meta.url));
 const readJson = path => JSON.parse(readFileSync(join(root, path), 'utf8'));
@@ -203,6 +204,38 @@ test('setup, lookup and submission failures are explicit and upstream output sta
     : { status: 1, stderr: env.EXPO_TOKEN }, onMain), error =>
     /submission did not finish/.test(error.message) && !error.message.includes(env.EXPO_TOKEN));
   assert.equal(readFileSync(join(plan.appDir, 'eas.json'), 'utf8'), original);
+});
+
+test('EAS failure details redact raw and encoded tokens and URLs and keep at most 400 characters', () => {
+  const token = 'fixture+/token?';
+  const reason = '(exit 1) ';
+  const knownTail = 'provider detail';
+  const reply = describeEasFailure({ status: 1, stderr:
+    `old output ${'a'.repeat(420)}\n${token}\n${encodeURIComponent(token)} https://fixture.example.test/private ${knownTail}` }, token);
+  assert.ok(reply.startsWith(reason));
+  assert.ok(!reply.includes('old output'));
+  assert.equal(reply.slice(reason.length).length, 400);
+  assert.ok(reply.endsWith(`[redacted] [redacted] [URL] ${knownTail}`));
+});
+
+test('the pinned EAS invoker captures output and sets command-specific limits', t => {
+  const result = { status: 0 };
+  const spawn = t.mock.method(childProcess, 'spawnSync', () => result);
+  syncBuiltinESMExports();
+  try {
+    const invoke = createEasInvoker(root);
+    for (const [command, timeout] of [['build:view', 60_000], ['submit', 50 * 60_000], ['update', 50 * 60_000]]) {
+      const args = [command, 'fixture'];
+      const options = { cwd: root, encoding: 'utf8', maxBuffer: 1, timeout: 1, stdio: 'inherit' };
+      assert.equal(invoke(args, options), result);
+      assert.deepEqual(spawn.mock.calls.at(-1).arguments, [join(root, '.github/tools/eas/node_modules/.bin/eas'), args, {
+        cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 8 * 1024 * 1024, timeout, killSignal: 'SIGKILL',
+      }]);
+    }
+  } finally {
+    spawn.mock.restore();
+    syncBuiltinESMExports();
+  }
 });
 
 function cliFixture(t) {

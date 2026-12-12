@@ -142,6 +142,7 @@ test('the cloud command requires an explicit main dispatch, a successful validat
   }
   const [command] = build.steps.filter(step => step.env?.EXPO_TOKEN);
   assert.equal(build.steps.filter(step => step.env?.EXPO_TOKEN).length, 1);
+  assert.deepEqual(Object.keys(command.env).sort(), ['APP', 'EXPO_OWNER', 'EXPO_TOKEN', 'PLATFORM', 'PROFILE']);
   assert.equal(command.env.EXPO_TOKEN, '${{ secrets.EXPO_TOKEN }}');
   assert.match(command.run, /\.bin\/eas" build .*--platform/);
   assert.match(command.run, /--non-interactive/);
