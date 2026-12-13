@@ -28,7 +28,7 @@ on:
         description: Successful live EAS workflow run ID for an app release
         type: string
       details:
-        description: JSON with per-platform EAS versions and builds, or backend migrations and functions
+        description: JSON with per-platform EAS versions and builds, or backend migrations, functions and appliedAt (UTC)
         required: true
         type: string
       confirm_success:

@@ -10,6 +10,9 @@ const scopes = ['backend', ...Object.values(targets).map(({ businessId, audience
 const sha = /^[a-f0-9]{40}$/;
 const runId = /^[1-9][0-9]{0,19}$/;
 const version = /^[0-9]{1,12}(?:\.[0-9]{1,12}){0,3}$/;
+const backendListLimit = 100;
+const backendApplyDays = 30;
+const backendApplyWindow = backendApplyDays * 24 * 60 * 60 * 1_000;
 const indianDate = new Intl.DateTimeFormat('en-GB', {
   timeZone: 'Asia/Kolkata', year: '2-digit', month: '2-digit', day: '2-digit',
 });
@@ -46,7 +49,7 @@ export function nextTag(environment, scope, date, tags) {
 
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const exactKeys = (value, keys) => object(value) && Object.keys(value).length === keys.length && keys.every(key => Object.hasOwn(value, key));
-const validList = (values, pattern) => Array.isArray(values) && new Set(values).size === values.length &&
+const validList = (values, pattern) => Array.isArray(values) && values.length <= backendListLimit && new Set(values).size === values.length &&
   values.every(value => typeof value === 'string' && pattern.test(value));
 
 function releaseTime(value) {
@@ -64,7 +67,7 @@ export function releaseRequest({ environment, app, commit, sourceRun, details })
     if (sourceRun || !exactKeys(record, ['migrations', 'functions', 'appliedAt']) ||
         !validList(record.migrations, /^[0-9]{14}_[a-z0-9_]+\.sql$/) ||
         !validList(record.functions, /^[a-z][a-z0-9-]*$/) || !record.migrations.length && !record.functions.length) {
-      throw new Error('List the applied migration filenames and deployed function names for the backend release.');
+      throw new Error(`List the applied migration filenames and deployed function names for the backend release, up to ${backendListLimit} entries per list.`);
     }
     releaseTime(record.appliedAt);
     return { environment, scope: app, app, commit, record };
@@ -126,19 +129,23 @@ async function rejectRecordedRun(refs, run, api) {
   }
 }
 
-export async function recordRelease(request, { api, now, checkCommit, hasFile }) {
+export async function recordRelease(request, { api, now, checkCommit, readCommitTime, hasFile }) {
   if (!checkCommit(request.commit)) throw new Error('The release commit must be on the approved main history.');
-  let evidence;
-  if (request.app === 'backend') {
+  const backend = request.app === 'backend';
+  const evidence = backend ? { confirmedByOwner: true } : await verifyAppRelease(request, api);
+  const released = releaseTime(evidence.releasedAt ?? request.record.appliedAt);
+  if (released > now) throw new Error('A release cannot be recorded before it happens.');
+  if (backend) {
+    const committedAt = readCommitTime(request.commit);
+    if (!Number.isFinite(committedAt)) throw new Error('Could not read the release commit time from Git.');
+    const elapsed = released.getTime() - committedAt;
+    if (elapsed < 0 || elapsed > backendApplyWindow) {
+      throw new Error(`Backend appliedAt must be at or after the Git commit time and within ${backendApplyDays} days of it.`);
+    }
     const paths = [...request.record.migrations.map(name => `supabase/migrations/${name}`),
       ...request.record.functions.map(name => `supabase/functions/${name}/index.ts`)];
     if (!paths.every(path => hasFile(request.commit, path))) throw new Error('Every applied backend file must exist at the release commit.');
-    evidence = { confirmedByOwner: true };
-  } else {
-    evidence = await verifyAppRelease(request, api);
   }
-  const released = releaseTime(evidence.releasedAt ?? request.record.appliedAt);
-  if (released > now) throw new Error('A release cannot be recorded before it happens.');
   const date = releaseDate(released);
   const datePrefix = tagPrefix(request.environment, request.scope, date);
   const prefix = request.sourceRun ? datePrefix.slice(0, -date.length) : datePrefix + '.';
@@ -188,12 +195,18 @@ async function main(env) {
     return;
   }
   const gitEnv = Object.fromEntries(Object.entries(env).filter(([key]) => !/^GIT_/i.test(key)));
+  const git = args => spawnSync('git', ['--no-replace-objects', ...args], {
+    cwd: root, env: gitEnv, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 10_000, maxBuffer: 4_096,
+  });
   const tag = await recordRelease(request, {
     api: githubApi(env.GITHUB_REPOSITORY, env.GITHUB_TOKEN), now: new Date(),
     checkCommit: commit => isMainAncestor(root, commit, env.GITHUB_SHA),
-    hasFile: (commit, path) => spawnSync('git', ['--no-replace-objects', 'cat-file', '-e', `${commit}:${path}`], {
-      cwd: root, env: gitEnv, stdio: 'ignore', timeout: 10_000,
-    }).status === 0,
+    readCommitTime: commit => {
+      const result = git(['show', '-s', '--format=%ct', '--no-notes', commit, '--']);
+      const timestamp = result.stdout?.trim();
+      return result.status === 0 && /^[0-9]+$/.test(timestamp ?? '') ? Number(timestamp) * 1_000 : NaN;
+    },
+    hasFile: (commit, path) => git(['cat-file', '-e', `${commit}:${path}`]).status === 0,
   });
   console.log(`Created ${tag} at ${request.commit}.`);
 }
