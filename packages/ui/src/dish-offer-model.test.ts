@@ -35,6 +35,8 @@ test('dish menu uses the IST start day overnight, exclusive window end and absol
 
 test('dish refresh handles overnight IST closes, next weekly start, earlier expiry and timer limits', () => {
   const weekly = { ...late, endsAtISO: null };
+  const sunday = { ...lunch, window: { from: '09:00', to: '10:00', days: [7] } };
+  assert.equal(msUntilDishOfferEdge([sunday], new Date('2026-12-13T03:29:59Z')), 1000);
   assert.equal(msUntilDishOfferEdge([weekly], now), 45 * 60000);
   assert.equal(msUntilDishOfferEdge([weekly], new Date('2026-12-14T16:29:59.500Z')), 500);
   assert.equal(msUntilDishOfferEdge([weekly], new Date('2026-12-14T19:30:00Z')), 165 * 3600000);

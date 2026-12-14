@@ -24,9 +24,11 @@ The gate is the dependency-check slice of #214. Compatible dependency patches ar
 
 ## Native release tool
 
-The EAS tree has no exceptions. Workspace exceptions never apply here, even for identical package paths and versions. Dependabot checks the tool directory weekly. Review its PRs against the exact CLI pin in all native workflows and their policy tests. Keep installation free of lifecycle scripts and release credentials.
+The EAS tool tree allows no audit exceptions. High and critical advisories always block CI. Upgrade or remove the affected dependency to clear the block. Workspace exceptions never apply here, even for identical package paths and versions. Dependabot checks the tool directory weekly. Review its PRs against the exact CLI pin in all native workflows and their policy tests. Keep installation free of lifecycle scripts and release credentials.
 
 For [#356](https://github.com/RosePinkDragon/glowing-palm-tree/issues/356), `npm view eas-cli@28.3.1 dependencies.tar dependencies.ws` returned the same pins as the installed CLI (`7.5.22` and `8.21.1`). Keep the tested CLI and override only those packages in the isolated manifest. Remove each override when the CLI pins a fixed version. Reject npm's suggested major downgrade.
+
+**Unsupported commands.** With the tar 8 override, `eas upload`, `eas init` and `eas new` are unsupported. Of the commands that use tar, the release pipeline runs only `eas build`, which creates and lists the project archive. Recheck compatibility before adding any other archive operation.
 
 Run `npm audit --prefix .github/tools/eas --json` and compare `metadata.vulnerabilities` with the base branch. These are affected packages, including parents. The policy script counts advisory occurrences by installed path.
 

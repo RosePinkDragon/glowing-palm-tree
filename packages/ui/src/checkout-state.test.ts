@@ -311,6 +311,8 @@ test('dish pricing round-trips the exact server snapshot and rejects stale terms
     for (const cart of [[{ item: item('b', 30000), quantity: 2 }], [{ item: item('a', 29000), quantity: 2 }], [{ ...lines[0], quantity: 1 }]]) {
       assert.deepEqual(capturePricing(cart, 2000, 0, terms), capturePricing(cart, 2000, 0));
     }
+    const longerCart = [...lines, { item: item('b', 500), quantity: 1 }];
+    assert.equal(capturePricing(longerCart, 2000, 0, terms).total_paise, 62500);
     assert.deepEqual(capturePricing(lines, 3000, 0, terms), capturePricing(lines, 3000, 0));
     assert.deepEqual(capturePricing(lines, 2000, 100, terms), capturePricing(lines, 2000, 100));
   }

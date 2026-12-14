@@ -94,7 +94,7 @@ export interface AccountDeletionReceipt { customerId: string; state: 'deletion_p
 export interface OrderCursor { createdAtISO: string; id: string }
 export interface OrderPageOptions { cursor?: OrderCursor | null; limit?: number }
 export interface OrderPage { orders: Order[]; nextCursor: OrderCursor | null }
-export interface ServiceOptions { businessSlug: BusinessSlug; audience: AppAudience; config?: PublicConfig; storage?: SupportedStorage; /** How long quoteOrder waits before giving up (default 8 s). For tests. */ quoteTimeoutMs?: number }
+export interface ServiceOptions { businessSlug: BusinessSlug; audience: AppAudience; config?: PublicConfig; storage?: SupportedStorage; /** How long quoteOrder and listActiveDishOffers wait before giving up (default 8 s). For tests. */ quoteTimeoutMs?: number }
 
 export interface LeaveBusinessReceipt {
   customerId: string; businessId: string; requestId: string; generation: string;
@@ -410,8 +410,8 @@ export function validateOffer(input: OfferInput): OfferInput {
   const dishErrors: Record<number, string> = {};
   const dishes: OfferDish[] = [];
   if (input?.kind === 'dish_price') {
-    if (input.minOrderPaise !== 0) f.minOrder = 'A dish offer has no minimum order.';
-    if (input.applyMode !== 'automatic') f.applyMode = 'Dish offers apply automatically.';
+    if (input.minOrderPaise !== 0) f.minOrder = dishConstraints.minOrder;
+    if (input.applyMode !== 'automatic') f.applyMode = dishConstraints.applyMode;
     if (input.code !== null) f.code = 'Remove the code for a dish offer.';
     if (input.value !== null) f.value = 'Set a price on each dish instead.';
     if (!Array.isArray(input.dishes) || !input.dishes.length || input.dishes.length > 50) f.dishes = offerFieldMessages.dishes;
@@ -462,7 +462,8 @@ export function deriveOfferStatus(offer: { paused: boolean; startsAt: string | n
 const offerSelect = 'id, business_id, name, kind, value, max_discount_paise, min_order_paise, apply_mode, code, first_order_only, per_customer_limit, total_limit, starts_at, ends_at, window_from, window_to, window_days, paused, created_at, version, offer_dishes(menu_item_id,special_price_paise)';
 const offerColumns = (v: OfferInput) => ({ name: v.name, kind: v.kind, value: v.value, max_discount_paise: v.maxDiscountPaise, min_order_paise: v.minOrderPaise, apply_mode: v.applyMode, code: v.code,
   first_order_only: v.firstOrderOnly, per_customer_limit: v.perCustomerLimit, total_limit: v.totalLimit, starts_at: v.startsAt, ends_at: v.endsAt, window_from: v.window?.from ?? null, window_to: v.window?.to ?? null, window_days: v.window?.days ?? null });
-const offerConstraintFields: Record<string, OfferField> = { offer_dish_valid: 'dishes', offer_dishes_kind: 'kind', offer_name_valid: 'name', offer_kind_valid: 'kind', offer_value_valid: 'value', offer_max_discount_valid: 'maxDiscount', offer_min_order_valid: 'minOrder', offer_apply_mode_valid: 'applyMode',
+const dishConstraints = { applyMode: 'Dish offers apply automatically.', minOrder: 'A dish offer has no minimum order.' };
+const offerConstraintFields: Record<string, OfferField> = { offer_name_valid: 'name', offer_kind_valid: 'kind', offer_value_valid: 'value', offer_max_discount_valid: 'maxDiscount', offer_min_order_valid: 'minOrder', offer_apply_mode_valid: 'applyMode',
   offer_code_valid: 'code', offer_per_customer_limit_valid: 'perCustomerLimit', offer_total_limit_valid: 'totalLimit', offer_dates_valid: 'endsAt', offer_window_complete: 'window', offer_window_valid: 'window' };
 type OfferRow = Record<string, unknown>;
 function mapOwnerOffer(value: unknown, stat: { uses: number; given: number; redeemed: number } | undefined | 'unknown', now: Date): OwnerOffer {
@@ -498,6 +499,7 @@ function offerWriteError(error: { message: string; code?: string; details?: stri
   if (error.code === '23505') throw new OwnerOfferError('OFFER_CODE_TAKEN', error);
   if (error.code === '23514') {
     const constraint = /constraint "([a-z_]+)"/.exec(`${error.message} ${error.details ?? ''}`)?.[1];
+    if (constraint === 'offer_dish_valid') throw new OfferValidationError({ ...dishConstraints });
     const field = constraint ? offerConstraintFields[constraint] : undefined;
     throw field ? new OfferValidationError({ [field]: offerFieldMessages[field] }) : new ServiceError('INVALID_OFFER', 'Check the offer and try again.', error);
   }
@@ -1707,15 +1709,24 @@ export function createMarketServices(options: ServiceOptions) {
   };
   const listActiveDishOffers = async (businessSlug: BusinessSlug = slug, menu: readonly Pick<MenuItem, 'id' | 'pricePaise'>[] = []): Promise<ActiveDishOffer[]> => {
     if (!client || businessSlug !== slug) return [];
+    const abort = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeout = new Promise<null>(resolve => {
+      timer = setTimeout(() => { abort.abort(); resolve(null); }, options.quoteTimeoutMs ?? 8000);
+    });
     try {
-      const { data, error } = await client.rpc('list_active_dish_offers', { p_business_slug: slug });
+      const reply = await Promise.race([
+        client.rpc('list_active_dish_offers', { p_business_slug: slug }).abortSignal(abort.signal), timeout,
+      ]);
+      if (!reply) return [];
+      const { data, error } = reply;
       if (error || !Array.isArray(data)) return [];
       const prices = new Map(menu.map(item => [item.id, item.pricePaise]));
       return data.map(row => activeDishOffer(row, prices));
     } catch {
       // A failed or malformed optional listing must not prevent browsing or leak partial prices.
       return [];
-    }
+    } finally { clearTimeout(timer); }
   };
   const assertOfferBusiness = async (businessId: string) => {
     const business = await getBusiness();
@@ -1874,8 +1885,8 @@ export function createMarketServices(options: ServiceOptions) {
   const checkOfferSession = (started: number) => {
     if (disposed || generation !== started) throw new ServiceError('SESSION_CHANGED', 'Your session changed. Reload your offers to check what was saved.');
   };
-  // D1 commits each request separately. A failure must leave a recoverable paused draft.
-  const saveDishTerms = async (draft: OwnerOffer, dishes: OfferDish[], resume: boolean, started: number) => {
+  // D1 commits each request separately. Only a confirmed lock permits restoring the previous live state.
+  const saveDishTerms = async (draft: OwnerOffer, dishes: OfferDish[], previous: 'new' | 'running' | 'paused', started: number) => {
     checkOfferSession(started);
     if (draft.kind !== 'dish_price' || !draft.paused) throw new ServiceError('INVALID_RESPONSE', 'Expected a paused dish offer.');
     const { data, error } = await requireClient().rpc('save_offer_dishes', {
@@ -1884,13 +1895,19 @@ export function createMarketServices(options: ServiceOptions) {
     });
     checkOfferSession(started);
     if (error?.code === '40001') throw new OwnerOfferError('OFFER_STALE', error);
+    if (error?.code === 'PT409' && error.details === 'OFFER_LOCKED' && previous === 'running' && draft.dishes?.length) {
+      // A first redemption can lock the old dish set after loading. Never overwrite a later edit
+      // or obscure the original refusal if the compensating write fails.
+      await patchOffer(draft.id, draft.version, { paused: false }).catch(() => undefined);
+      checkOfferSession(started);
+    }
     if (error) offerWriteError(error);
     const saved = mapOfferDishes(data?.dishes);
     if (data.offer_id !== draft.id || data.version !== draft.version + 1 || saved.length !== dishes.length ||
         !dishes.every(d => saved.some(v => v.menuItemId === d.menuItemId && v.specialPricePaise === d.specialPricePaise))) {
       throw new ServiceError('INVALID_RESPONSE', 'Reload the offer to check its dishes.');
     }
-    return resume ? patchOffer(draft.id, data.version, { paused: false }) : { ...draft, version: data.version, dishes: saved };
+    return previous !== 'paused' ? patchOffer(draft.id, data.version, { paused: false }) : { ...draft, version: data.version, dishes: saved };
   };
   const readOfferForChange = async (id: string, expectedVersion: number, started: number) => {
     if (!orderIdPattern.test(id) || !Number.isSafeInteger(expectedVersion) || expectedVersion < 1 || expectedVersion >= 2147483647) {
@@ -1919,7 +1936,7 @@ export function createMarketServices(options: ServiceOptions) {
     if (result.error) { if (disposed || generation !== started) throw new ServiceError('SESSION_CHANGED', 'Your session changed. Reload your offers to check what was saved.'); offerWriteError(result.error); }
     // A new offer has no redemptions, so there is nothing to read back.
     const created = mapOwnerOffer(result.data, undefined, new Date());
-    return valid.dishes ? saveDishTerms(created, valid.dishes, true, started) : created;
+    return valid.dishes ? saveDishTerms(created, valid.dishes, 'new', started) : created;
   };
   /** One offer, one statement, guarded by the version the owner loaded. No row back means the version moved (stale) or the offer is gone. */
   const patchOffer = async (id: string, expectedVersion: number, columns: Record<string, unknown>): Promise<OwnerOffer> => {
@@ -1952,7 +1969,7 @@ export function createMarketServices(options: ServiceOptions) {
       checkOfferSession(started);
       const draft = await patchOffer(id, expectedVersion, { ...offerColumns(valid), paused: true });
       if (draft.id !== id || draft.version !== expectedVersion + 1) throw new OwnerOfferError('OFFER_STALE');
-      return saveDishTerms(draft, valid.dishes, !current.paused, started);
+      return saveDishTerms(draft, valid.dishes, current.paused ? 'paused' : 'running', started);
     }
     const full = 'kind' in valid;
     return patchOffer(id, expectedVersion, full ? offerColumns(valid as OfferInput) : { ...('name' in valid ? { name: valid.name } : {}), ...('endsAt' in valid ? { ends_at: valid.endsAt } : {}) });

@@ -160,6 +160,81 @@ test('dish creation and editing save while paused and resume only a previously r
   }
 });
 
+test('a first redemption during a dish edit restores only a previously running offer at the paused version', async () => {
+  for (const paused of [false, true]) {
+    const { service, state, cleanup, writes } = await fixture();
+    try {
+      state.offers = [dishRow(4, paused)];
+      state.writes.push(() => {
+        state.redemptions.push({ id: 'use', offer_id: offerId, orders: { status: 'placed', discount_paise: 0 } });
+        return Response.json([dishRow(5, true)]);
+      }, dbError(409, 'PT409', 'locked', 'OFFER_LOCKED'), () => Response.json([dishRow(6, false)]));
+      await rejects(service.updateOffer(offerId, 4, { ...dishInput, dishes: [{ menuItemId: otherId, specialPricePaise: 10 }] }), 'OFFER_LOCKED');
+      assert.deepEqual(state.requests.map(r => [r.method, r.path]), [
+        ['GET', 'offers'], ['PATCH', 'offers'], ['POST', 'offer_usage_stats'], ['POST', 'save_offer_dishes'],
+        ...(paused ? [] : [['PATCH', 'offers'], ['POST', 'offer_usage_stats']]),
+      ]);
+      const [pause, resume] = writes();
+      assert.equal((pause.body as { paused: boolean }).paused, true);
+      if (!paused) {
+        assert.deepEqual(resume.body, { paused: false });
+        assert.equal(resume.query.get('version'), 'eq.5');
+        assert.equal(resume.query.get('id'), 'eq.' + offerId);
+      }
+    } finally { cleanup(); }
+  }
+});
+
+test('a concurrent edit during lock recovery preserves the refusal without retrying at a newer version', async () => {
+  const { service, state, cleanup, writes } = await fixture();
+  try {
+    state.offers = [dishRow(4, false)];
+    state.writes.push(() => Response.json([dishRow(5, true)]), dbError(409, 'PT409', 'locked', 'OFFER_LOCKED'),
+      () => Response.json([]));
+    await rejects(service.updateOffer(offerId, 4, dishInput), 'OFFER_LOCKED');
+    assert.deepEqual(writes().map(r => r.query.get('version')), ['eq.4', 'eq.5']);
+  } finally { cleanup(); }
+});
+
+test('dish save checks the returned identity, version and price before resuming', async () => {
+  const { service, state, cleanup, writes } = await fixture();
+  try {
+    for (const change of [{ offer_id: otherId }, { version: 1 }, { dishes: [{ ...wire[0], special_price_paise: 1 }] },
+      { dishes: [{ ...wire[0], menu_item_id: offerId }] }, { dishes: [...wire, { ...wire[0], menu_item_id: offerId }] }]) {
+      state.writes.push(() => Response.json(dishRow(1, true, [])),
+        () => Response.json({ offer_id: offerId, version: 2, dishes: wire, ...change }));
+      await rejects(service.createOffer(dishInput), 'INVALID_RESPONSE');
+    }
+    assert.ok(writes().every(r => r.method === 'POST'));
+  } finally { cleanup(); }
+});
+
+test('a session ending during a paused dish save cannot return the saved offer', async () => {
+  const { service, state, cleanup } = await fixture();
+  try {
+    state.offers = [dishRow(4, true)];
+    state.writes.push(() => Response.json([dishRow(5, true)]), () => {
+      service.dispose();
+      return Response.json({ offer_id: offerId, version: 6, dishes: wire });
+    });
+    await rejects(service.updateOffer(offerId, 4, dishInput), 'SESSION_CHANGED');
+  } finally { cleanup(); }
+});
+
+test('owner validation and listing accept 50 distinct dishes and reject 51', async () => {
+  const { service, state, cleanup } = await fixture();
+  try {
+    const rows = Array.from({ length: 51 }, (_, i) => ({ ...wire[0], menu_item_id: otherId.slice(0, -2) + String(i).padStart(2, '0') }));
+    const all = rows.map(row => ({ menuItemId: row.menu_item_id, specialPricePaise: 0 }));
+    assert.deepEqual(validateOffer({ ...dishInput, dishes: all.slice(0, 50) }).dishes, all.slice(0, 50));
+    assert.deepEqual(fields(() => validateOffer({ ...dishInput, dishes: all })), ['dishes']);
+    state.offers = [dishRow(4, false, rows.slice(0, 50))];
+    assert.deepEqual((await service.listOffers())[0].dishes, all.slice(0, 50));
+    state.offers = [dishRow(4, false, rows)];
+    await rejects(service.listOffers(), 'INVALID_RESPONSE');
+  } finally { cleanup(); }
+});
+
 test('dish save refusals, stale and malformed replies never activate the draft', async () => {
   const { service, state, cleanup, writes } = await fixture();
   try {
@@ -187,6 +262,8 @@ test('dish-only and mixed orders count once per order and once per distinct offe
     const day = await service.getDayOffers('2026-01-01');
     assert.deepEqual([day.orderCount, day.totalGivenPaise], [2, 450]);
     assert.deepEqual(day.used.map(o => [o.kind, o.uses, o.givenPaise]), [['dish_price', 2, 400], ['flat', 1, 50]]);
+    state.dayOrders = [{ ...state.dayOrders[1], offer_kind: 'dish_price' }];
+    await rejects(service.getDayOffers('2026-01-01'), 'INVALID_RESPONSE');
     state.dayOrders = [{ ...base, dish_discount_paise: 201 }];
     await rejects(service.getDayOffers('2026-01-01'), 'INVALID_RESPONSE');
   } finally { cleanup(); }
@@ -252,6 +329,9 @@ test('database errors become typed errors with stable codes', async () => {
     await assert.rejects(service.createOffer(input), (e: unknown) => e instanceof OfferValidationError && 'endsAt' in e.fields);
     state.writes.push(dbError(400, '23514', 'new row violates check constraint "something_new"'));
     await rejects(service.createOffer(input), 'INVALID_OFFER');
+    state.writes.push(dbError(400, '23514', 'new row violates check constraint "offer_dish_valid"'));
+    await assert.rejects(service.createOffer(dishInput), (e: unknown) =>
+      e instanceof OfferValidationError && Object.keys(e.fields).sort().join() === 'applyMode,minOrder');
     // A duplicate code.
     state.writes.push(dbError(409, '23505', 'code is already in use by another active or scheduled offer'));
     await assert.rejects(service.createOffer(input), (e: unknown) => e instanceof OwnerOfferError && e.code === 'OFFER_CODE_TAKEN');

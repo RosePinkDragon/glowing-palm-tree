@@ -10,6 +10,22 @@ const form = (over: Partial<OfferForm> = {}): OfferForm => ({ ...emptyOfferForm(
 const fixedClock = { now: new Date('2026-11-20T12:00:00Z') };
 const errorsOf = (f: OfferForm) => { const r = validateOfferForm(f); assert.equal(r.ok, false); return r.ok ? {} : r.errors; };
 
+test('dish offers keep selected prices through editing and focus dish errors between kind and value', () => {
+  const dishes = [{ menuItemId: '18200000-0000-4000-b000-000000000001', specialPricePaise: 0 }];
+  const original = offer({ kind: 'dish_price', value: null, maxDiscountPaise: null, minOrderPaise: 0, dishes });
+  assert.equal(offerSummary(original), 'Special dish prices');
+  const edited = formFromOffer(original);
+  assert.deepEqual(edited.dishes, dishes);
+  assert.equal(edited.value, '');
+  const result = validateOfferForm({ ...edited, value: '20' }, fixedClock);
+  assert.ok(result.ok);
+  assert.equal(result.input.kind, 'dish_price');
+  assert.equal(result.input.value, null);
+  assert.deepEqual(result.input.dishes, dishes);
+  assert.equal(firstOfferError({ kind: 'kind', dishes: 'dishes' }), 'kind');
+  assert.equal(firstOfferError({ dishes: 'dishes', value: 'value' }), 'dishes');
+});
+
 test('summaries, application and usage wording', () => {
   assert.equal(offerSummary(offer()), '20% off up to ₹100'); assert.equal(offerSummary(offer({ maxDiscountPaise: null })), '20% off');
   assert.equal(offerSummary(offer({ kind: 'flat', value: 5000, maxDiscountPaise: null })), '₹50 off'); assert.equal(offerSummary(offer({ kind: 'free_delivery', value: null, maxDiscountPaise: null })), 'Free delivery');
