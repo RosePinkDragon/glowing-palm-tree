@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { load } from 'js-yaml';
 import { evaluateAudit } from './dependency-audit.mjs';
 
 const path = 'node_modules/transitive';
@@ -87,4 +88,32 @@ exit 1
   const critical = run();
   assert.equal(critical.status, 1);
   assert.match(critical.stdout, /critical .*blocked[\s\S]*low .*reported/);
+});
+
+const readConfig = file => readFileSync(new URL(`../${file}`, import.meta.url), 'utf8');
+
+test('Dependabot checks the isolated EAS npm tree weekly', () => {
+  const { updates } = load(readConfig('dependabot.yml'));
+  const eas = updates.find(entry =>
+    entry['package-ecosystem'] === 'npm' && entry.directory === '/.github/tools/eas');
+  assert.equal(eas?.schedule?.interval, 'weekly');
+});
+
+test('the EAS manifest and all locked copies use the reviewed tar and ws overrides', () => {
+  const { overrides } = JSON.parse(readConfig('tools/eas/package.json'));
+  const { packages } = JSON.parse(readConfig('tools/eas/package-lock.json'));
+  assert.deepEqual(overrides, { tar: '8.1.8', ws: '8.23.2' });
+  for (const [name, version] of Object.entries(overrides)) {
+    const copies = Object.entries(packages).filter(([key]) => key.endsWith(`node_modules/${name}`));
+    assert.ok(copies.length > 0, name);
+    for (const [key, pkg] of copies) assert.equal(pkg.version, version, key);
+  }
+});
+
+test('App CI grants only contents read and no job overrides that permission', () => {
+  const workflow = load(readConfig('workflows/app-ci.yml'));
+  assert.deepEqual(workflow.permissions, { contents: 'read' });
+  for (const [name, job] of Object.entries(workflow.jobs)) {
+    assert.equal(job.permissions, undefined, name);
+  }
 });
