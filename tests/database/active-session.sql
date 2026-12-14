@@ -18,12 +18,16 @@ do $$ declare ns text; begin
   execute format('update public.businesses set is_demo=false,service_area=%I.st_geomfromtext(''MULTIPOLYGON(((0 0,1 0,1 1,0 1,0 0)))'',4326),service_area_source=''session test'',service_area_version=''test'',service_area_verified_at=now(),ordering_enabled=true,accepting_orders=true,delivery_fee_paise=0,min_order_paise=0 where slug=''ammu-sammu''',ns);
 end $$;
 insert into public.menu_categories(id,business_id,name,sort_order) values
- ('21300000-0000-4000-8000-0000000000c1','10000000-0000-4000-8000-000000000001','Session mains',90);
+ ('21300000-0000-4000-8000-0000000000c1','10000000-0000-4000-8000-000000000001','Session mains',90),
+ ('21300000-0000-4000-8000-0000000000c2','10000000-0000-4000-8000-000000000001','Session extras',91);
 insert into public.menu_items(id,business_id,name,category_id,price_paise,diet,sort_order) values
  ('21300000-0000-4000-8000-0000000000d1','10000000-0000-4000-8000-000000000001','Session one','21300000-0000-4000-8000-0000000000c1',20000,'veg',0),
- ('21300000-0000-4000-8000-0000000000d2','10000000-0000-4000-8000-000000000001','Session two','21300000-0000-4000-8000-0000000000c1',10000,'veg',1);
+ ('21300000-0000-4000-8000-0000000000d2','10000000-0000-4000-8000-000000000001','Session two','21300000-0000-4000-8000-0000000000c1',10000,'veg',1),
+ ('21300000-0000-4000-8000-0000000000d3','10000000-0000-4000-8000-000000000001','Session three','21300000-0000-4000-8000-0000000000c2',30000,'veg',2);
 -- An automatic offer, so a successful checkout records a redemption that a refused one must not.
 insert into public.offers(business_id,name,kind,value,apply_mode) values ('10000000-0000-4000-8000-000000000001','Session offer','percent',10,'automatic');
+-- A dish offer for the owner's save_offer_dishes (#182 slice D1). Its dish is in no cart, so it never changes a quote here.
+insert into public.offers(id,business_id,name,kind,apply_mode) values ('21300000-0000-4000-8000-0000000000e1','10000000-0000-4000-8000-000000000001','Session dish offer','dish_price','automatic');
 
 -- Helpers (rolled back with the suite).
 create function public.t_user(n integer) returns uuid language sql immutable as $$ select ('21300000-0000-4000-8000-'||lpad(n::text,12,'0'))::uuid $$;
@@ -48,6 +52,8 @@ create function public.t_state() returns jsonb language sql security definer set
     'actors', (select count(*) from public.order_status_actors),
     'items', (select count(*) from public.order_items),
     'redemptions', (select count(*) from public.offer_redemptions),
+    'dishes', (select coalesce(jsonb_agg(jsonb_build_array(offer_id,menu_item_id,special_price_paise) order by menu_item_id),'[]') from public.offer_dishes),
+    'dish_offer_version', (select version from public.offers where id='21300000-0000-4000-8000-0000000000e1'),
     'offer_attempts', (select count(*) from offers_private.code_attempts),
     'relationships', (select count(*) from public.customer_businesses),
     'accepting', (select accepting_orders from public.businesses where slug='ammu-sammu'),
@@ -90,6 +96,7 @@ begin
   perform public.t_denied(1, mode, $q$select public.quote_order('ammu-sammu',public.t_cart(),null)$q$);
   perform public.t_denied(3, mode, format('select public.transition_order(%L::uuid,''accepted'',1)', o2));
   perform public.t_denied(3, mode, 'select public.set_accepting_orders(''ammu-sammu'',false)');
+  perform public.t_denied(3, mode, $q$select public.save_offer_dishes('21300000-0000-4000-8000-0000000000e1',2,'[{"menu_item_id":"21300000-0000-4000-8000-0000000000d3","special_price_paise":100}]')$q$);
   perform public.t_denied(3, mode, 'select public.reorder_menu_items(''ammu-sammu'',''21300000-0000-4000-8000-0000000000c1'',array[''21300000-0000-4000-8000-0000000000d2'',''21300000-0000-4000-8000-0000000000d1'']::uuid[])');
   perform public.t_denied(3, mode, 'select public.reorder_menu_categories(''ammu-sammu'',(select array_agg(id order by sort_order desc,id) from public.menu_categories where business_id=''10000000-0000-4000-8000-000000000001''))');
   perform public.test_assert(public.t_state() = before_state, 'refused calls (' || mode || ') leave the database unchanged');
@@ -119,6 +126,7 @@ select public.test_assert((public.transition_order(public.t_order(1),'accepted',
 select public.test_assert((public.set_accepting_orders('ammu-sammu',false)->>'accepting_orders')='false', 'closing works with an active session');
 select public.test_assert((public.set_accepting_orders('ammu-sammu',true)->>'accepting_orders')='true', 'opening works with an active session');
 select public.test_assert(public.reorder_menu_items('ammu-sammu','21300000-0000-4000-8000-0000000000c1',array['21300000-0000-4000-8000-0000000000d2','21300000-0000-4000-8000-0000000000d1']::uuid[])=2, 'dish reorder works with an active session');
+select public.test_assert((public.save_offer_dishes('21300000-0000-4000-8000-0000000000e1',1,'[{"menu_item_id":"21300000-0000-4000-8000-0000000000d3","special_price_paise":200}]')->>'version')::integer=2, 'saving dish offer dishes works with an active session');
 select public.test_assert(public.reorder_menu_categories('ammu-sammu',(select array_agg(id order by sort_order desc,id) from public.menu_categories where business_id='10000000-0000-4000-8000-000000000001'))>0, 'category reorder works with an active session');
 -- Another restaurant's owner still fails on membership, with its own error (not the session error).
 select public.t_as(4);

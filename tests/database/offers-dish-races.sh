@@ -199,6 +199,29 @@ dish_sql >/dev/null <<'SQL'
 select public.test_assert((select count(*)=2 and count(*) filter (where o.status<>'cancelled')=1 from public.offer_redemptions r join public.orders o on o.id=r.order_id where r.offer_id='18211000-0000-4000-b000-00000000000a'),'cancel and reuse: two redemptions, one of them cancelled');
 SQL
 
+# 7. Customers who send a valid code still get the automatic dish offer: four of them order at once, each with the code, and every one is placed
+# with the dish discount and the code discount (a code order that dropped the dish offer from its locks would be told pricing_changed).
+dish_reset
+dish_offer 18211000-0000-4000-b000-00000000000b 'Dish for code customers'
+dish_sql >/dev/null <<'SQL'
+insert into public.offers(id,business_id,name,kind,value,apply_mode,code) values
+  ('18211000-0000-4000-b000-00000000000c','10000000-0000-4000-8000-000000000001','Code with dish','flat',500,'code','DISHCODE');
+SQL
+dish_quotes=(); for u in 3 4 5 6; do dish_quotes+=("$(dish_quote "$u" "$dish_items2" DISHCODE)"); done
+[[ "${dish_quotes[0]}" == *'"dish_discount_paise": 5000'* && "${dish_quotes[0]}" == *'"discount_paise": 500'* ]] || { echo "The code quote lost the dish offer: ${dish_quotes[0]}" >&2; exit 1; }
+pids=(); i=0
+for u in 3 4 5 6; do
+  dish_place "$u" "18211000-0000-4000-9000-0000000003$((10+i))" "$dish_items2" DISHCODE "${dish_quotes[$i]}" "$dish_tmp/code.$i" & pids+=("$!"); i=$((i+1))
+done
+for pid in "${pids[@]}"; do wait "$pid" || { cat "$dish_tmp"/code.[0-3].raw >&2; echo 'Concurrent code plus dish orders failed' >&2; exit 1; }; done
+[[ "$(cat "$dish_tmp"/code.[0-3] | grep -c '"outcome": "placed"')" == 4 ]] || { cat "$dish_tmp"/code.[0-3] >&2; echo 'A customer with a valid code was not placed with the dish offer' >&2; exit 1; }
+dish_sql >/dev/null <<'SQL'
+select public.test_assert((select count(*)=4 and bool_and(o.dish_discount_paise=5000 and o.discount_paise=500 and o.offer_code='DISHCODE' and o.total_paise=o.subtotal_paise+o.delivery_fee_paise-500)
+  from public.orders o where o.idempotency_key::text between '18211000-0000-4000-9000-000000000310' and '18211000-0000-4000-9000-000000000313'),'code plus dish: four placed orders, each with the dish discount, the code discount and the right total');
+select public.test_assert((select count(*)=4 from public.offer_redemptions where offer_id='18211000-0000-4000-b000-00000000000b' and scope='dish' and discount_paise=5000)
+  and (select count(*)=4 from public.offer_redemptions where offer_id='18211000-0000-4000-b000-00000000000c' and scope='order' and discount_paise=500),'code plus dish: one dish and one code redemption per order');
+SQL
+
 # Leave the committed fixtures inert for later suites.
 dish_reset
 rm -rf "$dish_tmp"

@@ -775,4 +775,57 @@ update public.menu_items set available=false where name='D150' and business_id='
 set role authenticated; select public.td_login(1);
 select public.td_fails($q$select public.td_quote(public.td_cart('D150:1'))$q$,'22023');
 reset role;
+
+-- 17. Review gaps: a code plus a dish offer, the rejected-code fallback, one offer on two lines ------------------------------------------------------
+update public.menu_items set available=true where name='D150' and business_id='10000000-0000-4000-8000-000000000001';
+-- A valid code does not cost the customer the automatic dish offer: cart D300 (special 200) + D250 = effective 45000, eligible 25000,
+-- the code is Rs 10 flat off the eligible dishes, delivery 5000 -> total 45000 + 5000 - 1000 = 49000.
+select public.td_clear();
+select public.td_live_offer('Code plus dish');
+select public.td_offer('flat',1000,'code','CODE17',p_name=>'Code flat 17');
+select set_config('t.cq',public.td_quote_pricing(1,'D300:1,D250:1','CODE17')::text,false);
+select public.test_assert((current_setting('t.cq')::jsonb->>'subtotal_paise')::integer=45000 and (current_setting('t.cq')::jsonb->>'discount_paise')::integer=1000
+  and (current_setting('t.cq')::jsonb->>'dish_discount_paise')::integer=10000 and (current_setting('t.cq')::jsonb->>'total_paise')::integer=49000 and current_setting('t.cq')::jsonb->'offer'->>'name'='Code flat 17'
+  and public.td_has_dish(current_setting('t.cq')::jsonb),'the quote with a valid code still carries the dish offer');
+select set_config('t.cp',public.td_place_as(1,1701,'D300:1,D250:1',current_setting('t.cq')::jsonb,'CODE17')::text,false);
+select public.test_assert(current_setting('t.cp')::jsonb->>'outcome'='placed' and (current_setting('t.cp')::jsonb->>'subtotal_paise')::integer=45000 and (current_setting('t.cp')::jsonb->>'discount_paise')::integer=1000
+  and (current_setting('t.cp')::jsonb->>'dish_discount_paise')::integer=10000 and (current_setting('t.cp')::jsonb->>'total_paise')::integer=49000 and current_setting('t.cp')::jsonb->'offer'->>'name'='Code flat 17',
+  'place_order with a valid code and a dish line is placed with the dish discount, the code discount and the right total (not pricing_changed)');
+select public.test_assert((select o.discount_paise=1000 and o.dish_discount_paise=10000 and o.total_paise=49000 and o.subtotal_paise=45000 and o.offer_code='CODE17' and o.offer_name='Code flat 17'
+  from public.orders o where o.id=(current_setting('t.cp')::jsonb->>'id')::uuid),'the stored order has the code snapshot and both discounts');
+select public.test_assert((select count(*)=2 and count(*) filter (where scope='order' and discount_paise=1000 and offer_id=(select id from public.offers where name='Code flat 17'))=1
+  and count(*) filter (where scope='dish' and discount_paise=10000 and offer_id=(select id from public.offers where name='Code plus dish'))=1
+  from public.offer_redemptions where order_id=(current_setting('t.cp')::jsonb->>'id')::uuid),'one order-level redemption for the code and one dish redemption');
+
+-- A rejected code falls back to the automatic offer, which must still see the ELIGIBLE subtotal only: 20% of 25000 = 5000 (not 20% of 45000).
+select public.td_clear();
+select public.td_live_offer('Fallback dish');
+select public.td_offer('percent',20,p_name=>'Fallback P20');
+select set_config('t.fq',public.td_quote_pricing(2,'D300:1,D250:1','BADCODE17')::text,false);
+select public.test_assert((current_setting('t.fq')::jsonb->>'subtotal_paise')::integer=45000 and (current_setting('t.fq')::jsonb->>'discount_paise')::integer=5000
+  and (current_setting('t.fq')::jsonb->>'dish_discount_paise')::integer=10000 and (current_setting('t.fq')::jsonb->>'total_paise')::integer=45000+5000-5000 and current_setting('t.fq')::jsonb->'offer'->>'name'='Fallback P20',
+  'quote with a bad code: the automatic fallback is 20% of the ELIGIBLE Rs 250');
+select public.test_assert((public.td_as(2,$q$select public.td_quote(public.td_cart('D300:1,D250:1'),'BADCODE17')$q$)->'offer_error'->>'reason')='not_found','the quote reports the rejected code');
+select set_config('t.fp',public.td_place_as(2,1702,'D300:1,D250:1',current_setting('t.fq')::jsonb,'BADCODE17')::text,false);
+select public.test_assert(current_setting('t.fp')::jsonb->>'outcome'='offer_changed' and current_setting('t.fp')::jsonb->>'reason'='not_found'
+  and (current_setting('t.fp')::jsonb->'pricing'->>'discount_paise')::integer=5000 and (current_setting('t.fp')::jsonb->'pricing'->>'subtotal_paise')::integer=45000
+  and (current_setting('t.fp')::jsonb->'pricing'->>'total_paise')::integer=45000 and (current_setting('t.fp')::jsonb->'pricing'->>'dish_discount_paise')::integer=10000,
+  'place_order with a bad code: offer_changed, and the fallback pricing it shows uses the ELIGIBLE subtotal');
+select public.test_assert(not exists(select 1 from public.orders where idempotency_key='18210000-0000-4000-9000-000000001702'),'the rejected-code place created no order');
+
+-- One dish offer on two cart lines: ONE redemption row carrying the summed discount.
+select public.td_clear();
+select set_config('t.two',public.td_live_offer('Two lines')::text,false);
+select public.td_special(current_setting('t.two')::uuid,'D250',15000);
+select set_config('t.tq',public.td_quote_pricing(3,'D300:1,D250:2')::text,false);
+-- 100 off D300 once and 100 off D250 twice: 10000 + 2 x 10000 = 30000; effective 20000 + 30000 = 50000.
+select public.test_assert((current_setting('t.tq')::jsonb->>'dish_discount_paise')::integer=30000 and (current_setting('t.tq')::jsonb->>'subtotal_paise')::integer=50000,'the quote adds the discount over both lines');
+select set_config('t.tp',public.td_place_as(3,1703,'D300:1,D250:2',current_setting('t.tq')::jsonb)::text,false);
+select public.test_assert(current_setting('t.tp')::jsonb->>'outcome'='placed' and (current_setting('t.tp')::jsonb->>'dish_discount_paise')::integer=30000,'both lines are placed with their discount');
+select public.test_assert((select count(*) filter (where dish_offer_id is not null)=2 from public.order_items where order_id=(current_setting('t.tp')::jsonb->>'id')::uuid),'both order lines carry the dish offer snapshot');
+select public.test_assert((select count(*)=1 and count(*) filter (where scope='dish' and offer_id=current_setting('t.two')::uuid and discount_paise=30000)=1
+  from public.offer_redemptions where order_id=(current_setting('t.tp')::jsonb->>'id')::uuid),'exactly one redemption for an offer used on two lines, with the summed discount');
+select public.test_assert((select count(*)=1 from public.offer_redemptions where offer_id=current_setting('t.two')::uuid) and (select (v->0->>'uses')::integer=1 and (v->0->>'discount_given_paise')::integer=30000
+    from (select public.td_as(5,format($q$select public.offer_usage_stats('10000000-0000-4000-8000-000000000001',%L)$q$,current_setting('t.two'))) v) q),
+  'the usage stats count that offer once');
 rollback;

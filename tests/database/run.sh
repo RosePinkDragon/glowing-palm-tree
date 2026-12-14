@@ -37,10 +37,15 @@ for db in all_fresh all_existing; do
     if [[ "$migration" == supabase/migrations/20261210120000_default_delivery_address.sql ]]; then
       sql_file tests/database/default-addresses-before-migration.sql
     fi
+    if [[ "$migration" == supabase/migrations/20261215120000_dish_offers.sql ]]; then
+      sql_file tests/database/offers-dish-before-migration.sql
+    fi
     sql_file "$migration"
   done
   sql_file supabase/seed.sql
   sql_file tests/database/helpers.sql
+  # The legacy offers written before the dish-offers migration (removes them again).
+  sql_file tests/database/offers-dish-upgrade.sql
   for suite in "${self_contained[@]}"; do sql_file "tests/database/$suite.sql"; done
   sql_file tests/database/final-fixture.sql
   for suite in "${shared_fixture[@]}"; do sql_file "tests/database/$suite.sql"; done
