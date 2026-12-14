@@ -294,6 +294,28 @@ test('the quote signature changes with quantities, prices and the fee', () => {
   assert.notEqual(base, quoteSignature(lines, 3000, 0));
 });
 
+test('dish pricing round-trips the exact server snapshot and rejects stale terms', () => {
+  const plain = capturePricing(lines, 2000, 0);
+  const dish = { id: 'lunch', name: 'Lunch', kind: 'dish_price' as const, price_paise: 10000 };
+  const quote = { ...plain, lines: [{ ...plain.lines[0], dish_offer: dish, dish_discount_paise: 40000, line_total_paise: 20000 }],
+    dish_discount_paise: 40000, subtotal_paise: 20000, total_paise: 22000 };
+  const shipping = { ...quote, discount_paise: 2000, offer: { ...offer, kind: 'free_delivery' as const }, total_paise: 20000 };
+  for (const [server, savings] of [[quote, 40000], [shipping, 42000]] as const) {
+    const terms = quotedOffer(server);
+    const captured = capturePricing(lines, 2000, 0, terms);
+    assert.equal(JSON.stringify(captured), JSON.stringify(server));
+    assert.notEqual(captured, server);
+    assert.notEqual(captured.lines[0].dish_offer, server.lines[0].dish_offer);
+    if ('offer' in server) assert.notEqual(captured.offer, server.offer);
+    assert.deepEqual(billTotals(60000, 2000, terms), { discountPaise: savings, totalPaise: server.total_paise });
+    for (const cart of [[{ item: item('b', 30000), quantity: 2 }], [{ item: item('a', 29000), quantity: 2 }], [{ ...lines[0], quantity: 1 }]]) {
+      assert.deepEqual(capturePricing(cart, 2000, 0, terms), capturePricing(cart, 2000, 0));
+    }
+    assert.deepEqual(capturePricing(lines, 3000, 0, terms), capturePricing(lines, 3000, 0));
+    assert.deepEqual(capturePricing(lines, 2000, 100, terms), capturePricing(lines, 2000, 100));
+  }
+});
+
 test('accepted pricing carries the server discount and offer, and matches the server quote', () => {
   const none = capturePricing(lines, 2000, 0);
   assert.equal('discount_paise' in none || 'offer' in none, false, 'no offer: exactly the old contract');

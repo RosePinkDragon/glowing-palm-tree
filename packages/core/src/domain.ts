@@ -78,6 +78,8 @@ export interface OrderLine {
   quantity: number;
   unitPricePaise: number;
   lineTotalPaise: number;
+  dishDiscountPaise?: number;
+  dishOffer?: { id: string; name: string; kind: 'dish_price'; pricePaise: number };
 }
 
 export interface Order {
@@ -91,6 +93,8 @@ export interface Order {
   subtotalPaise: number;
   deliveryFeePaise: number;
   totalPaise: number;
+  /** Already reflected in the subtotal and line totals. */
+  dishDiscountPaise?: number;
   /** Rupees off, in paise, from the offer applied at checkout (#182); absent when there was none. total = subtotal + delivery - discount. */
   discountPaise?: number;
   /** Snapshot of the offer applied (#182); stays correct after the offer changes or ends. */

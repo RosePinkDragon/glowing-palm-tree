@@ -72,7 +72,9 @@ async function fixture(slug: 'ammu-sammu' | 'kokani-dine-inn' = 'ammu-sammu') {
   const state = {
     requests: [] as Req[], offers: [row()] as Record<string, unknown>[], redemptions: [] as { id: string; offer_id: string; orders: { status: string; discount_paise: number } }[],
     /** Answers for the next write(s): consumed in order. */
-    writes: [] as (() => Response)[], member: true, gone: false, statsFail: false, endless: false, dayOrders: [] as { id: string; offer_id: string; offer_name: string; offer_code: string | null; offer_kind: string; discount_paise: number }[],
+    writes: [] as (() => Response)[], member: true, gone: false, statsFail: false, endless: false,
+    dayOrders: [] as { id: string; offer_id: string | null; offer_name: string | null; offer_code: string | null; offer_kind: string | null;
+      discount_paise: number; dish_discount_paise?: number; order_items?: unknown[] }[],
   };
   globalThis.fetch = async (url, init) => {
     const target = new URL(String(url));
@@ -83,6 +85,11 @@ async function fixture(slug: 'ammu-sammu' | 'kokani-dine-inn' = 'ammu-sammu') {
     const method = String(init?.method ?? 'GET'), headers = new Headers(init?.headers);
     const req: Req = { method, path: target.pathname.split('/').pop()!, query: target.searchParams, body: init?.body ? JSON.parse(String(init.body)) : undefined, accept: headers.get('accept') ?? '' };
     state.requests.push(req);
+    if (req.path === 'save_offer_dishes' || req.path === 'menu_items') {
+      const next = state.writes.shift();
+      assert.ok(next, 'unexpected dish write');
+      return next();
+    }
     assert.notEqual(method, 'DELETE', 'offers are never deleted');
     if (req.path === 'offer_usage_stats') {
       if (state.statsFail) return Response.json({ code: 'XX000', message: 'boom', details: null, hint: null }, { status: 500 });
@@ -109,6 +116,81 @@ async function fixture(slug: 'ammu-sammu' | 'kokani-dine-inn' = 'ammu-sammu') {
 }
 const dbError = (status: number, code: string, message: string, details: string | null = null) => () => Response.json({ code, message, details, hint: null }, { status });
 const rejects = (promise: Promise<unknown>, code: string) => assert.rejects(promise, (e: unknown) => e instanceof ServiceError && e.code === code && !e.message.includes('relation'));
+
+const dishes = [{ menuItemId: otherId, specialPricePaise: 0 }];
+const wire = [{ menu_item_id: otherId, special_price_paise: 0 }];
+const dishInput: OfferInput = { ...input, kind: 'dish_price', value: null, maxDiscountPaise: null, minOrderPaise: 0, applyMode: 'automatic', code: null, dishes };
+const dishRow = (version: number, paused: boolean, offer_dishes = wire) => row({ version, paused, offer_dishes, kind: 'dish_price',
+  value: null, max_discount_paise: null, min_order_paise: 0, apply_mode: 'automatic', code: null });
+
+test('dish terms require automatic application and distinct, valid rows with indexed errors', () => {
+  assert.deepEqual(validateOffer(dishInput).dishes, dishes);
+  assert.deepEqual(fields(() => validateOffer({ ...dishInput, value: 1, minOrderPaise: 1, applyMode: 'code', code: 'SAVE' })), ['applyMode', 'code', 'minOrder', 'value']);
+  for (const invalid of [[], Array(51).fill(dishes[0]), [{ ...dishes[0], specialPricePaise: -1 }]]) {
+    assert.deepEqual(fields(() => validateOffer({ ...dishInput, dishes: invalid })), ['dishes']);
+  }
+  assert.throws(() => validateOffer({ ...dishInput, dishes: [...dishes, ...dishes, { menuItemId: offerId, specialPricePaise: 1.5 }] }),
+    (e: unknown) => e instanceof OfferValidationError && Object.keys(e.dishErrors).join() === '1,2');
+});
+
+test('dish creation and editing save while paused and resume only a previously running offer at the returned version', async () => {
+  for (const mode of ['create', 'active', 'paused']) {
+    const { service, state, cleanup, writes } = await fixture();
+    try {
+      const paused = mode === 'paused', create = mode === 'create', version = create ? 1 : 5;
+      state.offers = [dishRow(4, paused)];
+      assert.deepEqual((await service.listOffers())[0].dishes, dishes);
+      state.writes.push(() => Response.json(create ? dishRow(1, true, []) : [dishRow(5, true)]),
+        () => Response.json({ offer_id: offerId, version: version + 1, dishes: wire }),
+        () => Response.json([dishRow(version + 2, false)]));
+      const result = create ? await service.createOffer(dishInput) : await service.updateOffer(offerId, 4, dishInput);
+      assert.equal(result.paused, paused);
+      assert.equal(result.version, version + (paused ? 1 : 2));
+      assert.deepEqual(result.dishes, dishes);
+      const first = writes()[0].body as Record<string, unknown>;
+      assert.equal(first.paused, true);
+      assert.equal('dishes' in first, false);
+      assert.deepEqual(state.requests.find(r => r.path === 'save_offer_dishes')?.body, { p_offer_id: offerId, p_expected_version: version, p_dishes: wire });
+      assert.equal(writes().length, paused ? 1 : 2);
+      if (!paused) {
+        assert.deepEqual(writes()[1].body, { paused: false });
+        assert.equal(writes()[1].query.get('version'), 'eq.' + (version + 1));
+      }
+    } finally { cleanup(); }
+  }
+});
+
+test('dish save refusals, stale and malformed replies never activate the draft', async () => {
+  const { service, state, cleanup, writes } = await fixture();
+  try {
+    state.offers = [dishRow(4, true, [])];
+    await rejects(service.resumeOffer(offerId, 4), 'INVALID_OFFER');
+    assert.equal(writes().length, 0);
+    for (const detail of ['DISH_COUNT', 'DISH_INVALID', 'DISH_DUPLICATE', 'DISH_NOT_FOUND', 'PRICE_NOT_BELOW_MENU', 'NOT_DISH_OFFER', 'OFFER_LOCKED', 'OFFER_STALE', 'INVALID_RESPONSE']) {
+      const code = detail === 'OFFER_LOCKED' ? 'PT409' : detail === 'OFFER_STALE' ? '40001' : '22023';
+      state.writes.push(() => Response.json(dishRow(1, true, [])), detail === 'INVALID_RESPONSE'
+        ? () => Response.json({ offer_id: offerId, version: 2, dishes: [] }) : dbError(409, code, 'relation', detail));
+      await rejects(service.createOffer(dishInput), detail);
+    }
+    assert.ok(writes().every(r => r.method === 'POST' && (r.body as { paused: boolean }).paused));
+    state.writes.push(dbError(409, '23503', 'violates foreign key constraint "offer_dishes_menu_fk"'));
+    await rejects(service.deleteMenuItem(otherId), 'DISH_IN_OFFER');
+  } finally { cleanup(); }
+});
+
+test('dish-only and mixed orders count once per order and once per distinct offer', async () => {
+  const { service, state, cleanup } = await fixture();
+  try {
+    const item = { dish_offer_id: otherId, dish_offer_name: 'Lunch', dish_offer_kind: 'dish_price', dish_discount_paise: 100 };
+    const base = { id: 'a', offer_id: null, offer_kind: null, offer_name: null, offer_code: null, discount_paise: 0, dish_discount_paise: 200, order_items: [item, item] };
+    state.dayOrders = [base, { ...base, id: 'b', offer_id: offerId, offer_kind: 'flat', offer_name: 'Tea', discount_paise: 50 }];
+    const day = await service.getDayOffers('2026-01-01');
+    assert.deepEqual([day.orderCount, day.totalGivenPaise], [2, 450]);
+    assert.deepEqual(day.used.map(o => [o.kind, o.uses, o.givenPaise]), [['dish_price', 2, 400], ['flat', 1, 50]]);
+    state.dayOrders = [{ ...base, dish_discount_paise: 201 }];
+    await rejects(service.getDayOffers('2026-01-01'), 'INVALID_RESPONSE');
+  } finally { cleanup(); }
+});
 
 test('listOffers derives status and totals from redemptions on non-cancelled orders', async () => {
   const { service, state, cleanup } = await fixture('kokani-dine-inn');
@@ -216,6 +298,7 @@ test('pause, resume and end each change one offer in one statement', async () =>
   try {
     state.writes.push(() => Response.json([row({ paused: true, version: 5 })]));
     assert.equal((await service.pauseOffer(offerId, 4)).status, 'paused');
+    state.offers = [row({ paused: true, version: 5 })];
     state.writes.push(() => Response.json([row({ paused: false, version: 6 })]));
     assert.equal((await service.resumeOffer(offerId, 5)).status, 'active');
     state.writes.push(() => Response.json([row({ ends_at: '2026-11-01T12:00:00+00:00', version: 7 })]));
@@ -294,7 +377,9 @@ test('getDayOffers totals a day from the orders\' own offer snapshots, and lists
     assert.deepEqual([today.orderCount, today.totalGivenPaise], [3, 19000]);
     assert.deepEqual(today.running?.map(r => r.name), ['Quiet one'], 'active offers with no use today; used and paused ones are not listed as running');
     const read = state.requests.find(r => r.path === 'orders')!;
-    assert.equal(read.query.get('business_id'), 'eq.business'); assert.equal(read.query.get('status'), 'neq.cancelled'); assert.equal(read.query.get('offer_id'), 'not.is.null');
+    assert.equal(read.query.get('business_id'), 'eq.business'); assert.equal(read.query.get('status'), 'neq.cancelled');
+    assert.equal(read.query.get('or'), '(offer_id.not.is.null,dish_discount_paise.gt.0)');
+    assert.match(read.query.get('select') ?? '', /order_items\(dish_offer_id,dish_offer_name,dish_offer_kind,dish_discount_paise\)/);
     assert.deepEqual([read.query.getAll('created_at')[0], read.query.getAll('created_at')[1]], [`gte.${new Date(Date.parse(day + 'T00:00:00Z') - 330 * 60000).toISOString()}`, `lt.${new Date(Date.parse(day + 'T00:00:00Z') - 330 * 60000 + 86400000).toISOString()}`], 'the day is an India-time day');
     const past = await service.getDayOffers('2026-01-05');
     assert.deepEqual([past.running, past.used.length], [[], 2]);
