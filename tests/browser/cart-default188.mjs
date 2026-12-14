@@ -126,9 +126,16 @@ try {
       await shot('non-default-checkbox');
       // Space and Enter each toggle once; changing the address resets the tick; going back to the default hides the checkbox.
       await checkbox().focus();
-      await page.keyboard.press(' '); assert.equal(await checkbox().getAttribute('aria-checked'), 'true', 'Space ticks');
-      await page.keyboard.press(' '); assert.equal(await checkbox().getAttribute('aria-checked'), 'false', 'Space unticks, no double toggle');
-      await page.keyboard.press('Enter'); assert.equal(await checkbox().getAttribute('aria-checked'), 'true', 'Enter ticks');
+      // The tick lands a moment after the key press, so poll for the expected value, then wait briefly and read it again: a double toggle would flip it back.
+      const tickIs = async (want, message) => {
+        let got;
+        for (const end = Date.now() + 5000; Date.now() < end;) { got = await checkbox().getAttribute('aria-checked'); if (got === want) break; await page.waitForTimeout(50); }
+        assert.equal(got, want, message);
+        await page.waitForTimeout(150); assert.equal(await checkbox().getAttribute('aria-checked'), want, message + ' (and stays)');
+      };
+      await page.keyboard.press(' '); await tickIs('true', 'Space ticks');
+      await page.keyboard.press(' '); await tickIs('false', 'Space unticks, no double toggle');
+      await page.keyboard.press('Enter'); await tickIs('true', 'Enter ticks');
       await button('Change delivery address').click(); await radio('Work').click(); await button('Deliver to Work').click(); await text('Deliver to Work').waitFor();
       assert.equal(await checkbox().count(), 0); await button('Change delivery address').click(); await radio('Home').click(); await button('Deliver to Home').click();
       await text('Deliver to Home').waitFor(); assert.equal(await checkbox().getAttribute('aria-checked'), 'false', 'the tick is reset when the selection changes');
