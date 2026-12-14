@@ -25,7 +25,8 @@ function fixture(mode = 'pre-release-baseline', options = {}) {
     }
     assert.equal(path, `/repos/${repository}/contents/${policyPath}?ref=${sha}`, 'only the policy at the resolved main commit may be read');
     if (options.fileError) throw Object.assign(new Error('contents API failure'), { status: options.fileError });
-    return { data: options.file ?? { type: 'file', path: policyPath, encoding: 'base64', content: Buffer.from(options.json ?? JSON.stringify({ mode, baseline: { version: '20261117000000', commit: baselineCommit } })).toString('base64') } };
+    const baseline = mode === 'frozen' ? { version: '20261117000000', commit: baselineCommit } : null;
+    return { data: options.file ?? { type: 'file', path: policyPath, encoding: 'base64', content: Buffer.from(options.json ?? JSON.stringify({ mode, baseline })).toString('base64') } };
   };
   return { calls, request, run: (files = [], body = '') => evaluateTrustedMigrations({ repository, request, files, body, headSha }) };
 }
@@ -49,6 +50,20 @@ test('baseline additions, copies and renames into migrations are refused; baseli
     { filename: migration('moved'), previous_filename: 'old.sql', status: 'renamed' },
   ]) assert.equal((await fixture().run([change])).errors.length, 1);
   assert.deepEqual((await fixture().run([{ filename: migration('baseline'), status: 'modified' }])).errors, []);
+});
+
+test('baseline replacement requires a policy change on main and an explicit override', async () => {
+  const files = [
+    { filename: `supabase/migrations/${baselineFile}`, status: 'removed' },
+    { filename: migration('20261215120000_dish_offers'), status: 'removed' },
+    { filename: migration('20261216000000_baseline'), status: 'added' },
+  ];
+  const override = 'Issue: #368\nMigration-Policy-Override: replace the unapplied development chain';
+  assert.match((await fixture('frozen').run(files, override)).errors.join(), /frozen.*forward-only/i);
+  const preRelease = fixture('pre-release-baseline');
+  assert.match((await preRelease.run(files)).errors.join(), /do not add migration files/);
+  assert.deepEqual((await preRelease.run(files, override)).errors, []);
+  assert.ok(preRelease.calls.every(path => !path.includes('/compare/') && !path.includes('/contents/supabase/migrations')));
 });
 
 test('existing explicit migration override works for baseline additions but cannot rewrite frozen history', async () => {

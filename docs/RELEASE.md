@@ -12,11 +12,13 @@ Bootstrap hosted Auth in the dashboard before running either promotion command. 
 
 ### 1. Create the Supabase project and push the database
 
+Wait for #368 to finish and confirm the migration policy is frozen on `main` before starting this step.
+
 1. In the Supabase dashboard create a new, empty project. Note the project ref, the Project URL (**Connect**) and the publishable (or legacy `anon`) key (**Project Settings → API Keys**). Never use or expose the service-role key in Vercel.
 2. From a trusted machine: `supabase login`, then `supabase link --project-ref <project-ref>`. Check the printed ref is the new project and not another one (the two `dukan-dar` projects are unrelated Prisma databases and must never be linked).
-3. Set up the hosted Auth settings in step 4 before the migration preflight. Deploy the Send SMS function in step 2 before enabling its hook. Then run `npm run supabase:config-push -- --db --project-ref <project-ref>`. On an empty project this applies only `supabase/migrations/20261117000000_baseline.sql` (schema, no data). Do not use `supabase/seed.sql`; it is demonstration data. Unverified CLI behavior: the CLI may complain that `SUPABASE_AUTH_CAPTCHA_SECRET` (or another `env()` value in `supabase/config.toml`) is not set; if so, export a placeholder value for that one command only. `db push` and `functions deploy` do not push Auth config.
+3. Set up the hosted Auth settings in step 4 before the migration preflight. Deploy the Send SMS function in step 2 before enabling its hook. Then run `npm run supabase:config-push -- --db --project-ref <project-ref>`. On an empty project this applies the reviewed migration history from `main`, starting with the recorded baseline. Do not use `supabase/seed.sql`; it is demonstration data. Unverified CLI behavior: the CLI may complain that `SUPABASE_AUTH_CAPTCHA_SECRET` (or another `env()` value in `supabase/config.toml`) is not set; if so, export a placeholder value for that one command only. `db push` and `functions deploy` do not push Auth config.
 4. Create the two businesses and set kitchen points and the 12 km delivery radius with the SQL in [Supabase and launch data](#supabase-and-launch-data), step 5. `order_prefix` cannot be changed afterwards. Leave `ordering_enabled` false until the staging checks in step 9 pass, then enable ordering per business (**confirm in dashboard** or SQL editor; this is the existing owner setting).
-5. Migrations are now forward-only: see [Migration policy](#migration-policy-frozen). Any later schema change is a new timestamped file.
+5. Migrations are now forward-only. Add any later schema change as a new timestamped file under the [migration policy](#migration-policy).
 
 ### 2. Deploy the Edge Functions
 
@@ -396,29 +398,29 @@ select public.set_delivery_radius('kokani-dine-inn', 12000, 'Owner decision 16 N
 
 PostGIS schema: the SQL above uses `extensions.`, which is where Supabase installs PostGIS. Check with `select extnamespace::regnamespace from pg_extension where extname = 'postgis';`. If it returns `public` (PostGIS was already installed there), change `extensions.st_setsrid` and `extensions.st_makepoint` to `public.st_setsrid` and `public.st_makepoint` (or drop the prefix). `set_delivery_radius` looks up the schema itself and needs no change. `tests/database/saved-addresses.sql` runs these same statements against both layouts. The seed (`supabase/seed.sql`) sets the same kitchen points for the demonstration rows only and creates no delivery area. `set_delivery_radius` records the source, the version (`radius-12000m`) and the verification time; it does not change `ordering_enabled`. If a kitchen point is moved later, run `set_delivery_radius` again; the area does not follow it. For a new restaurant (for example in Dapoli), insert its row, set its `kitchen_location`, then run `select public.set_delivery_radius('<slug>', <metres>, '<who decided, and when>');`. A drawn boundary can still replace a circle by setting `service_area` and those three fields directly. Confirm actual menu items and prices, delivery fees, minimum orders, and cash-on-delivery terms with the businesses. Replace demo data, review `is_demo` and `ordering_enabled`, and test the server-enforced checkout and geographic boundary before enabling real orders.
 
-## Migration policy (frozen)
+## Migration policy
 
-Tracked by issue #131; frozen for the web launch under #15. `supabase/migrations/20261117000000_baseline.sql` is the single baseline (it replaced the 17 development migrations, squashed in #131 slice S3). The policy is now **frozen**: the baseline version and the commit that fixed its content are recorded in `supabase/migration-policy.json`:
+Issue #131 created the first baseline, and #15 froze it ahead of launch. The owner confirmed that no persistent project has applied the migration chain. For #368, `supabase/migration-policy.json` temporarily uses **pre-release-baseline** mode:
 
 ```json
-{ "mode": "frozen", "baseline": { "version": "20261117000000", "commit": "b946a2db742dcc543b3ea8bbb3a2b97c1fa9fc5d" } }
+{ "mode": "pre-release-baseline", "baseline": null }
 ```
 
-The freeze is recorded at release cutover, before the baseline is pushed to the owner's new Supabase project (runbook step 1). Local disposable PostgreSQL/PostGIS runs in tests do not count as applying it.
+After this policy change merges, a separate PR will replace the unapplied chain with a single baseline. The final PR will restore **frozen** mode and record the new baseline version and the squash merge commit before the first hosted push. Local disposable PostgreSQL/PostGIS runs in tests do not count as applying the chain to a persistent project.
 
-The mode lives in `supabase/migration-policy.json` and is checked by `npm run pr:preflight` (author-run before publishing; the mode is read from `main`, so a PR cannot loosen its own rules). The trusted `Delivery policy` CI check also applies this guard, reading the policy pinned to a resolved main commit rather than using the PR's proposed policy. Unprivileged App CI separately validates that the checked-in proposed file is a JSON object with a known mode and, for `frozen`, a baseline with a 14-digit `version` and a 40-character lowercase `commit`, so malformed configuration cannot poison later trusted runs. The freeze takes effect for other PRs once this change merges into main.
+The mode lives in `supabase/migration-policy.json` and is checked by `npm run pr:preflight` (author-run before publishing; the mode is read from `main`, so a PR cannot loosen its own rules). The trusted `Delivery policy` CI check also applies this guard, reading the policy pinned to a resolved main commit rather than using the PR's proposed policy. Unprivileged App CI separately validates that the checked-in proposed file is a JSON object with a known mode and, for `frozen`, a baseline with a 14-digit `version` and a 40-character lowercase `commit`, so malformed configuration cannot poison later trusted runs. Each policy change takes effect once it merges into `main`.
 
 | Mode | Meaning | Guard |
 | --- | --- | --- |
 | `pre-release-open` | Squash not yet done; feature PRs may still add migration files. | Warns on added migration files. |
-| `pre-release-baseline` | One baseline exists and is not yet applied anywhere persistent. Fold schema changes into it. | Fails when a PR adds a file under `supabase/migrations/`. Override with a `Migration-Policy-Override: <reason>` line in the PR body. |
-| `frozen` (current) | Baseline applied or about to be applied to a persistent environment. Forward-only. | Fails when a PR modifies, deletes or renames an existing migration file, including the baseline. A new file must sit directly under the exact lowercase `supabase/migrations/` prefix (nested paths and other casings are rejected) and be named `<14-digit timestamp>_<name>.sql` (lowercase letters, digits, underscores). The timestamp must be a real UTC calendar date and time (month 13, day 32 or hour 99 is rejected), after the baseline version, and no more than one year ahead. The trusted check also verifies, through the GitHub API at the PR head, that `supabase/migrations/<baseline.version>_*.sql` exists and that `baseline.commit` exists and is an ancestor of the head (no checkout depth involved). No override. |
+| `pre-release-baseline` (current) | Fold unapplied schema changes into one baseline. | Fails when a PR adds a file under `supabase/migrations/`. The #368 replacement needs a `Migration-Policy-Override: <reason>` line in the PR body. |
+| `frozen` | Baseline applied or about to be applied to a persistent environment. Forward-only. | Fails when a PR modifies, deletes or renames an existing migration file, including the baseline. A new file must sit directly under the exact lowercase `supabase/migrations/` prefix (nested paths and other casings are rejected) and be named `<14-digit timestamp>_<name>.sql` (lowercase letters, digits, underscores). The timestamp must be a real UTC calendar date and time (month 13, day 32 or hour 99 is rejected), after the baseline version, and no more than one year ahead. The trusted check also verifies, through the GitHub API at the PR head, that `supabase/migrations/<baseline.version>_*.sql` exists and that `baseline.commit` exists and is an ancestor of the head (no checkout depth involved). No override. |
 
 Repairing a bad policy: once frozen, a missing or malformed `baseline.version` or `baseline.commit` on `main` makes the trusted check fail for every PR, including the PR that would repair it. This is fail-closed by design, so the repair needs an owner/admin path, for example a direct fix on `main` by the repository owner.
 
 Rules:
 
-- Never edit the baseline. Change the schema only by adding a new timestamped migration, then apply it with `npm run supabase:config-push -- --db --project-ref <project-ref>` from a trusted machine.
+- Once the policy is frozen, change the schema only by adding a new timestamped migration. The owner applies it with `npm run supabase:config-push -- --db --project-ref <project-ref>` from a trusted machine.
 - Never rewrite, reorder or delete applied migration history, and never reset a database holding real data to comply with this policy.
 - The two `dukan-dar` Supabase projects are separate Prisma-managed databases. Never link, push to or otherwise change them. Verify the intended project ref and its migration history are new and empty before any database write.
 - Use the checked wrapper for promotions (see the runbook).
