@@ -1,4 +1,8 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { test } from 'node:test';
 import { evaluateAudit } from './dependency-audit.mjs';
 
@@ -39,4 +43,48 @@ test('invalid exceptions, registry errors and untraceable advisories fail closed
   const malformed = report();
   delete malformed.vulnerabilities.transitive;
   assert.throws(() => blocked(malformed), /unresolved dependency advisory/);
+});
+
+test('the CLI audits both locks independently and never applies workspace exceptions to EAS', t => {
+  const root = mkdtempSync(join(tmpdir(), 'dependency-audit-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  for (const dir of ['.github/tools/eas', '.github/scripts', 'docs/policy']) {
+    mkdirSync(join(root, dir), { recursive: true });
+  }
+  const script = join(root, '.github/scripts/dependency-audit.mjs');
+  copyFileSync(new URL('./dependency-audit.mjs', import.meta.url), script);
+  const write = (file, value) => writeFileSync(join(root, file), JSON.stringify(value));
+  write('package-lock.json', { packages });
+  write('docs/policy/npm-audit-allowlist.json', [{ ...exception, expires: '2999-01-01' }]);
+  write('report.json', report());
+  writeFileSync(join(root, 'npm'), `#!/bin/sh
+[ "$1" = audit ] && [ "$2" = --package-lock-only ] || exit 2
+/bin/cat report.json
+exit 1
+`, { mode: 0o755 });
+  const run = () => spawnSync(process.execPath, [script], {
+    cwd: root, env: { PATH: root, LC_ALL: 'C' }, encoding: 'utf8', timeout: 10000,
+  });
+  const tool = '.github/tools/eas';
+  write(`${tool}/package-lock.json`, { packages });
+  write(`${tool}/report.json`, report());
+  const high = run();
+  assert.equal(high.status, 1, high.stderr);
+  assert.match(high.stdout, /accepted until 2999-01-01[\s\S]*Auditing \.github\/tools\/eas\/package-lock.json[\s\S]*1 blocking/);
+
+  write(`${tool}/package-lock.json`, { packages: { [path]: { version: '2.0.0' } } });
+  write(`${tool}/report.json`, report('moderate'));
+  const moderate = run();
+  assert.equal(moderate.status, 0, moderate.stderr);
+  assert.match(moderate.stdout, /transitive@2\.0\.0: reported/);
+  write(`${tool}/report.json`, { error: { code: 'E503' } });
+  const malformed = run();
+  assert.equal(malformed.status, 1);
+  assert.match(malformed.stderr, /usable v2 advisory report/);
+
+  write('report.json', report('critical'));
+  write(`${tool}/report.json`, report('low'));
+  const critical = run();
+  assert.equal(critical.status, 1);
+  assert.match(critical.stdout, /critical .*blocked[\s\S]*low .*reported/);
 });
