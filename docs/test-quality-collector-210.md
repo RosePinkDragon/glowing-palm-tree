@@ -1,6 +1,6 @@
 # Performance collector test decisions (#210)
 
-This slice uses the [test inventory](test-quality-baseline-205.md) and the isolated mutation method from the [mutation pilot](mutation-pilot-208.md). The collector has three independent responsibilities. The client decides which observations to send. The Edge Function validates untrusted requests before storage. PostgreSQL enforces admission and stores durable histogram counts. Each layer keeps its own tests.
+The original audit uses the [test inventory](test-quality-baseline-205.md) and the isolated mutation method from the [mutation pilot](mutation-pilot-208.md). The collector has three independent responsibilities. The client decides which observations to send. The Edge Function validates untrusted requests before storage. PostgreSQL enforces admission and stores durable histogram counts. Each layer keeps its own tests.
 
 ## Client package
 
@@ -54,9 +54,9 @@ This slice uses the [test inventory](test-quality-baseline-205.md) and the isola
 
 The adjacent [parallel admissions test](../tests/database/performance-collector-races.sh) remains the evidence for concurrent rate admission. Every original case remains. The mutations below apply to the strengthened tests.
 
-## Targeted mutation results
+## Slice 3 targeted mutation results
 
-Original tests came from `0df4f48`. Both versions passed unmodified controls. Each change below was applied independently to a temporary source copy or disposable database. The original selected test passed each mutant.
+Original tests came from `0df4f48`. Both versions passed unmodified controls. Each change below was applied independently to a temporary source copy or disposable database. The original selected test passed each mutant. The version change escaped the Node client test only. The original Deno handler suite already rejected it.
 
 | Defect applied | Revised test and observed output |
 | --- | --- |
@@ -73,9 +73,9 @@ node --test --test-isolation=none --test-name-pattern='histograms use' packages/
 deno test --node-modules-dir=none --filter 'limits batch rows' supabase/functions/performance-collector/handler_test.ts
 ```
 
-## Counts and wall time
+## Slice 3 counts and wall time
 
-Run the following commands on the baseline and on this slice. The SQL timings cover only the test file against its preloaded local database. The SQL declaration count is a count of explicit assertion sites and excludes loop iterations and exception checks.
+Run the following commands on the baseline and on the merged slice 3 tests. The SQL timings cover only the test file against its preloaded local database. The SQL declaration count is a count of explicit assertion sites and excludes loop iterations and exception checks.
 
 ```sh
 time node --test --test-isolation=none packages/notifications/test/performance.test.ts
@@ -91,3 +91,48 @@ time docker exec -i "$container" psql -X -q -v ON_ERROR_STOP=1 -U postgres -d "$
 | PostgreSQL focused | `19` assertion sites, exit `0`, `real 0m0.153s` | `20` assertion sites, exit `0`, `real 0m0.124s` |
 
 These are single observations on a shared machine. App CI covers the client in Node quality, the handler in dispatcher, and the SQL file and parallel admissions scenario in PostGIS/RLS.
+
+## Slice 4 admission boundaries
+
+The tables above describe the original audit. This follow-up keeps every other case unchanged. No test substitutes for a different layer and none was removed or merged.
+
+| Test or scenario | Decision | Behavior and evidence |
+| --- | --- | --- |
+| Client histogram | Strengthen | Restore the parser round trip on the actual serialized payload alongside the independent expected counts. The client already calls the parser internally. Lowering the per-row maximum to 39 made both versions fail before sending. |
+| Edge batch limits | Strengthen | Store a single observation intact. Refuse a zero count alone or after a valid row with the fixed error and no storage call. Both lower-bound mutations below previously passed. |
+| Edge trusted IP | Strengthen | Require exactly one ingestion with the expected network for each accepted spelling, including the longest mixed IPv6 form. Reject an extra digit with the same generic response as other invalid headers and no storage call. A tighter limit previously passed. |
+| SQL invalid batch loop | Strengthen | Reject the first excess observation across rows as well as larger overruns, even when the Edge Function is bypassed. Include the failing synthetic batch in the diagnostic. The relaxed SQL cap previously passed. |
+
+### Reproduction and results
+
+Use `git show 54b13db:<test-path>` for the baseline. Copy the focused tests and their imports into temporary directories preserving relative paths. Run the full files below with the original source, then with each independent substitution. For SQL, use a fresh local database per entry. Load `tests/database/fixture.sql` and a copy of `supabase/migrations/20261210180000_performance_collector.sql` before running the SQL test. The SQL count excludes loop iterations and exception handlers.
+
+```sh
+time node --test --test-isolation=none packages/notifications/test/performance.test.ts
+time deno test --node-modules-dir=none supabase/functions/performance-collector/handler_test.ts
+rg -c '^[[:space:]]*(select|perform) public\.test_assert\(' tests/database/performance-collector.sql
+time psql -X -q -v ON_ERROR_STOP=1 -U postgres -d "$db" < tests/database/performance-collector.sql
+```
+
+| Unmodified source | Before | After |
+| --- | --- | --- |
+| Node | 9 passed, 0 failed, 0 skipped | 9 passed, 0 failed, 0 skipped |
+| Deno | 6 passed, 0 failed | 6 passed, 0 failed |
+| PostgreSQL | 20 assertion sites, exit 0 | 20 assertion sites, exit 0 |
+
+Wall seconds for the passing controls follow in execution order. The Node and Deno harness measured elapsed time around each command using Python's `time.monotonic()`. Deno includes type checking. The first SQL run crossed the suite's rate-window wait. These samples do not establish a speed change.
+
+| Runner | Before | After |
+| --- | --- | --- |
+| Node | 0.501 | 0.367 |
+| Deno | 5.548, 11.072, 13.169, 5.977 | 9.501, 9.769, 4.727, 6.755 |
+| PostgreSQL | 9.122, 0.061 | 0.102, 0.061 |
+
+| Mutation | Before | After |
+| --- | --- | --- |
+| Shared parser, replace `integerIn(count, 1, MAX_OBSERVATIONS)` with `integerIn(count, 1, 39)` | Node failed, no send | Same failure |
+| Shared parser, change the count minimum to 0 | Deno passed | Failed at `zero count alone` |
+| Shared parser, change the count minimum to 2 | Deno passed | Failed at `minimum count` |
+| Handler, replace `ip.length > 45` with `ip.length > 44` | Deno passed | Failed on the valid mixed IPv6 address |
+| Handler, replace `ip.length > 45` with `ip.length > 46` | Deno passed | Passed. The extra digit still fails `isIP`. Unscoped IPv6 text fits within 45 characters and the handler separately rejects zone identifiers. This mutant appears equivalent at the request boundary. |
+| Collector migration, replace `if observations > 100 then` with `if observations > 101 then` | PostgreSQL passed | Exit 3, `Invalid sample was accepted` for counts 99 and 2 |
