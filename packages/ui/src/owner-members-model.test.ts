@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { OwnerMembershipError, ServiceError, type OwnerEvent } from '@market/services';
-import { addOwnerProblem, checkAddOwnerForm, checkOwnerPhone, endingText, isOwnerLock, ownerDate, ownerDetail, ownerEventLine, removeOwnerProblem } from './owner-members-model.ts';
+import { addOwnerProblem, checkAddOwnerForm, checkOwnerPhone, endingText, isOwnerLock, ownerDate, ownerCopy, ownerDetail, ownerEventLine, removeOwnerProblem } from './owner-members-model.ts';
 
 const now = new Date('2026-12-01T10:00:00Z');
 const refused = (code: string) => new OwnerMembershipError(code as never, 'server text');
@@ -59,4 +59,11 @@ test('remove errors map to copy, reload the list when it is stale, and lock on l
   assert.equal(removeOwnerProblem(refused('NETWORK')).kind, 'form');
   assert.equal(removeOwnerProblem(refused('SIGN_IN_REQUIRED')).kind, 'lock');
   assert.equal(isOwnerLock(refused('LAST_USABLE_OWNER')), false);
+});
+
+test('the remove confirmation says access is lost for this restaurant only and keeps the customer-account note (#317)', () => {
+  assert.equal(ownerCopy.removeBody, 'They\'ll lose owner access to this restaurant only. Their customer account isn\'t affected.');
+  assert.doesNotMatch(ownerCopy.removeBody, /owners' app/);
+  assert.match(ownerCopy.removeTitle('W'.repeat(120)), /^Remove W{120} as an owner\?$/);
+  assert.match(ownerCopy.reloadFailed, /Could not refresh the owners/);
 });
