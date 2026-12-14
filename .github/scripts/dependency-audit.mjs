@@ -75,14 +75,21 @@ export function evaluateAudit(report, packages, allowlist, today) {
 
 function main() {
   const root = fileURLToPath(new URL('../../', import.meta.url));
-  const readJson = path => JSON.parse(readFileSync(resolve(root, path), 'utf8'));
-  const { packages } = readJson('package-lock.json');
+  const allowlist = JSON.parse(readFileSync(resolve(root, 'docs/policy/npm-audit-allowlist.json'), 'utf8'));
+  auditLockfile(root, '.', allowlist);
+  // Identical package paths and versions in these trees have different exposure.
+  auditLockfile(root, '.github/tools/eas', []);
+}
+
+function auditLockfile(root, directory, allowlist) {
+  console.log(`Auditing ${directory}/package-lock.json`);
+  const cwd = resolve(root, directory);
+  const { packages } = JSON.parse(readFileSync(resolve(cwd, 'package-lock.json'), 'utf8'));
   if (!isRecord(packages)) throw new Error('package-lock.json must list pinned packages.');
-  const allowlist = readJson('docs/policy/npm-audit-allowlist.json');
   // npm exits 1 when it finds advisories. The policy below decides which of them block.
   const args = ['audit', '--package-lock-only', '--json', '--audit-level=low', '--include=dev', '--include=optional', '--include=peer'];
   const result = spawnSync('npm', args, {
-    cwd: root, encoding: 'utf8', maxBuffer: 16 * 1024 * 1024, timeout: 120_000,
+    cwd, encoding: 'utf8', maxBuffer: 16 * 1024 * 1024, timeout: 120_000,
   });
   if (result.error || ![0, 1].includes(result.status)) throw new Error('npm audit could not complete. Check npm registry availability and retry.');
   let report;

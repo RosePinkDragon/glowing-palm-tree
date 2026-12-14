@@ -587,7 +587,7 @@ Native builds use a separate EAS project per target. The identifiers in `config/
 3. Set `EXPO_TOKEN` as a secret on `release`. Set the environment variable `EAS_PROJECT_ID` to a JSON object keyed by the app names above, with each app mapped to its own Expo project UUID. Set `EXPO_OWNER` on that environment if needed. The workflow passes the selected UUID as `EXPO_PUBLIC_EAS_PROJECT_ID`.
 4. After checking the reviewer and branch protections, set the repository variable `NATIVE_RELEASE_ENABLED=true`. The [owner checklist #295](https://github.com/RosePinkDragon/glowing-palm-tree/issues/295) tracks these steps and the first live build.
 
-The locked EAS CLI tree in `.github/tools/eas` is outside the root dependency audit and Dependabot configuration. An `npm audit --prefix .github/tools/eas --json` run reported `metadata.vulnerabilities.total=20` and `metadata.vulnerabilities.high=3`. Review, remediation and automated coverage are tracked in [#356](https://github.com/RosePinkDragon/glowing-palm-tree/issues/356).
+App CI audits the isolated EAS lockfile alongside the workspace lockfile. Dependabot checks `.github/tools/eas` weekly. Before changing the CLI or its overrides, follow the [release tool audit and offline checks](npm-dependency-audit.md#native-release-tool). Keep installation separate from the step that receives the release token.
 
 ### Build a release candidate
 
