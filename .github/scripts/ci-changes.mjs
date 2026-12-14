@@ -20,7 +20,7 @@ const browser = [/^tests\/browser\//];
 const db = [/^supabase\/migrations\//, /^supabase\/seed\.sql$/, /^tests\/database\//];
 const functions = [/^supabase\/functions\//];
 // Node tests that read repository files: policy scripts, the committed Supabase config and policy files, the ruleset proposal.
-const scripts = [/^\.github\/scripts\//, /^supabase\/(?:config(?:\.local)?\.toml|migration-policy\.json)$/, /^docs\/policy\//, /^\.github\/CODEOWNERS$/];
+const scripts = [/^\.github\/scripts\//, /^\.github\/tools\//, /^\.github\/dependabot\.yml$/, /^supabase\/(?:config(?:\.local)?\.toml|migration-policy\.json)$/, /^docs\/policy\//, /^\.github\/CODEOWNERS$/];
 // Safe to skip every job: prose, agent instructions and templates that no test or build reads.
 const docs = [
   /^docs\/(?!policy\/)/, /(?:^|\/)README(?:\.md)?$/i, /^(?:apps|packages|supabase)\/.*\/README\.md$/, /^AGENTS\.md$/, /^\.agents\//, /^\.codex\//,
