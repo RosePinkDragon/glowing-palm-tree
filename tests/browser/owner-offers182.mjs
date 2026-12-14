@@ -50,7 +50,7 @@ try {
         if (path === '/rest/v1/business_memberships') return json(who === owner.id ? { role: 'admin' } : null);
         if (path === '/rest/v1/menu_items' || path === '/rest/v1/menu_categories') return json([]);
         if (path === '/rest/v1/orders') {
-          if (!q.has('offer_id')) return json([]);
+          if (q.get('or') !== '(offer_id.not.is.null,dish_discount_paise.gt.0)') return json([]);
           // The Today card's read: this restaurant's non-cancelled orders that used an offer, inside one India-time day.
           assert.equal(q.get('business_id'), `eq.${businessId}`); assert.equal(q.get('status'), 'neq.cancelled');
           const [from, to] = q.getAll('created_at').map(value => value.replace(/^(gte|lt)\./, '')), after = q.get('id')?.replace('gt.', '');
@@ -75,7 +75,9 @@ try {
           if (method === 'DELETE') { log.deletes++; return fail('42501', 'permission denied for table offers', 403); }
           if (method === 'GET') {
             if (q.get('select') === 'id') { const found = db.find(o => o.id === q.get('id').replace('eq.', '')); return json(found ? { id: found.id } : null); }
-            assert.equal(q.get('business_id'), `eq.${businessId}`); log.listReads++;
+            assert.equal(q.get('business_id'), `eq.${businessId}`);
+            if (q.has('id')) return json(db.filter(o => o.id === q.get('id').replace('eq.', '')));
+            log.listReads++;
             if (failList) { failList = false; return fail('XX000', 'database unavailable', 500); }
             return json([...db].sort((a, b) => b.created_at.localeCompare(a.created_at) || a.id.localeCompare(b.id)));
           }

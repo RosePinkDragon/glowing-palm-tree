@@ -55,8 +55,17 @@ export interface SaveMenuItemInput { diet: Diet | null; id?: string; name: strin
 export type OfferKind = 'percent' | 'flat' | 'free_delivery';
 /** The offer an order or quote used (#182). `code` is null for an automatic offer. */
 export interface OfferSnapshot { id: string; name: string; code: string | null; kind: OfferKind }
+export type DishOfferKind = 'dish_price';
+export type OwnerOfferKind = OfferKind | DishOfferKind;
+export interface OfferDish { menuItemId: string; specialPricePaise: number }
+export interface ActiveDishOffer {
+  id: string; name: string; kind: 'dish_price'; firstOrderOnly: boolean; endsAtISO: string | null; window: OfferWindow | null;
+  dishes: OfferDish[];
+}
 export interface PricingTerms {
-  lines: { menu_item_id: string; quantity: number; unit_price_paise: number; line_total_paise: number }[];
+  lines: { menu_item_id: string; quantity: number; unit_price_paise: number; line_total_paise: number;
+    dish_discount_paise?: number; dish_offer?: { id: string; name: string; kind: 'dish_price'; price_paise: number } }[];
+  dish_discount_paise?: number;
   delivery_fee_paise: number; min_order_paise: number; subtotal_paise: number; total_paise: number;
   /** Present only when an offer applies (so a cart with no offer is priced exactly as before offers existed): total = subtotal + delivery - discount. */
   discount_paise?: number; offer?: OfferSnapshot;
@@ -85,7 +94,7 @@ export interface AccountDeletionReceipt { customerId: string; state: 'deletion_p
 export interface OrderCursor { createdAtISO: string; id: string }
 export interface OrderPageOptions { cursor?: OrderCursor | null; limit?: number }
 export interface OrderPage { orders: Order[]; nextCursor: OrderCursor | null }
-export interface ServiceOptions { businessSlug: BusinessSlug; audience: AppAudience; config?: PublicConfig; storage?: SupportedStorage; /** How long quoteOrder waits before giving up (default 8 s). For tests. */ quoteTimeoutMs?: number }
+export interface ServiceOptions { businessSlug: BusinessSlug; audience: AppAudience; config?: PublicConfig; storage?: SupportedStorage; /** How long quoteOrder and listActiveDishOffers wait before giving up (default 8 s). For tests. */ quoteTimeoutMs?: number }
 
 export interface LeaveBusinessReceipt {
   customerId: string; businessId: string; requestId: string; generation: string;
@@ -322,7 +331,8 @@ export type OfferStatus = 'scheduled' | 'active' | 'paused' | 'ended' | 'used_up
 export interface OfferWindow { from: string; to: string; days: number[] }
 /** What an owner sets. `value` is a whole percent for `percent`, paise for `flat` and null for `free_delivery`. Money is paise; times are ISO instants. */
 export interface OfferInput {
-  name: string; kind: OfferKind; value: number | null; maxDiscountPaise: number | null; minOrderPaise: number;
+  dishes?: OfferDish[];
+  name: string; kind: OwnerOfferKind; value: number | null; maxDiscountPaise: number | null; minOrderPaise: number;
   applyMode: OfferApplyMode; code: string | null; firstOrderOnly: boolean; perCustomerLimit: number | null; totalLimit: number | null;
   startsAt: string | null; endsAt: string | null; window: OfferWindow | null;
 }
@@ -343,19 +353,21 @@ export function offerWindowOpen(window: OfferWindow | null, now: Date): boolean 
   return from < to ? window.days.includes(day) && t >= from && t < to : (window.days.includes(day) && t >= from) || (window.days.includes(previous) && t < to);
 }
 /** One offer as it was applied to the orders of a day: from the orders' own offer snapshot, so it stays right after the offer changes or ends. */
-export interface DayOffer { offerId: string; name: string; code: string | null; kind: OfferKind; uses: number; givenPaise: number }
+export interface DayOffer { offerId: string; name: string; code: string | null; kind: OwnerOfferKind; uses: number; givenPaise: number }
 /** `running` (today only) is the active offers with no use today, or null when they could not be read. `state` is honest about what is known: running now, active but outside its happy-hour window (see `window`), or active with a total limit whose remaining uses could not be checked. */
-export interface DayOffers { dateISO: string; used: DayOffer[]; orderCount: number; totalGivenPaise: number; running: { id: string; name: string; code: string | null; kind: OfferKind; state: 'running' | 'outside_window' | 'unconfirmed'; window: OfferWindow | null }[] | null }
-export type OfferField = 'name' | 'kind' | 'value' | 'maxDiscount' | 'minOrder' | 'applyMode' | 'code' | 'perCustomerLimit' | 'totalLimit' | 'startsAt' | 'endsAt' | 'window' | 'expectedVersion';
+export interface DayOffers { dateISO: string; used: DayOffer[]; orderCount: number; totalGivenPaise: number; running: { id: string; name: string; code: string | null; kind: OwnerOfferKind; state: 'running' | 'outside_window' | 'unconfirmed'; window: OfferWindow | null }[] | null }
+export type OfferField = 'dishes' | 'name' | 'kind' | 'value' | 'maxDiscount' | 'minOrder' | 'applyMode' | 'code' | 'perCustomerLimit' | 'totalLimit' | 'startsAt' | 'endsAt' | 'window' | 'expectedVersion';
 export const offerFieldMessages: Record<OfferField, string> = {
-  name: 'Enter a name of 3 to 40 characters.', kind: 'Choose percent off, flat off or free delivery.', value: 'Enter a percent from 1 to 90, or a flat amount from ₹1 to ₹1,000.',
+  dishes: 'Choose 1 to 50 different dishes and enter a special price below each menu price.',
+  name: 'Enter a name of 3 to 40 characters.', kind: 'Choose a supported offer type.', value: 'Enter a percent from 1 to 90, or a flat amount from ₹1 to ₹1,000.',
   maxDiscount: 'Enter a maximum discount from ₹1 to ₹1,000, for percent offers only.', minOrder: 'Enter a minimum order from ₹0 to ₹10,000.', applyMode: 'Choose automatic or code.',
   code: 'Enter a code of 4 to 15 letters and numbers, and only for offers applied by code.', perCustomerLimit: 'Enter a limit from 1 to 99.', totalLimit: 'Enter a limit from 1 to 100,000.',
   startsAt: 'Enter a valid start date and time.', endsAt: 'The end must be after the start.', window: 'Choose a from and to time that differ, and at least one day.', expectedVersion: 'Reload the offer before saving.',
 };
 export class OfferValidationError extends ServiceError {
   readonly fields: Partial<Record<OfferField, string>>;
-  constructor(fields: Partial<Record<OfferField, string>>) { super('INVALID_OFFER', 'Check the highlighted offer fields.'); this.name = 'OfferValidationError'; this.fields = fields; }
+  readonly dishErrors: Record<number, string>;
+  constructor(fields: Partial<Record<OfferField, string>>, dishErrors: Record<number, string> = {}) { super('INVALID_OFFER', 'Check the highlighted offer fields.'); this.name = 'OfferValidationError'; this.fields = fields; this.dishErrors = dishErrors; }
 }
 export type OwnerOfferErrorCode = 'OFFER_LOCKED' | 'OFFER_STALE' | 'OFFER_CODE_TAKEN' | 'OFFER_MISSING';
 const ownerOfferMessages: Record<OwnerOfferErrorCode, string> = {
@@ -368,7 +380,7 @@ const ownerOfferMessages: Record<OwnerOfferErrorCode, string> = {
 export class OwnerOfferError extends ServiceError {
   constructor(code: OwnerOfferErrorCode, cause?: unknown) { super(code, ownerOfferMessages[code], cause); this.name = 'OwnerOfferError'; }
 }
-const offerKinds: ReadonlySet<string> = new Set(['percent', 'flat', 'free_delivery']);
+const offerKinds: ReadonlySet<string> = new Set(['percent', 'flat', 'free_delivery', 'dish_price']);
 const clockPattern = /^(?:[01][0-9]|2[0-3]):[0-5][0-9]$/;
 const instant = (v: unknown): number | null => typeof v === 'string' && v.trim() !== '' && Number.isFinite(Date.parse(v)) ? Date.parse(v) : null;
 const nameProblem = (v: unknown) => typeof v !== 'string' || [...v.trim()].length < 3 || [...v.trim()].length > 40 || /[\u0000-\u001f\u007f-\u009f]/.test(v);
@@ -395,8 +407,31 @@ export function validateOffer(input: OfferInput): OfferInput {
   const w = input?.window;
   const days = w ? [...new Set(w.days)].sort((a, b) => a - b) : [];
   if (w !== null && (!w || typeof w !== 'object' || !clockPattern.test(w.from) || !clockPattern.test(w.to) || w.from === w.to || !Array.isArray(w.days) || !days.length || days.some(d => !int(d, 1, 7)))) f.window = offerFieldMessages.window;
-  if (Object.keys(f).length) throw new OfferValidationError(f);
-  return { name: input.name.trim(), kind: input.kind, value: input.value, maxDiscountPaise: input.maxDiscountPaise, minOrderPaise: input.minOrderPaise, applyMode: input.applyMode, code: input.applyMode === 'code' ? code : null,
+  const dishErrors: Record<number, string> = {};
+  const dishes: OfferDish[] = [];
+  if (input?.kind === 'dish_price') {
+    if (input.minOrderPaise !== 0) f.minOrder = dishConstraints.minOrder;
+    if (input.applyMode !== 'automatic') f.applyMode = dishConstraints.applyMode;
+    if (input.code !== null) f.code = 'Remove the code for a dish offer.';
+    if (input.value !== null) f.value = 'Set a price on each dish instead.';
+    if (!Array.isArray(input.dishes) || !input.dishes.length || input.dishes.length > 50) f.dishes = offerFieldMessages.dishes;
+    else {
+      const seen = new Set<string>();
+      for (const [index, dish] of input.dishes.entries()) {
+        if (typeof dish?.menuItemId !== 'string' || !orderIdPattern.test(dish.menuItemId)) dishErrors[index] = 'Choose a valid dish.';
+        else if (seen.has(dish.menuItemId.toLowerCase())) dishErrors[index] = 'This dish is already selected.';
+        else if (!int(dish.specialPricePaise, 0, 999999999)) dishErrors[index] = 'Enter a non-negative price in whole paise.';
+        else {
+          const menuItemId = dish.menuItemId.toLowerCase();
+          seen.add(menuItemId);
+          dishes.push({ menuItemId, specialPricePaise: dish.specialPricePaise });
+        }
+      }
+      if (Object.keys(dishErrors).length) f.dishes = offerFieldMessages.dishes;
+    }
+  } else if (input?.dishes?.length) f.dishes = 'Only dish offers can select dishes.';
+  if (Object.keys(f).length) throw new OfferValidationError(f, dishErrors);
+  return { ...(dishes.length ? { dishes } : {}), name: input.name.trim(), kind: input.kind, value: input.value, maxDiscountPaise: input.maxDiscountPaise, minOrderPaise: input.minOrderPaise, applyMode: input.applyMode, code: input.applyMode === 'code' ? code : null,
     firstOrderOnly: input.firstOrderOnly === true, perCustomerLimit: input.perCustomerLimit, totalLimit: input.totalLimit, startsAt: starts === null ? null : new Date(starts).toISOString(), endsAt: ends === null ? null : new Date(ends).toISOString(),
     window: w ? { from: w.from, to: w.to, days } : null };
 }
@@ -424,9 +459,10 @@ export function deriveOfferStatus(offer: { paused: boolean; startsAt: string | n
   if (offer.startsAt !== null && Date.parse(offer.startsAt) > t) return 'scheduled';
   return 'active';
 }
-const offerSelect = 'id, business_id, name, kind, value, max_discount_paise, min_order_paise, apply_mode, code, first_order_only, per_customer_limit, total_limit, starts_at, ends_at, window_from, window_to, window_days, paused, created_at, version';
+const offerSelect = 'id, business_id, name, kind, value, max_discount_paise, min_order_paise, apply_mode, code, first_order_only, per_customer_limit, total_limit, starts_at, ends_at, window_from, window_to, window_days, paused, created_at, version, offer_dishes(menu_item_id,special_price_paise)';
 const offerColumns = (v: OfferInput) => ({ name: v.name, kind: v.kind, value: v.value, max_discount_paise: v.maxDiscountPaise, min_order_paise: v.minOrderPaise, apply_mode: v.applyMode, code: v.code,
   first_order_only: v.firstOrderOnly, per_customer_limit: v.perCustomerLimit, total_limit: v.totalLimit, starts_at: v.startsAt, ends_at: v.endsAt, window_from: v.window?.from ?? null, window_to: v.window?.to ?? null, window_days: v.window?.days ?? null });
+const dishConstraints = { applyMode: 'Dish offers apply automatically.', minOrder: 'A dish offer has no minimum order.' };
 const offerConstraintFields: Record<string, OfferField> = { offer_name_valid: 'name', offer_kind_valid: 'kind', offer_value_valid: 'value', offer_max_discount_valid: 'maxDiscount', offer_min_order_valid: 'minOrder', offer_apply_mode_valid: 'applyMode',
   offer_code_valid: 'code', offer_per_customer_limit_valid: 'perCustomerLimit', offer_total_limit_valid: 'totalLimit', offer_dates_valid: 'endsAt', offer_window_complete: 'window', offer_window_valid: 'window' };
 type OfferRow = Record<string, unknown>;
@@ -441,17 +477,29 @@ function mapOwnerOffer(value: unknown, stat: { uses: number; given: number; rede
   const clock = (v: unknown) => typeof v === 'string' && /^\d\d:\d\d/.test(v) ? v.slice(0, 5) : bad() as never;
   const days = row.window_days;
   const window = row.window_from === null || row.window_from === undefined ? null : { from: clock(row.window_from), to: clock(row.window_to), days: Array.isArray(days) && days.every(d => Number.isSafeInteger(d)) ? [...days as number[]].sort((a, b) => a - b) : bad() as never };
-  const base = { name: row.name, kind: row.kind as OfferKind, value: row.value as number | null, maxDiscountPaise: row.max_discount_paise as number | null, minOrderPaise: row.min_order_paise as number, applyMode: row.apply_mode as OfferApplyMode,
+  const isDish = row.kind === 'dish_price';
+  if (isDish && (row.value !== null || row.max_discount_paise !== null || row.min_order_paise !== 0 ||
+      row.apply_mode !== 'automatic' || row.code !== null)) return bad();
+  const base = { ...(isDish ? { dishes: mapOfferDishes(row.offer_dishes) } : {}), name: row.name, kind: row.kind as OwnerOfferKind, value: row.value as number | null, maxDiscountPaise: row.max_discount_paise as number | null, minOrderPaise: row.min_order_paise as number, applyMode: row.apply_mode as OfferApplyMode,
     code: row.code as string | null, firstOrderOnly: row.first_order_only, perCustomerLimit: row.per_customer_limit as number | null, totalLimit: row.total_limit as number | null, startsAt: time(row.starts_at), endsAt: time(row.ends_at), window };
   const usage = stat === 'unknown' ? undefined : stat, uses = usage?.uses ?? 0;
   return { ...base, id: row.id, version: row.version as number, paused: row.paused, createdAt: new Date(row.created_at).toISOString(), status: deriveOfferStatus({ ...base, paused: row.paused }, uses, now), useCount: uses, discountGivenPaise: usage?.given ?? 0, termsLocked: (usage?.redeemed ?? 0) > 0, usageKnown: stat !== 'unknown' };
 }
+const dishWriteMessages: Record<string, string> = {
+  NOT_DISH_OFFER: 'Reload the offer before choosing dishes.', DISH_COUNT: 'Choose 1 to 50 dishes.',
+  DISH_INVALID: 'Check the selected dishes and prices.', DISH_DUPLICATE: 'Choose each dish only once.',
+  DISH_NOT_FOUND: 'A selected dish is no longer available.', PRICE_NOT_BELOW_MENU: 'Each special price must be below its menu price.',
+};
 /** Map a failed offer write to a typed error with a stable code (check violations become field errors). */
 function offerWriteError(error: { message: string; code?: string; details?: string | null }): never {
   if (error.code === 'PT409' && error.details === 'OFFER_LOCKED') throw new OwnerOfferError('OFFER_LOCKED', error);
+  if (error.code === '22023' && error.details && Object.hasOwn(dishWriteMessages, error.details)) {
+    throw new ServiceError('INVALID_OFFER', dishWriteMessages[error.details], error, error.details);
+  }
   if (error.code === '23505') throw new OwnerOfferError('OFFER_CODE_TAKEN', error);
   if (error.code === '23514') {
     const constraint = /constraint "([a-z_]+)"/.exec(`${error.message} ${error.details ?? ''}`)?.[1];
+    if (constraint === 'offer_dish_valid') throw new OfferValidationError({ ...dishConstraints });
     const field = constraint ? offerConstraintFields[constraint] : undefined;
     throw field ? new OfferValidationError({ [field]: offerFieldMessages[field] }) : new ServiceError('INVALID_OFFER', 'Check the offer and try again.', error);
   }
@@ -467,29 +515,52 @@ export class PricingChangedError extends ServiceError {
   readonly pricing: PricingTerms;
   constructor(pricing: PricingTerms) { super('PRICING_CHANGED', 'Prices or order terms have changed. Review the revised quote.'); this.pricing = pricing; }
 }
+const validPaise = (n: unknown): n is number => typeof n === 'number' && Number.isInteger(n) && n >= 0 && n <= 2147483647;
+const validDishOffer = (id: unknown, name: unknown, kind: unknown) =>
+  typeof id === 'string' && orderIdPattern.test(id) && typeof name === 'string' && name.trim() === name &&
+  [...name].length >= 3 && [...name].length <= 40 && !/\p{Cc}/u.test(name) && kind === 'dish_price';
+
 export function validateRevisedPricing(value: unknown, lines: readonly CartLine[]): PricingTerms {
   const invalid = () => { throw new ServiceError('INVALID_RESPONSE', 'The server returned an invalid revised quote.'); };
   if (!value || typeof value !== 'object') return invalid();
   const q = value as PricingTerms;
-  const amount = (n: unknown) => Number.isSafeInteger(n) && (n as number) >= 0 && (n as number) <= 2147483647;
-  if (!Array.isArray(q.lines) || !q.lines.length || q.lines.length !== lines.length || ![q.delivery_fee_paise, q.min_order_paise, q.subtotal_paise, q.total_paise].every(amount)) return invalid();
-  let subtotal = 0;
-  for (let i = 0; i < lines.length; i++) {
-    const a = q.lines[i], b = lines[i];
-    if (!a || a.menu_item_id !== b.item.id || a.quantity !== b.quantity || !amount(a.unit_price_paise) || a.unit_price_paise <= 0 || !amount(a.line_total_paise) || a.line_total_paise !== a.unit_price_paise * a.quantity) return invalid();
-    subtotal += a.line_total_paise;
+  if (!Array.isArray(q.lines) || !q.lines.length || q.lines.length !== lines.length || ![q.delivery_fee_paise, q.min_order_paise, q.subtotal_paise, q.total_paise].every(validPaise)) return invalid();
+  const prices: PricingTerms['lines'] = [];
+  let subtotal = 0, dishDiscount = 0, eligible = 0;
+  for (const [i, line] of q.lines.entries()) {
+    if (!line || line.menu_item_id !== lines[i].item.id || line.quantity !== lines[i].quantity ||
+        !Number.isSafeInteger(line.quantity) || line.quantity <= 0 || !validPaise(line.unit_price_paise) || line.unit_price_paise === 0 ||
+        !validPaise(line.line_total_paise)) return invalid();
+    const { menu_item_id, quantity, unit_price_paise, line_total_paise, dish_offer, dish_discount_paise } = line;
+    const price = { menu_item_id, quantity, unit_price_paise, line_total_paise };
+    if ('dish_offer' in line || 'dish_discount_paise' in line) {
+      if (!dish_offer || !validDishOffer(dish_offer.id, dish_offer.name, dish_offer.kind) ||
+          !validPaise(dish_offer.price_paise) || dish_offer.price_paise >= unit_price_paise ||
+          !validPaise(dish_discount_paise) || dish_discount_paise === 0 ||
+          dish_discount_paise !== (unit_price_paise - dish_offer.price_paise) * quantity) return invalid();
+      dishDiscount += dish_discount_paise;
+      const { id, name, kind, price_paise } = dish_offer;
+      prices.push({ ...price, dish_discount_paise, dish_offer: { id, name, kind, price_paise } });
+    } else {
+      eligible += line_total_paise;
+      prices.push(price);
+    }
+    if (line_total_paise !== unit_price_paise * quantity - (dish_discount_paise ?? 0)) return invalid();
+    subtotal += line_total_paise;
   }
+  if (dishDiscount ? !validPaise(q.dish_discount_paise) || q.dish_discount_paise !== dishDiscount : 'dish_discount_paise' in q) return invalid();
   // An offer is all-or-nothing: no offer means exactly the old contract, an offer carries a positive discount and its snapshot.
   const hasOffer = q.discount_paise !== undefined || q.offer !== undefined;
   const offer = q.offer as Partial<OfferSnapshot> | undefined;
-  if (hasOffer && (!amount(q.discount_paise) || (q.discount_paise as number) <= 0 || !offer || typeof offer !== 'object' || typeof offer.id !== 'string' || !orderIdPattern.test(offer.id) ||
+  if (hasOffer && (!validPaise(q.discount_paise) || (q.discount_paise as number) <= 0 || !offer || typeof offer !== 'object' || typeof offer.id !== 'string' || !orderIdPattern.test(offer.id) ||
       typeof offer.name !== 'string' || !offer.name.trim() || offer.name.length > 40 || !(offer.code === null || (typeof offer.code === 'string' && /^[A-Z0-9]{4,15}$/.test(offer.code))) ||
       (offer.kind !== 'percent' && offer.kind !== 'flat' && offer.kind !== 'free_delivery'))) return invalid();
   const discount = hasOffer ? q.discount_paise as number : 0;
+  if (dishDiscount && offer?.kind !== 'free_delivery' && discount > eligible) return invalid();
   if (discount > subtotal + q.delivery_fee_paise || (offer?.kind === 'free_delivery' && discount !== q.delivery_fee_paise)) return invalid();
   if (q.subtotal_paise !== subtotal || q.total_paise !== subtotal + q.delivery_fee_paise - discount) return invalid();
   // Copy just the validated contract, never trust arbitrary metadata in the response.
-  return { lines: q.lines.map(a => ({ menu_item_id: a.menu_item_id, quantity: a.quantity, unit_price_paise: a.unit_price_paise, line_total_paise: a.line_total_paise })), delivery_fee_paise: q.delivery_fee_paise, min_order_paise: q.min_order_paise, subtotal_paise: q.subtotal_paise, total_paise: q.total_paise,
+  return { lines: prices, ...(dishDiscount ? { dish_discount_paise: q.dish_discount_paise } : {}), delivery_fee_paise: q.delivery_fee_paise, min_order_paise: q.min_order_paise, subtotal_paise: q.subtotal_paise, total_paise: q.total_paise,
     ...(hasOffer ? { discount_paise: discount, offer: { id: offer!.id!, name: offer!.name!, code: offer!.code as string | null, kind: offer!.kind as OfferKind } } : {}) };
 }
 const offerAmount = (v: unknown) => v === null || (Number.isSafeInteger(v) && (v as number) >= 0);
@@ -503,6 +574,35 @@ function activeOffer(v: unknown): ActiveOffer {
   if (w && (typeof w.from !== 'string' || typeof w.to !== 'string' || !Array.isArray(w.days) || !w.days.every(d => Number.isInteger(d) && d >= 1 && d <= 7))) return bad();
   return { id: o.id, name: o.name, kind: o.kind, value: o.value as number | null, maxDiscountPaise: o.max_discount_paise as number | null, minOrderPaise: o.min_order_paise as number, firstOrderOnly: o.first_order_only,
     endsAtISO: o.ends_at as string | null, window: w ? { from: w.from as string, to: w.to as string, days: w.days as number[] } : null };
+}
+
+function mapOfferDishes(value: unknown, menu?: ReadonlyMap<string, number>): OfferDish[] {
+  const bad = (): never => { throw new ServiceError('INVALID_RESPONSE', 'The server returned invalid offer dishes.'); };
+  if (!Array.isArray(value) || value.length > 50) return bad();
+  const seen = new Set<string>();
+  return value.map(d => {
+    if (!d || typeof d.menu_item_id !== 'string' || !orderIdPattern.test(d.menu_item_id) || seen.has(d.menu_item_id.toLowerCase()) ||
+        !validPaise(d.special_price_paise)) return bad();
+    const regular = menu?.get(d.menu_item_id);
+    if (regular !== undefined && (!validPaise(regular) || d.special_price_paise >= regular)) return bad();
+    seen.add(d.menu_item_id.toLowerCase());
+    return { menuItemId: d.menu_item_id, specialPricePaise: d.special_price_paise };
+  });
+}
+
+function activeDishOffer(value: unknown, menu: ReadonlyMap<string, number>): ActiveDishOffer {
+  const bad = (): never => { throw new ServiceError('INVALID_RESPONSE', 'The server returned an invalid dish offer.'); };
+  const o = value as Record<string, unknown>;
+  if (!o || typeof o.id !== 'string' || typeof o.name !== 'string' || !validDishOffer(o.id, o.name, o.kind) ||
+      typeof o.first_order_only !== 'boolean' || !Array.isArray(o.dishes) || !o.dishes.length ||
+      !(o.ends_at === null || (typeof o.ends_at === 'string' && validTimestamp(o.ends_at)))) return bad();
+  const w = o.window as OfferWindow | null;
+  if (w !== null && (!w || typeof w.from !== 'string' || typeof w.to !== 'string' || !clockPattern.test(w.from) ||
+      !clockPattern.test(w.to) || w.from === w.to || !Array.isArray(w.days) || !w.days.length || new Set(w.days).size !== w.days.length ||
+      !w.days.every(day => Number.isInteger(day) && day >= 1 && day <= 7))) return bad();
+  const dishes = mapOfferDishes(o.dishes, menu);
+  return { id: o.id, name: o.name, kind: 'dish_price', firstOrderOnly: o.first_order_only, endsAtISO: o.ends_at,
+    window: w && { from: w.from, to: w.to, days: w.days }, dishes };
 }
 
 function demoRestaurantError(error: { code?: string; details?: string; message: string } | null): void {
@@ -561,6 +661,9 @@ function validOrderCursor(value: unknown): value is OrderCursor {
   if (!value || typeof value !== 'object') return false;
   const { createdAtISO, id } = value as OrderCursor;
   if (typeof id !== 'string' || !orderIdPattern.test(id) || typeof createdAtISO !== 'string') return false;
+  return validTimestamp(createdAtISO);
+}
+function validTimestamp(createdAtISO: string): boolean {
   const match = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d{1,6})?(?:Z|[+-]\d{2}:\d{2})$/.exec(createdAtISO);
   if (!match || !Number.isFinite(Date.parse(createdAtISO))) return false;
   const [, year, month, day, hour, minute, second] = match.map(Number);
@@ -672,7 +775,9 @@ function publicConfig(): PublicConfig {
 }
 
 type MenuRow = { diet: Diet | null; id: string; name: string; description: string | null; category_id: string; menu_categories: { name: string; sort_order: number }; price_paise: number; available: boolean; is_demo: boolean; is_featured: boolean; sort_order: number; image_url: string | null };
-type OrderRow = { order_number?: string | null; id: string; status: OrderStatus; version: number; subtotal_paise: number; delivery_fee_paise: number; total_paise: number; customer_name: string | null; customer_phone: string | null; delivery_address_line: string | null; latitude?: number | null; longitude?: number | null; created_at: string; address_label?: string | null; address_custom_label?: string | null; address_house?: string | null; address_street_area?: string | null; address_landmark?: string | null; address_location_source?: string | null; saved_address_id?: string | null; placed_from_distance_m?: number | null; kitchen_distance_m?: number | null; discount_paise?: number | null; offer_id?: string | null; offer_name?: string | null; offer_code?: string | null; offer_kind?: OfferKind | null; order_items: { diet: Diet | null; menu_item_id: string; name: string; quantity: number; unit_price_paise: number; line_total_paise: number }[]; order_status_history?: HistoryRow[] };
+type OrderRow = { dish_discount_paise?: number; order_number?: string | null; id: string; status: OrderStatus; version: number; subtotal_paise: number; delivery_fee_paise: number; total_paise: number; customer_name: string | null; customer_phone: string | null; delivery_address_line: string | null; latitude?: number | null; longitude?: number | null; created_at: string; address_label?: string | null; address_custom_label?: string | null; address_house?: string | null; address_street_area?: string | null; address_landmark?: string | null; address_location_source?: string | null; saved_address_id?: string | null; placed_from_distance_m?: number | null; kitchen_distance_m?: number | null; discount_paise?: number | null; offer_id?: string | null; offer_name?: string | null; offer_code?: string | null; offer_kind?: OfferKind | null; order_items: { dish_discount_paise?: number;
+  dish_offer_id?: string | null; dish_offer_name?: string | null; dish_offer_kind?: string | null; dish_offer_price_paise?: number | null;
+  diet: Diet | null; menu_item_id: string; name: string; quantity: number; unit_price_paise: number; line_total_paise: number }[]; order_status_history?: HistoryRow[] };
 // Owner reads embed the snapshot; RLS returns null for anyone but that restaurant's owners.
 type HistoryRow = { status: OrderStatus; created_at: string; order_status_actors?: { actor_name: string } | { actor_name: string }[] | null };
 const actorName = (row: HistoryRow) => { const actor = Array.isArray(row.order_status_actors) ? row.order_status_actors[0] : row.order_status_actors; return typeof actor?.actor_name === 'string' ? { actorName: actor.actor_name } : {}; };
@@ -705,8 +810,24 @@ export function mapSavedAddress(row: AddressRow): SavedAddress {
 }
 /** Shown to owners for an order whose customer details were blanked after account deletion (#51). The phone is then empty, so no Call button. */
 const DELETED_CUSTOMER_NAME = 'Deleted customer';
+function mapOrderLine(item: OrderRow['order_items'][number]): Order['lines'][number] {
+  const line = { menuItemId: item.menu_item_id, diet: item.diet, name: item.name, quantity: item.quantity,
+    unitPricePaise: item.unit_price_paise, lineTotalPaise: item.line_total_paise };
+  const { dish_offer_id: id, dish_offer_name: name, dish_offer_kind: kind, dish_offer_price_paise: pricePaise, dish_discount_paise: dishDiscountPaise } = item;
+  if ((dishDiscountPaise ?? 0) === 0 && id == null && name == null && kind == null && pricePaise == null) return line;
+  if (!id || !name || !validDishOffer(id, name, kind) || !validPaise(pricePaise) || pricePaise >= item.unit_price_paise ||
+      !validPaise(dishDiscountPaise) || !dishDiscountPaise || dishDiscountPaise !== (item.unit_price_paise - pricePaise) * item.quantity ||
+      item.line_total_paise !== pricePaise * item.quantity) throw new ServiceError('INVALID_RESPONSE', 'Invalid dish offer on order.');
+  return { ...line, dishDiscountPaise, dishOffer: { id, name, kind: 'dish_price', pricePaise } };
+}
+
 export function mapOrder(row: OrderRow, slug: BusinessSlug): Order {
-  return { id: row.id, ...(row.order_number ? { orderNumber: row.order_number } : {}), businessId: slug, status: row.status, version: row.version, subtotalPaise: row.subtotal_paise, deliveryFeePaise: row.delivery_fee_paise, totalPaise: row.total_paise, ...(row.discount_paise ? { discountPaise: row.discount_paise } : {}), ...(row.offer_id && row.offer_name && row.offer_kind ? { offer: { id: row.offer_id, name: row.offer_name, code: row.offer_code ?? null, kind: row.offer_kind } } : {}), delivery: { name: row.customer_name ?? DELETED_CUSTOMER_NAME, phone: row.customer_phone ?? '', addressLine: row.delivery_address_line ?? 'Address removed' }, createdAtISO: row.created_at, ...(typeof row.latitude === 'number' && typeof row.longitude === 'number' ? { location: { latitude: row.latitude, longitude: row.longitude } } : {}), lines: row.order_items.map(item => ({ menuItemId: item.menu_item_id, diet: item.diet, name: item.name, quantity: item.quantity, unitPricePaise: item.unit_price_paise, lineTotalPaise: item.line_total_paise })), ...orderAddress(row), ...(row.order_status_history ? { history: row.order_status_history.map(item => ({ status: item.status, createdAtISO: item.created_at, ...actorName(item) })).sort((a, b) => a.createdAtISO.localeCompare(b.createdAtISO)) } : {}) };
+  const lines = row.order_items.map(mapOrderLine);
+  const dishDiscount = row.dish_discount_paise === undefined ? 0 : row.dish_discount_paise;
+  if (!validPaise(dishDiscount) || dishDiscount !== lines.reduce((sum, line) => sum + (line.dishDiscountPaise ?? 0), 0)) {
+    throw new ServiceError('INVALID_RESPONSE', 'Invalid dish discount on order.');
+  }
+  return { id: row.id, ...(row.order_number ? { orderNumber: row.order_number } : {}), businessId: slug, status: row.status, version: row.version, subtotalPaise: row.subtotal_paise, deliveryFeePaise: row.delivery_fee_paise, totalPaise: row.total_paise, ...(dishDiscount ? { dishDiscountPaise: dishDiscount } : {}), ...(row.discount_paise ? { discountPaise: row.discount_paise } : {}), ...(row.offer_id && row.offer_name && row.offer_kind ? { offer: { id: row.offer_id, name: row.offer_name, code: row.offer_code ?? null, kind: row.offer_kind } } : {}), delivery: { name: row.customer_name ?? DELETED_CUSTOMER_NAME, phone: row.customer_phone ?? '', addressLine: row.delivery_address_line ?? 'Address removed' }, createdAtISO: row.created_at, ...(typeof row.latitude === 'number' && typeof row.longitude === 'number' ? { location: { latitude: row.latitude, longitude: row.longitude } } : {}), lines, ...orderAddress(row), ...(row.order_status_history ? { history: row.order_status_history.map(item => ({ status: item.status, createdAtISO: item.created_at, ...actorName(item) })).sort((a, b) => a.createdAtISO.localeCompare(b.createdAtISO)) } : {}) };
 }
 const menuSelect = '*, menu_categories!menu_items_category_business_fk(name, sort_order)';
 // History columns are explicit: customers may read status and time only (#98).
@@ -1510,6 +1631,9 @@ export function createMarketServices(options: ServiceOptions) {
     const db = requireClient(); const business = await requireAdminBusiness();
     const { data, error } = await db.from('menu_items').delete().eq('id', id).eq('business_id', business.id).select('id').maybeSingle();
     inactiveSessionError(error);
+    if (error?.code === '23503' && /offer_dishes_menu_fk/.test(`${error.message} ${error.details ?? ''}`)) {
+      throw new ServiceError('INVALID_MENU_ITEM', 'This dish belongs to an offer. Mark it unavailable instead.', error, 'DISH_IN_OFFER');
+    }
     fail(error, 'Could not delete menu item');
     if (!data) throw new ServiceError('NOT_FOUND', 'Menu item was not found in this business.');
   };
@@ -1582,6 +1706,27 @@ export function createMarketServices(options: ServiceOptions) {
     fail(error, 'Could not load offers');
     if (!Array.isArray(data)) throw new ServiceError('INVALID_RESPONSE', 'The server returned invalid offers.');
     return data.map(activeOffer);
+  };
+  const listActiveDishOffers = async (businessSlug: BusinessSlug = slug, menu: readonly Pick<MenuItem, 'id' | 'pricePaise'>[] = []): Promise<ActiveDishOffer[]> => {
+    if (!client || businessSlug !== slug) return [];
+    const abort = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeout = new Promise<null>(resolve => {
+      timer = setTimeout(() => { abort.abort(); resolve(null); }, options.quoteTimeoutMs ?? 8000);
+    });
+    try {
+      const reply = await Promise.race([
+        client.rpc('list_active_dish_offers', { p_business_slug: slug }).abortSignal(abort.signal), timeout,
+      ]);
+      if (!reply) return [];
+      const { data, error } = reply;
+      if (error || !Array.isArray(data)) return [];
+      const prices = new Map(menu.map(item => [item.id, item.pricePaise]));
+      return data.map(row => activeDishOffer(row, prices));
+    } catch {
+      // A failed or malformed optional listing must not prevent browsing or leak partial prices.
+      return [];
+    } finally { clearTimeout(timer); }
   };
   const assertOfferBusiness = async (businessId: string) => {
     const business = await getBusiness();
@@ -1668,16 +1813,41 @@ export function createMarketServices(options: ServiceOptions) {
     const groups = new Map<string, DayOffer>();
     let orderCount = 0, totalGivenPaise = 0, after: string | null = null, done = false;
     for (let page = 0; page < 50 && !done; page++) {
-      let query = db.from('orders').select('id, offer_id, offer_name, offer_code, offer_kind, discount_paise').eq('business_id', business.id).not('offer_id', 'is', null).neq('status', 'cancelled').gte('created_at', start.toISOString()).lt('created_at', end.toISOString());
+      let query = db.from('orders').select('id, offer_id, offer_name, offer_code, offer_kind, discount_paise, dish_discount_paise, order_items(dish_offer_id,dish_offer_name,dish_offer_kind,dish_discount_paise)')
+        .eq('business_id', business.id).or('offer_id.not.is.null,dish_discount_paise.gt.0').neq('status', 'cancelled').gte('created_at', start.toISOString()).lt('created_at', end.toISOString());
       if (after) query = query.gt('id', after);
       const { data, error } = await query.order('id').limit(1000);
       fail(error, 'Could not load the day\'s offers');
       if (!Array.isArray(data)) throw new ServiceError('INVALID_RESPONSE', 'The server returned invalid orders.');
       if (data.length === 0) done = true;
-      for (const order of data as { id: string; offer_id: string; offer_name: string; offer_code: string | null; offer_kind: string; discount_paise: number }[]) {
-        if (typeof order.id !== 'string' || typeof order.offer_id !== 'string' || typeof order.offer_name !== 'string' || !offerKinds.has(order.offer_kind) || !Number.isSafeInteger(order.discount_paise)) throw new ServiceError('INVALID_RESPONSE', 'The server returned invalid orders.');
-        const group = groups.get(order.offer_id) ?? { offerId: order.offer_id, name: order.offer_name, code: order.offer_code ?? null, kind: order.offer_kind as OfferKind, uses: 0, givenPaise: 0 };
-        group.uses++; group.givenPaise += order.discount_paise; groups.set(order.offer_id, group); orderCount++; totalGivenPaise += order.discount_paise; after = order.id;
+      for (const order of data) {
+        const invalid = (): never => { throw new ServiceError('INVALID_RESPONSE', 'The server returned invalid daily offer totals.'); };
+        if (typeof order?.id !== 'string' || !validPaise(order.discount_paise) || !validPaise(order.dish_discount_paise ?? 0)) return invalid();
+        const usedHere = new Set<string>();
+        const add = (id: string, name: string, code: string | null, kind: OwnerOfferKind, amount: number) => {
+          if (!id || typeof id !== 'string' || typeof name !== 'string' || !validPaise(amount) || !amount) return invalid();
+          const group = groups.get(id) ?? { offerId: id, name, code, kind, uses: 0, givenPaise: 0 };
+          if (!usedHere.has(id)) group.uses++;
+          usedHere.add(id);
+          group.givenPaise += amount;
+          groups.set(id, group);
+          totalGivenPaise += amount;
+        };
+        if (order.offer_id !== null) {
+          if (!offerKinds.has(order.offer_kind) || order.offer_kind === 'dish_price') return invalid();
+          add(order.offer_id, order.offer_name, order.offer_code, order.offer_kind, order.discount_paise);
+        } else if (order.discount_paise !== 0) return invalid();
+        let dishTotal = 0;
+        if (!Array.isArray(order.order_items ?? [])) return invalid();
+        for (const line of order.order_items ?? []) {
+          if (line.dish_offer_id === null && line.dish_discount_paise === 0) continue;
+          if (line.dish_offer_kind !== 'dish_price') return invalid();
+          add(line.dish_offer_id, line.dish_offer_name, null, line.dish_offer_kind, line.dish_discount_paise);
+          dishTotal += line.dish_discount_paise;
+        }
+        if (dishTotal !== (order.dish_discount_paise ?? 0) || !usedHere.size) return invalid();
+        orderCount++;
+        after = order.id;
       }
     }
     if (!done) throw new ServiceError('OFFERS_TOO_LARGE', 'There are too many orders to total here.');
@@ -1712,16 +1882,61 @@ export function createMarketServices(options: ServiceOptions) {
     const stats = typeof id === 'string' ? await readOfferStats(db, businessId, id).then(found => found.get(id), () => 'unknown' as const) : undefined;
     return mapOwnerOffer(row, stats, new Date());
   };
+  const checkOfferSession = (started: number) => {
+    if (disposed || generation !== started) throw new ServiceError('SESSION_CHANGED', 'Your session changed. Reload your offers to check what was saved.');
+  };
+  // D1 commits each request separately. Only a confirmed lock permits restoring the previous live state.
+  const saveDishTerms = async (draft: OwnerOffer, dishes: OfferDish[], previous: 'new' | 'running' | 'paused', started: number) => {
+    checkOfferSession(started);
+    if (draft.kind !== 'dish_price' || !draft.paused) throw new ServiceError('INVALID_RESPONSE', 'Expected a paused dish offer.');
+    const { data, error } = await requireClient().rpc('save_offer_dishes', {
+      p_offer_id: draft.id, p_expected_version: draft.version,
+      p_dishes: dishes.map(d => ({ menu_item_id: d.menuItemId, special_price_paise: d.specialPricePaise })),
+    });
+    checkOfferSession(started);
+    if (error?.code === '40001') throw new OwnerOfferError('OFFER_STALE', error);
+    if (error?.code === 'PT409' && error.details === 'OFFER_LOCKED' && previous === 'running' && draft.dishes?.length) {
+      // A first redemption can lock the old dish set after loading. Never overwrite a later edit
+      // or obscure the original refusal if the compensating write fails.
+      await patchOffer(draft.id, draft.version, { paused: false }).catch(() => undefined);
+      checkOfferSession(started);
+    }
+    if (error) offerWriteError(error);
+    const saved = mapOfferDishes(data?.dishes);
+    if (data.offer_id !== draft.id || data.version !== draft.version + 1 || saved.length !== dishes.length ||
+        !dishes.every(d => saved.some(v => v.menuItemId === d.menuItemId && v.specialPricePaise === d.specialPricePaise))) {
+      throw new ServiceError('INVALID_RESPONSE', 'Reload the offer to check its dishes.');
+    }
+    return previous !== 'paused' ? patchOffer(draft.id, data.version, { paused: false }) : { ...draft, version: data.version, dishes: saved };
+  };
+  const readOfferForChange = async (id: string, expectedVersion: number, started: number) => {
+    if (!orderIdPattern.test(id) || !Number.isSafeInteger(expectedVersion) || expectedVersion < 1 || expectedVersion >= 2147483647) {
+      throw new OfferValidationError({ expectedVersion: offerFieldMessages.expectedVersion });
+    }
+    const db = requireClient(), business = await requireAdminBusiness();
+    checkOfferSession(started);
+    const { data, error } = await db.from('offers').select(offerSelect).eq('business_id', business.id).eq('id', id);
+    checkOfferSession(started);
+    fail(error, 'Could not load the offer');
+    if (!data?.length) throw new OwnerOfferError('OFFER_MISSING');
+    const current = mapOwnerOffer(data[0], 'unknown', new Date());
+    if (current.id !== id || current.version !== expectedVersion) throw new OwnerOfferError('OFFER_STALE');
+    return current;
+  };
   const createOffer = async (input: OfferInput): Promise<OwnerOffer> => {
     const valid = validateOffer(input);
     const db = requireClient(), started = generation;
     const business = await requireAdminBusiness();
-    const write = () => db.from('offers').insert({ business_id: business.id, ...offerColumns(valid), paused: false }).select(offerSelect).single();
+    const write = () => {
+      checkOfferSession(started);
+      return db.from('offers').insert({ business_id: business.id, ...offerColumns(valid), paused: valid.kind === 'dish_price' }).select(offerSelect).single();
+    };
     let result = await write();
     if (offerRetryable(result.error)) result = await write();
     if (result.error) { if (disposed || generation !== started) throw new ServiceError('SESSION_CHANGED', 'Your session changed. Reload your offers to check what was saved.'); offerWriteError(result.error); }
     // A new offer has no redemptions, so there is nothing to read back.
-    return mapOwnerOffer(result.data, undefined, new Date());
+    const created = mapOwnerOffer(result.data, undefined, new Date());
+    return valid.dishes ? saveDishTerms(created, valid.dishes, 'new', started) : created;
   };
   /** One offer, one statement, guarded by the version the owner loaded. No row back means the version moved (stale) or the offer is gone. */
   const patchOffer = async (id: string, expectedVersion: number, columns: Record<string, unknown>): Promise<OwnerOffer> => {
@@ -1729,7 +1944,10 @@ export function createMarketServices(options: ServiceOptions) {
     if (!Number.isSafeInteger(expectedVersion) || expectedVersion < 1 || expectedVersion >= 2147483647) throw new OfferValidationError({ expectedVersion: offerFieldMessages.expectedVersion });
     const db = requireClient(), started = generation;
     const business = await requireAdminBusiness();
-    const write = () => db.from('offers').update(columns).eq('id', id).eq('business_id', business.id).eq('version', expectedVersion).select(offerSelect);
+    const write = () => {
+      checkOfferSession(started);
+      return db.from('offers').update(columns).eq('id', id).eq('business_id', business.id).eq('version', expectedVersion).select(offerSelect);
+    };
     let result = await write();
     if (offerRetryable(result.error)) result = await write();
     if (result.error) { if (disposed || generation !== started) throw new ServiceError('SESSION_CHANGED', 'Your session changed. Reload your offers to check what was saved.'); offerWriteError(result.error); }
@@ -1745,11 +1963,25 @@ export function createMarketServices(options: ServiceOptions) {
   /** Change every term (an offer nobody has used) or only the name and end date (always allowed). */
   const updateOffer = async (id: string, expectedVersion: number, patch: OfferInput | OfferLockedPatch): Promise<OwnerOffer> => {
     const valid = validateOfferPatch(patch);
+    if ('kind' in valid && valid.kind === 'dish_price' && valid.dishes) {
+      const started = generation;
+      const current = await readOfferForChange(id, expectedVersion, started);
+      checkOfferSession(started);
+      const draft = await patchOffer(id, expectedVersion, { ...offerColumns(valid), paused: true });
+      if (draft.id !== id || draft.version !== expectedVersion + 1) throw new OwnerOfferError('OFFER_STALE');
+      return saveDishTerms(draft, valid.dishes, current.paused ? 'paused' : 'running', started);
+    }
     const full = 'kind' in valid;
     return patchOffer(id, expectedVersion, full ? offerColumns(valid as OfferInput) : { ...('name' in valid ? { name: valid.name } : {}), ...('endsAt' in valid ? { ends_at: valid.endsAt } : {}) });
   };
   const pauseOffer = (id: string, expectedVersion: number) => patchOffer(id, expectedVersion, { paused: true });
-  const resumeOffer = (id: string, expectedVersion: number) => patchOffer(id, expectedVersion, { paused: false });
+  const resumeOffer = async (id: string, expectedVersion: number) => {
+    const started = generation;
+    const current = await readOfferForChange(id, expectedVersion, started);
+    checkOfferSession(started);
+    if (current.kind === 'dish_price' && !current.dishes?.length) throw new OfferValidationError({ dishes: offerFieldMessages.dishes });
+    return patchOffer(id, expectedVersion, { paused: false });
+  };
   /** Ends it now by the database's own clock ('now'), so a phone with a wrong clock cannot leave it running. An offer that has not started yet is cleared of its start too, since an end cannot come before a start. */
   const endOffer = async (id: string, expectedVersion: number): Promise<OwnerOffer> => {
     try { return await patchOffer(id, expectedVersion, { ends_at: 'now' }); }
@@ -1789,9 +2021,13 @@ export function createMarketServices(options: ServiceOptions) {
     if (data.outcome !== 'placed' || typeof data.id !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(data.id)) throw new ServiceError('INVALID_RESPONSE', 'The server returned an invalid order.');
     const order = await loadOrder(data.id);
     const accepted = input.pricing;
-    if ((data.discount_paise ?? 0) !== (accepted.discount_paise ?? 0) || (order.discountPaise ?? 0) !== (accepted.discount_paise ?? 0) || (order.offer?.id ?? null) !== (accepted.offer?.id ?? null) ||
+    if (data.dish_discount_paise !== accepted.dish_discount_paise || order.dishDiscountPaise !== accepted.dish_discount_paise ||
+        (data.discount_paise ?? 0) !== (accepted.discount_paise ?? 0) || (order.discountPaise ?? 0) !== (accepted.discount_paise ?? 0) || (order.offer?.id ?? null) !== (accepted.offer?.id ?? null) ||
         order.subtotalPaise !== accepted.subtotal_paise || order.deliveryFeePaise !== accepted.delivery_fee_paise || order.totalPaise !== accepted.total_paise || order.lines.length !== accepted.lines.length ||
-        accepted.lines.some(line => !order.lines.some(saved => saved.menuItemId === line.menu_item_id && saved.quantity === line.quantity && saved.unitPricePaise === line.unit_price_paise && saved.lineTotalPaise === line.line_total_paise))) {
+        accepted.lines.some(line => !order.lines.some(saved => saved.menuItemId === line.menu_item_id && saved.quantity === line.quantity && saved.unitPricePaise === line.unit_price_paise && saved.lineTotalPaise === line.line_total_paise &&
+          saved.dishDiscountPaise === line.dish_discount_paise && saved.dishOffer?.id === line.dish_offer?.id &&
+          saved.dishOffer?.name === line.dish_offer?.name && saved.dishOffer?.kind === line.dish_offer?.kind &&
+          saved.dishOffer?.pricePaise === line.dish_offer?.price_paise))) {
       throw new ServiceError('INVALID_RESPONSE', 'The returned order does not match the accepted pricing. Retry recovery before placing another order.');
     }
     return order;
@@ -1916,7 +2152,7 @@ export function createMarketServices(options: ServiceOptions) {
   const registerDeviceToken = (token: string, sessionAccessToken: string) => deviceTokenRpc('register_device_token', token, sessionAccessToken);
   const unregisterDeviceToken = (token: string, sessionAccessToken: string) => deviceTokenRpc('unregister_device_token', token, sessionAccessToken);
   const dispose = () => { if (disposed) return; disposed = true; clearSubscriptions(); for (const unsubscribe of [...publicSubscriptions]) unsubscribe(); authListener?.unsubscribe(); };
-  return { mode: client ? 'backend' as const : 'demo' as const, audience, persistenceAvailable: persistence.isAvailable, dispose, auth, joinBusiness, leaveBusiness, getMyRestaurants, getBusiness, getMenu, getOrders, getOrderHistory, getActiveOrders, getCustomerOrder, findOrderByAttempt, getProfile, saveProfile, isAdmin, getOwnerDisplayName, getOwnerProfile, setOwnerDisplayName, listOwners, listOwnerEvents, addOwner, removeOwner, checkOrderBudget, resetOrderBudget, getRestaurantSettings, saveRestaurantSettings, saveOpeningHours, getCategories, saveCategory, deleteCategory, saveMenuItem, deleteMenuItem, setMenuItemAvailability, reorderMenuItems, reorderCategories, getDailySummary, uploadMenuPhoto, removeMenuPhoto, retryMenuPhotoCleanup, placeOrder, listActiveOffers, checkOfferCode, quoteOrder, listOffers, getDayOffers, createOffer, updateOffer, pauseOffer, resumeOffer, endOffer, listAddresses, saveAddress, deleteAddress, setDefaultAddress, transitionOrder, subscribeOrders, setAcceptingOrders, subscribeBusinessState, registerDeviceToken, unregisterDeviceToken, requestAccountDeletion };
+  return { mode: client ? 'backend' as const : 'demo' as const, audience, persistenceAvailable: persistence.isAvailable, dispose, auth, joinBusiness, leaveBusiness, getMyRestaurants, getBusiness, getMenu, getOrders, getOrderHistory, getActiveOrders, getCustomerOrder, findOrderByAttempt, getProfile, saveProfile, isAdmin, getOwnerDisplayName, getOwnerProfile, setOwnerDisplayName, listOwners, listOwnerEvents, addOwner, removeOwner, checkOrderBudget, resetOrderBudget, getRestaurantSettings, saveRestaurantSettings, saveOpeningHours, getCategories, saveCategory, deleteCategory, saveMenuItem, deleteMenuItem, setMenuItemAvailability, reorderMenuItems, reorderCategories, getDailySummary, uploadMenuPhoto, removeMenuPhoto, retryMenuPhotoCleanup, placeOrder, listActiveOffers, listActiveDishOffers, checkOfferCode, quoteOrder, listOffers, getDayOffers, createOffer, updateOffer, pauseOffer, resumeOffer, endOffer, listAddresses, saveAddress, deleteAddress, setDefaultAddress, transitionOrder, subscribeOrders, setAcceptingOrders, subscribeBusinessState, registerDeviceToken, unregisterDeviceToken, requestAccountDeletion };
 }
 
 export type MarketServices = ReturnType<typeof createMarketServices>;

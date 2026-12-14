@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createMarketServices, offerError, OfferError, ServiceError, validateRevisedPricing, type PlaceOrderInput } from './index.ts';
+import { createMarketServices, mapOrder, offerError, OfferError, ServiceError, validateRevisedPricing, type PlaceOrderInput } from './index.ts';
 
 const slug = 'ammu-sammu' as const;
 const businessId = '10000000-0000-4000-8000-000000000001';
@@ -209,7 +209,7 @@ test('placeOrder passes the code, handles offer_changed and verifies the stored 
   });
 });
 
-test('quoteOrder gives up on a request that never answers, and aborts it (#193)', async () => {
+test('quoteOrder and the dish listing abort requests that never answer (#193)', async () => {
   const originalFetch = globalThis.fetch;
   let aborted = false, calls = 0;
   globalThis.fetch = (_input, init) => { calls++; return new Promise<Response>((_resolve, reject) => init?.signal?.addEventListener('abort', () => { aborted = true; reject(new DOMException('aborted', 'AbortError')); })); };
@@ -217,5 +217,141 @@ test('quoteOrder gives up on a request that never answers, and aborts it (#193)'
   try {
     await assert.rejects(service.quoteOrder(lines, 'SAVE20'), (e: unknown) => e instanceof ServiceError && e.code === 'QUOTE_TIMEOUT');
     assert.equal(calls, 1); assert.equal(aborted, true, 'the hanging request is aborted, not left open');
+    // This transport observes abort but never settles. The listing must still release the menu.
+    aborted = false;
+    globalThis.fetch = (_input, init) => {
+      calls++;
+      return new Promise<Response>(() => init?.signal?.addEventListener('abort', () => { aborted = true; }));
+    };
+    assert.deepEqual(await service.listActiveDishOffers(slug), []);
+    assert.equal(calls, 2);
+    assert.equal(aborted, true);
   } finally { service.dispose(); globalThis.fetch = originalFetch; }
+});
+
+const special = { id: offerId, name: 'Lunch', kind: 'dish_price' as const, price_paise: 12000 };
+const specialLine = { ...plain.lines[0], line_total_paise: 24000, dish_discount_paise: 36000, dish_offer: special };
+const dishQuote = { ...plain, lines: [specialLine], dish_discount_paise: 36000, subtotal_paise: 24000, total_paise: 29000 };
+const invalidResponse = (e: unknown) => e instanceof ServiceError && e.code === 'INVALID_RESPONSE';
+
+test('dish pricing validates effective lines and the sum while preserving legacy quote bytes', () => {
+  for (const original of [plain, discounted]) assert.equal(JSON.stringify(validateRevisedPricing(original, lines)), JSON.stringify(original));
+  const extra = { ...specialLine, dish_offer: { ...special, code: 'ignored' }, private: true };
+  assert.deepEqual(validateRevisedPricing({ ...dishQuote, lines: [extra] }, lines), dishQuote);
+  const free = { ...specialLine, menu_item_id: businessId, quantity: 1, line_total_paise: 0, dish_discount_paise: 30000,
+    dish_offer: { ...special, price_paise: 0 } };
+  const both = { ...dishQuote, lines: [specialLine, free], dish_discount_paise: 66000 };
+  const cart = [...lines, { item: { ...item, id: businessId }, quantity: 1 }];
+  assert.deepEqual(validateRevisedPricing(both, cart), both);
+  assert.throws(() => validateRevisedPricing({ ...both, dish_discount_paise: 36000 }, cart), invalidResponse);
+  assert.throws(() => validateRevisedPricing({ ...plain, subtotal_paise: 0, total_paise: 5000,
+    lines: [{ ...plain.lines[0], unit_price_paise: 0, line_total_paise: 0 }] }, lines), invalidResponse);
+  for (const change of [{ kind: 'dish_price' }, { name: 'a'.repeat(41) }]) {
+    assert.throws(() => validateRevisedPricing({ ...discounted, offer: { ...snapshot, ...change } }, lines), invalidResponse);
+  }
+  assert.throws(() => validateRevisedPricing({ ...dishQuote,
+    lines: [{ ...specialLine, dish_offer: { ...special, name: 'a'.repeat(41) } }] }, lines), invalidResponse);
+  const withLine = (changes: object) => ({ ...dishQuote, lines: [{ ...specialLine, ...changes }] });
+  const bad = [
+    ...[{ kind: 'bogo' }, { kind: 'flat' }, { id: 'invalid' }, { name: ' ' }, { price_paise: -1 }, { price_paise: 12000.5 },
+      { price_paise: 30000 }, { price_paise: 30001 }, { price_paise: 12001 }].map(change => withLine({ dish_offer: { ...special, ...change } })),
+    ...[0, -1, 0.5, 18000, null, undefined].map(dish_discount_paise => withLine({ dish_discount_paise })),
+    ...[0, -1, 36000.5, 36001, null, undefined].map(dish_discount_paise => ({ ...dishQuote, dish_discount_paise })),
+    withLine({ dish_offer: null }), withLine({ dish_offer: undefined }),
+    { ...plain, dish_discount_paise: 0 }, { ...plain, lines: [{ ...plain.lines[0], dish_discount_paise: 0 }] },
+    { ...plain, lines: [{ ...plain.lines[0], dish_offer: special }] },
+    { ...dishQuote, subtotal_paise: 60000, total_paise: 65000 }, { ...dishQuote, total_paise: 29001 },
+    { ...withLine({ line_total_paise: 24001 }), subtotal_paise: 24001, total_paise: 29001 },
+    { ...withLine({ dish_discount_paise: 35999, line_total_paise: 24001 }), dish_discount_paise: 35999, subtotal_paise: 24001, total_paise: 29001 },
+    { ...withLine({ dish_offer: { ...special, price_paise: 12000.5 }, dish_discount_paise: 35999, line_total_paise: 24001 }),
+      dish_discount_paise: 35999, subtotal_paise: 24001, total_paise: 29001 },
+  ];
+  for (const q of bad) assert.throws(() => validateRevisedPricing(q, lines), invalidResponse, JSON.stringify(q));
+});
+
+test('dish pricing excludes discounted lines from coupons but still permits free delivery', () => {
+  const shipping = { ...dishQuote, offer: { ...snapshot, kind: 'free_delivery' }, discount_paise: 5000, total_paise: 24000 };
+  assert.deepEqual(validateRevisedPricing(shipping, lines), shipping);
+  assert.throws(() => validateRevisedPricing({ ...shipping, offer: snapshot }, lines), invalidResponse);
+  const mixed = { ...dishQuote, lines: [specialLine, { menu_item_id: businessId, unit_price_paise: 500, quantity: 1, line_total_paise: 500 }],
+    subtotal_paise: 24500, total_paise: 29000, offer: { ...snapshot, kind: 'flat' }, discount_paise: 500 };
+  const cart = [...lines, { item: { ...item, id: businessId, pricePaise: 500 }, quantity: 1 }];
+  assert.deepEqual(validateRevisedPricing(mixed, cart), mixed);
+  assert.throws(() => validateRevisedPricing({ ...mixed, discount_paise: 501, total_paise: 28999 }, cart), invalidResponse);
+});
+
+test('dish offers are scoped, signed-out display data with strict prices and IST windows', async () => {
+  const window = { from: '22:00', to: '01:00', days: [1, 7] };
+  const dish = { menu_item_id: dishId, special_price_paise: 0 };
+  const offer = { id: offerId, kind: 'dish_price', name: 'Lunch', first_order_only: true, ends_at: null, window, dishes: [dish] };
+  let data: unknown = [{ ...offer, code: 'hidden', total_limit: 5 }];
+  await withService({ list_active_dish_offers: () => Response.json(data) }, async (service, calls) => {
+    assert.deepEqual(await service.listActiveDishOffers('kokani-dine-inn'), []);
+    assert.deepEqual(await service.listActiveDishOffers(slug), [{ id: offerId, name: 'Lunch', kind: 'dish_price',
+      firstOrderOnly: true, endsAtISO: null, window, dishes: [{ menuItemId: dishId, specialPricePaise: 0 }] }]);
+    assert.deepEqual(calls, [{ path: 'list_active_dish_offers', body: { p_business_slug: slug } }]);
+    const rows = Array.from({ length: 51 }, (_, i) => ({ ...dish, menu_item_id: dishId.slice(0, -2) + String(i).padStart(2, '0') }));
+    data = [{ ...offer, dishes: rows.slice(0, 50) }];
+    assert.equal((await service.listActiveDishOffers(slug))[0].dishes.length, 50);
+    data = [{ ...offer, dishes: rows }];
+    assert.deepEqual(await service.listActiveDishOffers(slug), []);
+    data = [{ ...offer, window: null, ends_at: '2026-12-15T12:00:00Z', dishes: [{ ...dish, special_price_paise: 29999 }] }];
+    assert.equal((await service.listActiveDishOffers(slug, [item]))[0].endsAtISO, '2026-12-15T12:00:00Z');
+    for (const change of [
+      { kind: 'bogo' }, { id: 'bad' }, { name: '' }, { first_order_only: 1 }, { ends_at: 'soon' }, { ends_at: '2026-02-30T12:00:00Z' },
+      { name: 'Hi' }, { name: 'Bad\nName' }, { name: ' Lunch' },
+      { dishes: [] }, { dishes: [dish, dish] }, { dishes: [null] }, { dishes: [{ ...dish, menu_item_id: 'bad' }] },
+      ...[-1, 1.5, 30000, 30001, '1'].map(special_price_paise => ({ dishes: [{ ...dish, special_price_paise }] })),
+      ...[{ from: '24:00' }, { to: '00:60' }, { to: '22:00' }, ...[[], [0], [8], [1.5], [1, 1]].map(days => ({ days }))].map(w => ({ window: { ...window, ...w } })),
+    ]) {
+      data = [{ ...offer, ...change }];
+      assert.deepEqual(await service.listActiveDishOffers(slug, [item]), [], JSON.stringify(change));
+    }
+    data = {};
+    assert.deepEqual(await service.listActiveDishOffers(slug), []);
+  });
+  await withService({ list_active_dish_offers: () => Response.json({ message: 'offline' }, { status: 403 }) }, async service => {
+    assert.deepEqual(await service.listActiveDishOffers(slug), []);
+  });
+  const demo = createMarketServices({ businessSlug: slug, audience: 'customer', config: {}, storage: { getItem: () => null, setItem: () => {}, removeItem: () => {} } });
+  try { assert.deepEqual(await demo.listActiveDishOffers(slug), []); } finally { demo.dispose(); }
+});
+
+test('dish quote survives placement and recovery checks, including a dropped offer reason', async () => {
+  const saved = { ...orderRow().order_items[0], line_total_paise: 24000, dish_discount_paise: 36000, dish_offer_id: offerId,
+    dish_offer_kind: 'dish_price', dish_offer_name: 'Lunch', dish_offer_price_paise: 12000 };
+  const row = orderRow({ subtotal_paise: 24000, total_paise: 29000, discount_paise: 0, offer_id: null, dish_discount_paise: 36000, order_items: [saved] });
+  let stored: unknown = row;
+  assert.throws(() => mapOrder({ ...row, status: 'placed', offer_kind: null, order_status_history: [], order_items: [{ ...saved, line_total_paise: 24001 }] }, slug), invalidResponse);
+  const placed = { outcome: 'placed', id: orderId, dish_discount_paise: 36000 };
+  let response: unknown = placed;
+  await withService({ quote_order: () => Response.json({ outcome: 'quoted', pricing: dishQuote }),
+    place_order: () => Response.json(response), orders: () => Response.json(stored) }, async (service, calls) => {
+    const { pricing } = await service.quoteOrder(lines);
+    const order = await service.placeOrder(request(pricing));
+    assert.deepEqual(calls[1].body.p_accepted_pricing, dishQuote);
+    assert.equal(order.dishDiscountPaise, 36000);
+    assert.deepEqual(order.lines[0], { name: 'Dish', menuItemId: dishId, diet: null, unitPricePaise: 30000, quantity: 2,
+      lineTotalPaise: 24000, dishDiscountPaise: 36000, dishOffer: { id: offerId, name: 'Lunch', kind: 'dish_price', pricePaise: 12000 } });
+    for (const changed of [{ dish_offer_id: businessId }, { dish_offer_kind: 'bogo' }, { dish_offer_name: 'Dinner' }, { dish_offer_price_paise: 12001 }]) {
+      stored = { ...row, order_items: [{ ...saved, ...changed }] };
+      await assert.rejects(service.placeOrder(request(pricing)), invalidResponse);
+    }
+    stored = { ...row, dish_discount_paise: 36001 };
+    await assert.rejects(service.placeOrder(request(pricing)), invalidResponse);
+    stored = row;
+    response = { ...placed, dish_discount_paise: 36001 };
+    await assert.rejects(service.placeOrder(request(pricing)), invalidResponse);
+    response = { outcome: 'offer_changed', reason: 'outside_window', pricing: plain };
+    await assert.rejects(service.placeOrder(request(pricing)), { code: 'OFFER_CHANGED', reason: 'outside_window', pricing: plain });
+  });
+});
+
+test('dish history checks the stored aggregate without relying on a checkout attempt', () => {
+  const base = { ...orderRow(), status: 'placed' as const, offer_kind: 'percent' as const, order_status_history: [] };
+  const legacy = mapOrder(base, slug);
+  assert.deepEqual(mapOrder({ ...base, dish_discount_paise: 0 }, slug), legacy);
+  for (const dish_discount_paise of [-1, 0.5, 1]) {
+    assert.throws(() => mapOrder({ ...base, dish_discount_paise }, slug), invalidResponse);
+  }
 });

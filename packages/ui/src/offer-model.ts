@@ -52,12 +52,18 @@ export function offerChangedMessage(e: Rejection, totalPaise: number | null): st
 export function quoteSignature(lines: readonly CartLine[], feePaise: number, minPaise: number): string {
   return JSON.stringify([feePaise, minPaise, lines.map(l => [l.item.id, l.quantity, l.item.pricePaise])]);
 }
-/** The discount part of a server quote, or null when no offer applies. */
-export function quotedOffer(pricing: PricingTerms | null | undefined): Pick<PricingTerms, 'discount_paise' | 'offer'> | null {
+/** Dish discounts are bound to the exact quoted lines, so retain the full validated quote. */
+export type QuotedOffer = PricingTerms | Pick<PricingTerms, 'discount_paise' | 'offer'>;
+export function quotedOffer(pricing: PricingTerms | null | undefined): QuotedOffer | null {
+  if (pricing?.dish_discount_paise) return pricing;
   return pricing?.offer && pricing.discount_paise ? { discount_paise: pricing.discount_paise, offer: pricing.offer } : null;
 }
 /** What the bill shows: the discount, the amount to pay and what the customer saved (the discount; free delivery saves the fee). */
-export function billTotals(subtotalPaise: number, feePaise: number, offer: Pick<PricingTerms, 'discount_paise'> | null) {
+export function billTotals(subtotalPaise: number, feePaise: number, offer: QuotedOffer | null) {
+  if (offer && 'lines' in offer && offer.dish_discount_paise) {
+    // The bill starts at menu prices and has one savings row. Both amounts come from the quote.
+    return { discountPaise: offer.dish_discount_paise + (offer.discount_paise ?? 0), totalPaise: offer.total_paise };
+  }
   const discountPaise = Math.min(offer?.discount_paise ?? 0, subtotalPaise + feePaise);
   return { discountPaise, totalPaise: subtotalPaise + feePaise - discountPaise };
 }

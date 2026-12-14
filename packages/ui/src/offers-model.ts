@@ -21,6 +21,7 @@ const rupeesInput = (paise: number) => paise % 100 === 0 ? String(paise / 100) :
 
 /** "20% off up to ₹100", "₹50 off", "Free delivery". */
 export function offerSummary(offer: Pick<OwnerOffer, 'kind' | 'value' | 'maxDiscountPaise'>): string {
+  if (offer.kind === 'dish_price') return 'Special dish prices';
   if (offer.kind === 'free_delivery') return 'Free delivery';
   if (offer.kind === 'flat') return `${inr(offer.value ?? 0)} off`;
   return `${offer.value}% off${offer.maxDiscountPaise ? ` up to ${inr(offer.maxDiscountPaise)}` : ''}`;
@@ -86,23 +87,23 @@ export function formatWindow(window: NonNullable<OfferInput['window']>): string 
 
 // ---- The form ----
 export interface OfferForm {
-  name: string; kind: OfferKind; value: string; maxDiscount: string; minOrder: string; applyMode: OfferApplyMode; code: string; firstOrderOnly: boolean;
+  name: string; kind: OfferInput['kind']; dishes?: OfferInput['dishes']; value: string; maxDiscount: string; minOrder: string; applyMode: OfferApplyMode; code: string; firstOrderOnly: boolean;
   perCustomerLimit: string; totalLimit: string; startsAt: string; endsAt: string; windowOn: boolean; windowFrom: string; windowTo: string; windowDays: number[];
 }
 export type OfferFormErrors = Partial<Record<OfferField, string>>;
 export const emptyOfferForm = (): OfferForm => ({ name: '', kind: 'percent', value: '', maxDiscount: '', minOrder: '', applyMode: 'automatic', code: '', firstOrderOnly: false, perCustomerLimit: '', totalLimit: '',
   startsAt: '', endsAt: '', windowOn: false, windowFrom: '15:00', windowTo: '18:00', windowDays: [1, 2, 3, 4, 5, 6, 7] });
 export function formFromOffer(o: OwnerOffer): OfferForm {
-  return { name: o.name, kind: o.kind, value: o.value === null ? '' : o.kind === 'flat' ? rupeesInput(o.value) : String(o.value), maxDiscount: o.maxDiscountPaise === null ? '' : rupeesInput(o.maxDiscountPaise),
+  return { name: o.name, kind: o.kind, ...(o.dishes ? { dishes: o.dishes } : {}), value: o.value === null ? '' : o.kind === 'flat' ? rupeesInput(o.value) : String(o.value), maxDiscount: o.maxDiscountPaise === null ? '' : rupeesInput(o.maxDiscountPaise),
     minOrder: o.minOrderPaise ? rupeesInput(o.minOrderPaise) : '', applyMode: o.applyMode, code: o.code ?? '', firstOrderOnly: o.firstOrderOnly, perCustomerLimit: o.perCustomerLimit === null ? '' : String(o.perCustomerLimit),
     totalLimit: o.totalLimit === null ? '' : String(o.totalLimit), startsAt: istInput(o.startsAt), endsAt: istInput(o.endsAt), windowOn: o.window !== null, windowFrom: o.window?.from ?? '15:00', windowTo: o.window?.to ?? '18:00',
     windowDays: o.window?.days ?? [1, 2, 3, 4, 5, 6, 7] };
 }
 /** The order the fields appear in, so focus goes to the first problem. */
-export const offerFieldOrder: OfferField[] = ['name', 'kind', 'value', 'maxDiscount', 'minOrder', 'applyMode', 'code', 'perCustomerLimit', 'totalLimit', 'startsAt', 'endsAt', 'window'];
+export const offerFieldOrder: OfferField[] = ['name', 'kind', 'dishes', 'value', 'maxDiscount', 'minOrder', 'applyMode', 'code', 'perCustomerLimit', 'totalLimit', 'startsAt', 'endsAt', 'window'];
 export const firstOfferError = (errors: OfferFormErrors): OfferField | undefined => offerFieldOrder.find(field => errors[field]);
 const dateHint = 'Enter it as 2026-11-21 18:00 (India time), or leave it empty.';
-const messages = (kind: OfferKind): Partial<Record<OfferField, string>> => ({
+const messages = (kind: OfferInput['kind']): Partial<Record<OfferField, string>> => ({
   name: 'Enter a name of 3 to 40 characters.', value: kind === 'percent' ? 'Enter a whole percent from 1 to 90.' : 'Enter an amount from ₹1 to ₹1,000.',
   maxDiscount: 'Enter an amount from ₹1 to ₹1,000, or leave it empty.', minOrder: 'Enter an amount from ₹0 to ₹10,000, or leave it empty.', code: 'Enter a code of 4 to 15 letters and numbers.',
   perCustomerLimit: 'Enter a number from 1 to 99, or leave it empty.', totalLimit: 'Enter a number from 1 to 100,000, or leave it empty.', startsAt: dateHint,
@@ -118,8 +119,8 @@ export function validateOfferForm(form: OfferForm, options: { now?: Date } = {})
   const starts = parseIstInput(form.startsAt), ends = parseIstInput(form.endsAt);
   const code = form.code.trim().toUpperCase();
   const candidate: OfferInput = {
-    name: form.name, kind: form.kind,
-    value: form.kind === 'free_delivery' ? null : form.kind === 'percent' ? whole(form.value) : parseRupees(form.value) ?? NaN,
+    name: form.name, kind: form.kind, ...(form.kind === 'dish_price' ? { dishes: form.dishes } : {}),
+    value: form.kind === 'free_delivery' || form.kind === 'dish_price' ? null : form.kind === 'percent' ? whole(form.value) : parseRupees(form.value) ?? NaN,
     maxDiscountPaise: form.kind === 'percent' ? optionalPaise(form.maxDiscount) : null, minOrderPaise: form.minOrder.trim() === '' ? 0 : parseRupees(form.minOrder) ?? NaN,
     applyMode: form.applyMode, code: form.applyMode === 'code' ? code : null, firstOrderOnly: form.firstOrderOnly, perCustomerLimit: optionalWhole(form.perCustomerLimit), totalLimit: optionalWhole(form.totalLimit),
     startsAt: starts.ok ? starts.iso : 'invalid', endsAt: ends.ok ? ends.iso : 'invalid',
@@ -146,5 +147,5 @@ export function validateLockedForm(form: Pick<OfferForm, 'name' | 'endsAt'>, opt
   return Object.keys(errors).length || !ends.ok ? { ok: false, errors } : { ok: true, patch: { name, endsAt: ends.iso } };
 }
 /** Server field errors (field names are the service's) shown with the same plain wording. */
-export const serverOfferErrors = (fields: OfferFormErrors, kind: OfferKind): OfferFormErrors =>
+export const serverOfferErrors = (fields: OfferFormErrors, kind: OfferInput['kind']): OfferFormErrors =>
   Object.fromEntries(Object.entries(fields).map(([field, message]) => [field, (messages(kind) as Record<string, string | undefined>)[field] ?? message])) as OfferFormErrors;
