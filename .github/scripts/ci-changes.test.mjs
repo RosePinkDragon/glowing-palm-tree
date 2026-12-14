@@ -76,6 +76,12 @@ test('a script-only change runs the Node tests and nothing else', () => {
   }
 });
 
+test('the EAS tool folder and Dependabot config are read only by the policy tests, so they run the Node tests alone', () => {
+  for (const file of ['.github/tools/eas/package.json', '.github/tools/eas/package-lock.json', '.github/dependabot.yml']) {
+    assert.deepEqual(on(classify([file])), ['scripts', 'static_analysis'], file);
+  }
+});
+
 test('a database-only change runs only the database suites', () => {
   for (const file of ['supabase/migrations/20261201000000_x.sql', 'tests/database/offers.sql', 'supabase/seed.sql']) {
     assert.deepEqual(on(classify([file])), ['db'], file);
