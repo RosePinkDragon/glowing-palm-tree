@@ -43,12 +43,14 @@ begin
     (jsonb_set(valid, '{samples,0,bucket}', 'null')),
     (valid || '{"samples":[]}'::jsonb),
     (valid || jsonb_build_object('samples', (select jsonb_agg(valid -> 'samples' -> 0) from generate_series(1, 21)))),
+    -- The second row contributes two observations. Test both the first excess and a larger one.
+    (jsonb_set(valid, '{samples,0,count}', '99')),
     (jsonb_set(valid, '{samples,0,count}', '100')),
     (valid || jsonb_build_object('padding', repeat('x', 4096)))
   ) as invalid(payload) loop
     begin
       perform public.record_performance_batch(repeat('a', 64), batch);
-      raise exception 'Invalid sample was accepted';
+      raise exception 'Invalid sample was accepted: %', batch;
     exception when invalid_parameter_value then null;
     end;
   end loop;
