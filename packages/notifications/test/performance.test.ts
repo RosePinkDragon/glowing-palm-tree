@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test, type TestContext } from 'node:test';
 import { setImmediate } from 'node:timers/promises';
-import type { PerformanceMetric, PerformanceSample } from '../../../supabase/functions/_shared/performance.ts';
+import { parsePerformanceBatch, type PerformanceMetric, type PerformanceSample } from '../../../supabase/functions/_shared/performance.ts';
 import { browserDiagnostics, createPerformanceCollector, createWebPerformanceCollector } from '../src/performance.ts';
 
 const app = { brand: 'ammu-sammu', audience: 'customer' } as const;
@@ -195,6 +195,7 @@ test('histograms use the shared exact schema, bucket boundaries, and batch limit
   assert.equal(sent.length, 1);
   const [{ body }] = sent;
   const batch = JSON.parse(body);
+  assert.deepEqual(parsePerformanceBatch(batch), batch);
   const samples = batch.samples.toSorted((a: PerformanceSample, b: PerformanceSample) =>
     a.metric.localeCompare(b.metric, 'en') || a.bucket - b.bucket);
   const counts = {
