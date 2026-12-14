@@ -3,7 +3,9 @@ import { Platform, Pressable, ScrollView, Text, TextInput, View, type LayoutChan
 import { formatINRFromPaise, type BusinessSlug, type CartLine, type MenuItem } from '@market/core';
 import { MarketButton, MarketStatus } from './components';
 import { DietMark } from './DietMark';
-import { DishAction, DishTitle, chipTarget, menuControls, photoOpener, useFamilies, type Controls } from './DishAction';
+import { DishAction, DishTitle, chipTarget, dishSpecial, menuControls, photoOpener, useFamilies, type Controls } from './DishAction';
+import type { DishSpecials } from './dish-special-display';
+import { DishPrice } from './DishPrice';
 import { CartaSection } from './CustomerCarta';
 import { DishPhoto } from './DishPhoto';
 import { MarketIcon } from './MarketIcons';
@@ -18,10 +20,11 @@ export type MenuViewport = { y: number; height: number; contentHeight: number };
 function NameAndPrice({ item, controls, size }: { item: MenuItem; controls: Controls; size: number }) {
   const { colors } = useMarketTheme();
   const f = useFamilies();
+  const special = dishSpecial(controls, item);
   return <>
     <DishTitle item={item} controls={controls} level={3} style={{ color: colors.ink, ...f.heading(size, size + 6) }} />
     {item.isDemo ? <Text style={{ color: colors.primary, letterSpacing: 1, textTransform: 'uppercase', ...f.semi(11, 16) }}>Example</Text> : null}
-    <Text style={{ color: colors.ink, ...f.semi(16, 22) }}>{item.isDemo ? 'Example price: ' : ''}{formatINRFromPaise(item.pricePaise)}</Text>
+    {special ? <DishPrice menuPaise={item.pricePaise} special={special} size={16} lineHeight={22} /> : <Text style={{ color: colors.ink, ...f.semi(16, 22) }}>{item.isDemo ? 'Example price: ' : ''}{formatINRFromPaise(item.pricePaise)}</Text>}
   </>;
 }
 
@@ -66,13 +69,15 @@ const reducedMotion = () => Platform.OS === 'web' && typeof window !== 'undefine
  * `carta` is Kokani Dine Inn's: the signature carousel lives in CartaHeader above the notices; here are the facts line,
  * the same sticky chips and cart-limit alert, and the text à la carte list.
  */
-export function MenuBody({ variant, facts, businessId, contact, items, cart, contentWidth, bleed, orderingAllowed, demo, locked, viewportRevision, scrollRef, viewportListener, message, onDismissMessage, undoSlot, onAdd, onRemove, onOpen }: {
+export function MenuBody({ variant, facts, businessId, contact, items, cart, contentWidth, bleed, orderingAllowed, demo, locked, viewportRevision, scrollRef, viewportListener, message, onDismissMessage, undoSlot, dishSpecials, onAdd, onRemove, onOpen }: {
   variant: 'photo-grid' | 'carta'; facts?: string; businessId: BusinessSlug; contact?: Parameters<typeof PreferCall>[0]['business']; items: readonly MenuItem[]; cart: readonly CartLine[]; contentWidth: number; bleed: number; orderingAllowed: boolean; demo: boolean; locked: boolean; viewportRevision: number;
   scrollRef: RefObject<ComponentRef<typeof ScrollView> | null>; viewportListener: MutableRefObject<((viewport: MenuViewport) => void) | null>;
   /** Cart error from the last add/remove (e.g. the 20-dish limit), shown with the sticky chips so it is seen wherever the customer is in the grid. */
   message: string; onDismissMessage: () => void;
   /** #204: Undo notice for a removed dish, shown with the sticky chips. */
   undoSlot?: React.ReactNode;
+  /** Special prices by dish id, shown beside the menu price. Optional: without it the menu renders as before. */
+  dishSpecials?: DishSpecials;
   onAdd: (item: MenuItem) => void; onRemove: (item: MenuItem) => void; onOpen: (item: MenuItem) => void;
 }) {
   const { colors } = useMarketTheme();
@@ -84,7 +89,7 @@ export function MenuBody({ variant, facts, businessId, contact, items, cart, con
   const sections = useMemo(() => customerSections(items, query), [items, query]);
   const allSections = useMemo(() => customerSections(items), [items]);
   const specials = useMemo(() => carta ? [] : featuredMenuItems(searchMenuItems(items, query)), [items, query, carta]);
-  const controls: Controls = menuControls(cart, { orderingAllowed, demo, locked, onAdd, onRemove, onOpen, viewportRevision });
+  const controls: Controls = menuControls(cart, { orderingAllowed, demo, locked, onAdd, onRemove, onOpen, viewportRevision }, dishSpecials);
   const columns = gridColumns(contentWidth);
   const cardWidth = Math.floor((contentWidth - gap * (columns - 1)) / columns);
   const searching = query.trim().length > 0;

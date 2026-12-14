@@ -4,7 +4,9 @@ import { SvgXml } from 'react-native-svg';
 import { formatINRFromPaise, type CartLine, type MenuItem } from '@market/core';
 import { brandLogos } from './brand-logos';
 import { DietMark } from './DietMark';
-import { DishAction, DishTitle, menuControls, photoOpener, useFamilies, type Controls } from './DishAction';
+import { DishAction, DishTitle, dishSpecial, menuControls, photoOpener, useFamilies, type Controls } from './DishAction';
+import type { DishSpecials } from './dish-special-display';
+import { DishPrice, OfferChip } from './DishPrice';
 import { DishPhoto } from './DishPhoto';
 import { carouselCardWidth, featuredLabel, featuredMenuItems, type CustomerSection } from './menu-model';
 import { useMarketTheme } from './theme';
@@ -19,6 +21,7 @@ const priceLabel = (item: MenuItem) => `${item.isDemo ? 'Example price ' : ''}${
 function SignatureCard({ item, controls, width }: { item: MenuItem; controls: Controls; width: number }) {
   const { colors } = useMarketTheme();
   const f = useFamilies();
+  const special = dishSpecial(controls, item);
   return <View {...revealOnFocus} style={{ width, borderRadius: 18, overflow: 'hidden', borderWidth: 1, borderColor: 'rgba(198,172,112,0.45)', backgroundColor: 'rgba(255,255,255,0.07)' }}>
     <Pressable {...photoOpener} onPress={() => controls.onOpen(item)}>
       <DishPhoto key={item.imageUrl ?? 'placeholder'} item={item} height={150} viewportRevision={controls.viewportRevision} />
@@ -28,7 +31,7 @@ function SignatureCard({ item, controls, width }: { item: MenuItem; controls: Co
       <Text numberOfLines={1} style={{ color: colors.bandAccent, letterSpacing: 1.2, textTransform: 'uppercase', ...f.semi(12, 18) }}>{item.category}{item.isDemo ? ' · Example' : ''}</Text>
       <View style={{ flex: 1 }}><DishTitle item={item} controls={controls} level={3} style={{ color: '#FFFFFF', ...f.heading(21, 30) }} /></View>
       <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap', marginTop: 4, position: 'relative', zIndex: 1 }}>
-        <Text accessibilityLabel={priceLabel(item)} style={{ color: '#FFFFFF', ...f.heading(20, 28) }}>{formatINRFromPaise(item.pricePaise)}</Text>
+        {special ? <DishPrice menuPaise={item.pricePaise} special={special} size={20} lineHeight={28} heading onDark /> : <Text accessibilityLabel={priceLabel(item)} style={{ color: '#FFFFFF', ...f.heading(20, 28) }}>{formatINRFromPaise(item.pricePaise)}</Text>}
         <View style={{ minWidth: 112 }}><DishAction item={item} controls={controls} onDark /></View>
       </View>
     </View>
@@ -39,15 +42,17 @@ function SignatureCard({ item, controls, width }: { item: MenuItem; controls: Co
  * Kokani Dine Inn menu header (design p. 3): dark band with the brand, then a horizontal carousel of the dishes the owner
  * marked as signature dishes (featured and available). No featured dish, no carousel. Nothing here is invented copy.
  */
-export function CartaHeader({ items, cart, contentWidth, edge, orderingAllowed, demo, locked, viewportRevision, onAdd, onRemove, onOpen, name }: {
+export function CartaHeader({ items, cart, contentWidth, edge, orderingAllowed, demo, locked, viewportRevision, dishSpecials, onAdd, onRemove, onOpen, name }: {
   items: readonly MenuItem[]; cart: readonly CartLine[]; contentWidth: number; edge: number; orderingAllowed: boolean; demo: boolean; locked: boolean; viewportRevision: number; name: string;
+  /** Special prices by dish id (display only). Optional: without it the carousel renders as before. */
+  dishSpecials?: DishSpecials;
   onAdd: (item: MenuItem) => void; onRemove: (item: MenuItem) => void; onOpen: (item: MenuItem) => void;
 }) {
   const { colors, businessId } = useMarketTheme();
   const f = useFamilies();
   const logo = brandLogos[businessId];
   const featured = useMemo(() => featuredMenuItems(items), [items]);
-  const controls = menuControls(cart, { orderingAllowed, demo, locked, onAdd, onRemove, onOpen, viewportRevision });
+  const controls = menuControls(cart, { orderingAllowed, demo, locked, onAdd, onRemove, onOpen, viewportRevision }, dishSpecials);
   const width = carouselCardWidth(contentWidth);
   const label = featuredLabel(businessId, 'customer');
   const logoHeight = 64, logoWidth = Math.round(logo.width * logoHeight / logo.height);
@@ -98,6 +103,7 @@ function CartaRow({ item, controls }: { item: MenuItem; controls: Controls }) {
   const f = useFamilies();
   const off = !item.isAvailable && !item.isDemo && !controls.demo;
   const ink = off ? colors.muted : colors.ink;
+  const special = dishSpecial(controls, item);
   return <View style={{ paddingVertical: 14, gap: 8, borderBottomWidth: 1, borderBottomColor: colors.border }}>
     <View style={{ flexDirection: 'row', alignItems: 'flex-start', gap: 8 }}>
       <View style={{ flexShrink: 1, flexDirection: 'row', gap: 8, alignItems: 'flex-start' }}>
@@ -105,12 +111,13 @@ function CartaRow({ item, controls }: { item: MenuItem; controls: Controls }) {
         <Text accessibilityRole="header" aria-level={4} style={{ flexShrink: 1, color: ink, ...f.heading(19, titleLine) }}>{item.name}</Text>
       </View>
       <View {...decorative} style={{ flex: 1, minWidth: 14, marginTop: titleLine - 7, borderBottomWidth: 1.5, borderStyle: 'dotted', borderColor: colors.muted }} />
-      <Text accessibilityLabel={priceLabel(item)} style={{ flexShrink: 0, color: ink, ...f.heading(19, titleLine) }}>{formatINRFromPaise(item.pricePaise)}</Text>
+      {special ? <DishPrice menuPaise={item.pricePaise} special={special} size={19} lineHeight={titleLine} heading wrap={false} chip={false} /> : <Text accessibilityLabel={priceLabel(item)} style={{ flexShrink: 0, color: ink, ...f.heading(19, titleLine) }}>{formatINRFromPaise(item.pricePaise)}</Text>}
       <Pressable accessibilityRole="button" accessibilityLabel={`View details for ${item.name}`} onPress={() => controls.onOpen(item)} style={[StyleSheet.absoluteFill, { minHeight: 44 }]} />
     </View>
     {item.isDemo ? <Text style={{ color: colors.primary, letterSpacing: 1, textTransform: 'uppercase', ...f.semi(11, 16) }}>Example</Text> : null}
     <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 12 }}>
       <Text numberOfLines={3} style={{ flexGrow: 1, flexShrink: 1, flexBasis: 170, color: colors.muted, ...f.body(14, 21) }}>{item.description}</Text>
+      {special ? <OfferChip offerName={special.offerName} /> : null}
       <DishAction item={item} controls={controls} />
     </View>
   </View>;

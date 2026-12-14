@@ -6,11 +6,15 @@ import { DishPhoto } from './DishPhoto';
 import { DietMark } from './DietMark';
 import { MarketStatus, MarketText } from './components';
 import { chipTarget, useFamilies } from './DishAction';
+import { activeSpecial, addTotalPaise, savingsPaise, savingsText, type DishSpecials } from './dish-special-display';
+import { DishPrice } from './DishPrice';
 import { MarketIcon } from './MarketIcons';
 import { featuredLabel } from './menu-model';
 import { useMarketTheme } from './theme';
 
-export function DishDetails({ item, inCart, locked, onAdd, onClose, orderingAllowed, orderingMessage }: {
+export function DishDetails({ item, inCart, locked, onAdd, onClose, orderingAllowed, orderingMessage, dishSpecials }: {
+  /** Special prices by dish id (display only). Optional: without it the details render as before. */
+  dishSpecials?: DishSpecials;
   item: MenuItem; inCart: number; locked: boolean; onAdd: (quantity: number) => Promise<void>; onClose: () => void; orderingAllowed: boolean; orderingMessage: string;
 }) {
   const { colors, businessId, menuLayout } = useMarketTheme();
@@ -19,6 +23,7 @@ export function DishDetails({ item, inCart, locked, onAdd, onClose, orderingAllo
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const adding = useRef(false);
+  const special = item.isDemo ? null : activeSpecial(dishSpecials, item);
   const remaining = MAX_QUANTITY - inCart;
   const add = async () => {
     if (adding.current || locked || !orderingAllowed || !item.isAvailable || quantity > remaining) return;
@@ -52,13 +57,16 @@ export function DishDetails({ item, inCart, locked, onAdd, onClose, orderingAllo
           </View>
           <Pressable accessibilityRole="button" accessibilityState={{ disabled: !canAdd }} disabled={!canAdd} onPress={() => void add()}
             style={({ pressed }) => ({ flex: 1, minHeight: 52, borderRadius: 12, backgroundColor: colors.primary, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 14, opacity: !canAdd ? 0.5 : pressed ? 0.85 : 1 })}>
-            <Text style={{ color: colors.onPrimary, ...f.semi(16, 22) }}>{busy ? 'Adding…' : `Add · ${formatINRFromPaise(item.pricePaise * quantity)}`}</Text>
+            <Text style={{ color: colors.onPrimary, ...f.semi(16, 22) }}>{busy ? 'Adding…' : `Add · ${formatINRFromPaise(addTotalPaise(item.pricePaise, special, quantity))}`}</Text>
           </Pressable>
         </View>
       </> : <MarketText>Currently unavailable</MarketText>}
     </>}>
     {eyebrow ? <MarketText variant="eyebrow">{eyebrow}</MarketText> : null}
-    <Text style={{ color: colors.ink, ...f.heading(24, 32) }}>{formatINRFromPaise(item.pricePaise)}</Text>
+    {special ? <>
+      <DishPrice menuPaise={item.pricePaise} special={special} size={24} lineHeight={32} heading />
+      <Text style={{ color: colors.positive, ...f.semi(15, 22) }}>{savingsText(savingsPaise(item.pricePaise, special.specialPricePaise, quantity))}</Text>
+    </> : <Text style={{ color: colors.ink, ...f.heading(24, 32) }}>{formatINRFromPaise(item.pricePaise)}</Text>}
     <MarketText>{item.description || 'No description provided.'}</MarketText>
   </AccessiblePanel>;
 }
