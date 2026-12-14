@@ -22,7 +22,7 @@ sql_cmd() { docker exec "$container" psql -X -q -v ON_ERROR_STOP=1 -U postgres -
 # PostGIS already lives in public), then seed, then every suite and every race.
 # ---------------------------------------------------------------------------
 # Suites that need nothing but the migrated, seeded schema; each rolls back.
-self_contained=(menu-categories menu-photos owner-history menu-reorder daily-summary order-numbers saved-addresses default-addresses menu-diet menu-featured restaurant-settings owner-display-name customer-relationships leave-business owner-login owner-membership owner-order-budget offers active-session active-session-rls active-session-perf sample-dishes profiles customer-phone-change account-deletion finish-account-deletions performance-collector)
+self_contained=(menu-categories menu-photos owner-history menu-reorder daily-summary order-numbers saved-addresses default-addresses menu-diet menu-featured restaurant-settings owner-display-name customer-relationships leave-business owner-login owner-membership owner-order-budget offers offers-dish active-session active-session-rls active-session-perf sample-dishes profiles customer-phone-change account-deletion finish-account-deletions performance-collector)
 # Suites that share final-fixture.sql and run in this order (checkout leaves the restaurant closed,
 # notification-routing continues from notifications).
 shared_fixture=(isolation checkout checkout-budget notifications notification-routing accepting-orders pricing opening-hours)
@@ -181,6 +181,7 @@ SQL
   source tests/database/customer-relationships-races.sh
   source tests/database/leave-business-races.sh
   source tests/database/offers-races.sh
+  source tests/database/offers-dish-races.sh
   source tests/database/active-session-races.sh
   source tests/database/account-deletion-races.sh
   source tests/database/owner-membership-races.sh
