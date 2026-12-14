@@ -6,15 +6,17 @@ import { DishPhoto } from './DishPhoto';
 import { DietMark } from './DietMark';
 import { MarketStatus, MarketText } from './components';
 import { chipTarget, useFamilies } from './DishAction';
-import { activeSpecial, addTotalPaise, savingsPaise, savingsText, type DishSpecials } from './dish-special-display';
+import { specialForItem, addTotalPaise, savingsPaise, savingsText, type DishSpecials } from './dish-special-display';
 import { DishPrice } from './DishPrice';
 import { MarketIcon } from './MarketIcons';
 import { featuredLabel } from './menu-model';
 import { useMarketTheme } from './theme';
 
-export function DishDetails({ item, inCart, locked, onAdd, onClose, orderingAllowed, orderingMessage, dishSpecials }: {
+export function DishDetails({ item, inCart, locked, onAdd, onClose, orderingAllowed, orderingMessage, dishSpecials, demo = false }: {
   /** Special prices by dish id (display only). Optional: without it the details render as before. */
   dishSpecials?: DishSpecials;
+  /** Example (demo) menu: never shows a special, the same rule as the menu cards. */
+  demo?: boolean;
   item: MenuItem; inCart: number; locked: boolean; onAdd: (quantity: number) => Promise<void>; onClose: () => void; orderingAllowed: boolean; orderingMessage: string;
 }) {
   const { colors, businessId, menuLayout } = useMarketTheme();
@@ -23,7 +25,7 @@ export function DishDetails({ item, inCart, locked, onAdd, onClose, orderingAllo
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const adding = useRef(false);
-  const special = item.isDemo ? null : activeSpecial(dishSpecials, item);
+  const special = specialForItem(dishSpecials, item, demo);
   const remaining = MAX_QUANTITY - inCart;
   const add = async () => {
     if (adding.current || locked || !orderingAllowed || !item.isAvailable || quantity > remaining) return;

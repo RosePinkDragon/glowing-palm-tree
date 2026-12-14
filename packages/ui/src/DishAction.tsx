@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type RefObject } from 'react';
 import { Pressable, Text, View, type StyleProp, type TextStyle, type ViewStyle } from 'react-native';
 import { MAX_QUANTITY, type CartLine, type MenuItem } from '@market/core';
-import { activeSpecial, type DishSpecial, type DishSpecials } from './dish-special-display';
+import { specialForItem, type DishSpecial, type DishSpecials } from './dish-special-display';
 import { MarketIcon } from './MarketIcons';
 import { useMarketFonts, useMarketTheme } from './theme';
 
@@ -64,7 +64,7 @@ export function menuControls(cart: readonly CartLine[], rest: Omit<Controls, 'qu
 
 /** The special price to show for this dish, if any. Example (demo) dishes carry example prices only, so they never show one. */
 export function dishSpecial(controls: Controls, item: MenuItem): DishSpecial | null {
-  return controls.demo || item.isDemo ? null : activeSpecial(controls.specials, item);
+  return specialForItem(controls.specials, item, controls.demo);
 }
 
 /**

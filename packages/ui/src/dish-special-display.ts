@@ -7,31 +7,43 @@ export type DishSpecials = ReadonlyMap<string, DishSpecial>;
 
 export const DEFAULT_OFFER_CHIP = 'Offer';
 
-/** The special for this dish, only if it is a real discount: a whole-paise price from 0 (free) up to just under the menu price. */
-export function activeSpecial(specials: DishSpecials | undefined, item: Pick<MenuItem, 'id' | 'pricePaise'>): DishSpecial | null {
-  const special = specials?.get(item.id);
-  if (!special) return null;
-  const { specialPricePaise } = special;
-  if (!Number.isSafeInteger(specialPricePaise) || !Number.isSafeInteger(item.pricePaise)) return null;
-  return specialPricePaise >= 0 && specialPricePaise < item.pricePaise ? special : null;
+/** A real discount: whole-paise prices, from 0 (free) up to just under the menu price. Anything else must never reach the price formatter. */
+export function isRealDiscount(menuPaise: number, specialPaise: number): boolean {
+  return Number.isSafeInteger(specialPaise) && Number.isSafeInteger(menuPaise) && specialPaise >= 0 && specialPaise < menuPaise;
 }
 
-/** Offer name for the chip; "Offer" when the name is empty. */
+/** The special for this dish, only if it is a real discount. */
+export function activeSpecial(specials: DishSpecials | undefined, item: Pick<MenuItem, 'id' | 'pricePaise'>): DishSpecial | null {
+  const special = specials?.get(item.id);
+  return special && isRealDiscount(item.pricePaise, special.specialPricePaise) ? special : null;
+}
+
+/** The one rule every screen uses: example (demo) menus and example dishes carry example prices only, so they never show a special. */
+export function specialForItem(specials: DishSpecials | undefined, item: Pick<MenuItem, 'id' | 'pricePaise' | 'isDemo'>, demo = false): DishSpecial | null {
+  return demo || item.isDemo ? null : activeSpecial(specials, item);
+}
+
+/** Offer name for the chip; "Offer" when the name is empty or only spaces and zero-width characters. */
 export function offerChipText(offerName: string): string {
-  const name = offerName.trim();
+  const name = offerName.replace(/[\u200B-\u200D\u2060\uFEFF]/g, '').trim();
   return name || DEFAULT_OFFER_CHIP;
 }
+
+/** Colours of the offer chip on the dark Kokani card; the test checks them for contrast (WCAG 1.4.3, 4.5:1) against the card as it is drawn. */
+export const DARK_OFFER_CHIP = { text: '#F2E6C4', fill: 'rgba(198,172,112,0.18)', border: 'rgba(198,172,112,0.6)' } as const;
 
 /** Visible price text of a special: "Free" at zero, otherwise the menu's own rupee format. */
 export function specialPriceText(paise: number): string {
   return paise === 0 ? 'Free' : formatINRFromPaise(paise);
 }
 
-/** Rupees as a screen reader should say them: "250 rupees", "1 rupee", "250.50 rupees", "free". Same rounding as formatINRFromPaise. */
+/** Money as a screen reader should say it: "250 rupees", "1 rupee", "199 rupees 99 paise", "1 paisa", "free" at zero. Whole rupees use formatINRFromPaise's grouping. */
 export function spokenRupees(paise: number): string {
   if (paise === 0) return 'free';
-  const amount = formatINRFromPaise(paise).replace('₹', '');
-  return amount === '1' ? '1 rupee' : `${amount} rupees`;
+  const rupees = Math.floor(paise / 100), rest = paise % 100;
+  const rupeeWords = rupees === 0 ? '' : rupees === 1 ? '1 rupee' : `${formatINRFromPaise(rupees * 100).replace('₹', '')} rupees`;
+  const paiseWords = rest === 0 ? '' : rest === 1 ? '1 paisa' : `${rest} paise`;
+  return [rupeeWords, paiseWords].filter(Boolean).join(' ');
 }
 
 /** "Was 250 rupees, now 199 rupees" (or "now free"). */

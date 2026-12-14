@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { contrastRatio, marketThemes } from './theme-tokens.ts';
+import { DARK_OFFER_CHIP } from './dish-special-display.ts';
 
 test('contrast ratio follows WCAG', () => {
   assert.equal(contrastRatio('#FFFFFF', '#000000'), 21);
@@ -88,4 +89,23 @@ test('owners Menu, Edit dish and Restaurant details (#114): featured amber badge
     for (const ground of [c.surface, c.background]) assert.ok(contrastRatio(c.fieldBorder, ground) >= 3, `${theme.name}: field outline vs ${ground} = ${contrastRatio(c.fieldBorder, ground).toFixed(2)}`);
     assert.notEqual(c.panelFill, c.surface); assert.notEqual(c.rowOffTint, c.surface);
   }
+});
+
+/** Composite a translucent rgba() colour over an opaque #RRGGBB ground, as the screen draws it. */
+const over = (rgba: string, ground: string) => {
+  const [r, g, b, a] = rgba.match(/[\d.]+/g)!.map(Number) as [number, number, number, number];
+  const base = [1, 3, 5].map(i => parseInt(ground.slice(i, i + 2), 16));
+  return '#' + [r, g, b].map((c, i) => Math.round(c * a + base[i]! * (1 - a)).toString(16).padStart(2, '0')).join('').toUpperCase();
+};
+
+test('offer chip text stays readable (WCAG 1.4.3, 4.5:1): light chip on both brands, dark chip on the Kokani signature card', () => {
+  for (const theme of Object.values(marketThemes)) {
+    assert.ok(contrastRatio(theme.colors.primary, theme.colors.tint) >= 4.5, `${theme.name}: light chip`);
+  }
+  const { band } = marketThemes['kokani-dine-inn'].colors;
+  const card = over('rgba(255,255,255,0.07)', band);
+  const fill = over(DARK_OFFER_CHIP.fill, card);
+  assert.ok(contrastRatio(DARK_OFFER_CHIP.text, fill) >= 4.5, 'dark chip text on its fill');
+  assert.ok(contrastRatio(DARK_OFFER_CHIP.text, card) >= 4.5, 'dark chip text on the bare card');
+  assert.ok(contrastRatio(marketThemes['kokani-dine-inn'].colors.bandAccent, fill) < 4.5, 'the old gold text colour stays rejected');
 });

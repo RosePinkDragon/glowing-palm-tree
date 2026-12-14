@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { formatINRFromPaise } from '@market/core';
-import { activeSpecial, addTotalPaise, offerChipText, savingsPaise, savingsText, specialPriceText, spokenRupees, wasNowLabel, type DishSpecials } from './dish-special-display.ts';
+import { activeSpecial, addTotalPaise, isRealDiscount, offerChipText, specialForItem, savingsPaise, savingsText, specialPriceText, spokenRupees, wasNowLabel, type DishSpecials } from './dish-special-display.ts';
 
 const item = { id: 'dish-1', pricePaise: 25000 };
 const specials = (pricePaise: number, offerName = 'Lunch deal'): DishSpecials => new Map([[item.id, { specialPricePaise: pricePaise, offerName }]]);
@@ -38,7 +38,12 @@ test('spoken rupees follow the menu format and say free for zero', () => {
   assert.equal(spokenRupees(19900), '199 rupees');
   assert.equal(spokenRupees(100), '1 rupee');
   assert.equal(spokenRupees(0), 'free');
-  assert.equal(spokenRupees(25050), '250.50 rupees');
+  assert.equal(spokenRupees(25050), '250 rupees 50 paise');
+  assert.equal(spokenRupees(19999), '199 rupees 99 paise');
+  assert.equal(spokenRupees(101), '1 rupee 1 paisa');
+  assert.equal(spokenRupees(99), '99 paise');
+  assert.equal(spokenRupees(1), '1 paisa');
+  assert.equal(spokenRupees(100050), '1,000 rupees 50 paise');
   assert.equal(spokenRupees(188000), '1,880 rupees');
 });
 
@@ -58,6 +63,11 @@ test('chip text defaults to Offer for an empty or blank name', () => {
   assert.equal(offerChipText(''), 'Offer');
   assert.equal(offerChipText('   '), 'Offer');
   assert.equal(offerChipText(' Lunch deal '), 'Lunch deal');
+  assert.equal(offerChipText('\u200B\u200C\u200D\uFEFF'), 'Offer');
+  assert.equal(offerChipText(' \u200B '), 'Offer');
+  assert.equal(offerChipText('\u2060'), 'Offer');
+  assert.equal(offerChipText('\u200BHappy\u200B'), 'Happy');
+  assert.equal(offerChipText('A'), 'A');
 });
 
 test('savings scale with quantity and never go negative', () => {
@@ -86,4 +96,29 @@ test('the Add button total uses the special unit price for the chosen quantity',
   assert.equal(addTotalPaise(item.pricePaise, activeSpecial(specials(0), item), 3), 0);
   assert.equal(addTotalPaise(item.pricePaise, activeSpecial(specials(25000), item), 2), 50000);
   assert.equal(addTotalPaise(item.pricePaise, null, 2), 50000);
+});
+
+test('a one-character or blank offer name does not change whether the special is active', () => {
+  assert.equal(activeSpecial(specials(19900, 'A'), item)?.offerName, 'A');
+  assert.equal(activeSpecial(specials(19900, '  Lunch deal  '), item)?.offerName, '  Lunch deal  ');
+  assert.equal(offerChipText(activeSpecial(specials(19900, '  Lunch deal  '), item)!.offerName), 'Lunch deal');
+  assert.equal(activeSpecial(specials(19900, ''), item)?.specialPricePaise, 19900);
+});
+
+test('a menu price that is Infinity, NaN, fractional or unsafe never has an active special', () => {
+  for (const price of [Number.POSITIVE_INFINITY, Number.NaN, 25000.5, Number.MAX_SAFE_INTEGER + 2]) {
+    assert.equal(activeSpecial(specials(100), { id: item.id, pricePaise: price }), null, String(price));
+    assert.equal(isRealDiscount(price, 100), false, String(price));
+  }
+  assert.equal(isRealDiscount(Number.MAX_SAFE_INTEGER, 0), true);
+});
+
+test('the demo rule is one rule: demo menu or demo dish shows no special', () => {
+  const map = specials(19900);
+  assert.equal(specialForItem(map, { ...item, isDemo: false }, false)?.specialPricePaise, 19900);
+  assert.equal(specialForItem(map, { ...item, isDemo: false })?.specialPricePaise, 19900);
+  assert.equal(specialForItem(map, { ...item, isDemo: true }, false), null);
+  assert.equal(specialForItem(map, { ...item, isDemo: false }, true), null);
+  assert.equal(specialForItem(map, { ...item, isDemo: true }, true), null);
+  assert.equal(specialForItem(undefined, { ...item, isDemo: false }, false), null);
 });
