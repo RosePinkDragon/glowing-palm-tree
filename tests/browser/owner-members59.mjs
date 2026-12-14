@@ -37,7 +37,7 @@ try {
     const world = { [people.suresh.id]: { members: [{ person: people.suresh, last4: '4556', added: daysAgo(40) }, { person: people.meena, last4: '7881', added: daysAgo(3) }], events: [{ id: 2, action: 'added', actor_name: 'Suresh Pawar', target_name: 'Meena Pawar', target_phone_last4: '7881', created_at: daysAgo(3) }, { id: 1, action: 'removed', actor_name: 'Former owner', target_name: 'Raj Kulkarni', target_phone_last4: null, created_at: daysAgo(9) }] },
       [people.aarav.id]: { members: [{ person: people.aarav, last4: '9990', added: daysAgo(5) }], events: [] } };
     const calls = { list: [], events: [], adds: [], removes: [], logouts: 0 };
-    const control = { list: 'ok', addQueue: [], removeQueue: [], listGate: null, addGate: null, user: people.suresh, external: [] };
+    const control = { list: 'ok', events: 'ok', addQueue: [], removeQueue: [], listGate: null, addGate: null, user: people.suresh, external: [] };
     let nextEvent = 100;
     const context = await browser.newContext({ viewport: { width: 390, height: 844 }, serviceWorkers: 'block' });
     try {
@@ -69,9 +69,10 @@ try {
           const gate = control.listGate; if (gate && caller === people.suresh.id) { control.listGate = null; gate.arrived.resolve(); await gate.release.promise; }
           if (control.list === 'fail') return json({ code: 'XX000', message: 'boom', details: null, hint: null }, 500);
           if (control.list === 'forbidden') return json({ code: '42501', message: 'not an owner', details: null, hint: null }, 403);
+          if (control.list === 'signin') return json({ code: 'PGRST301', message: 'JWT expired', details: null, hint: null }, 401);
           return json(mine.members.map(m => ({ user_id: m.person.id, display_name: m.name ?? m.person.name, phone_last4: m.last4, is_self: m.person.id === caller, added_at: m.added })));
         }
-        if (path === '/rest/v1/rpc/list_owner_events') { calls.events.push(request.postDataJSON()); return json(mine.events); }
+        if (path === '/rest/v1/rpc/list_owner_events') { calls.events.push(request.postDataJSON()); if (control.events === 'fail') return json({ code: 'XX000', message: 'boom', details: null, hint: null }, 500); return json(mine.events); }
         if (path === '/rest/v1/rpc/remove_owner') {
           const body = request.postDataJSON(); calls.removes.push({ body, authorization: request.headers().authorization });
           const reply = control.removeQueue.shift() ?? 'ok';
@@ -200,10 +201,48 @@ try {
       }
       await page.setViewportSize({ width: 390, height: 844 });
 
+      // #317: the confirmation sheet's title wraps a 120-character name; the title, the copy and both buttons stay fully inside the sheet and the screen.
+      const longTitle = `Remove ${LONG} as an owner?`;
+      for (const size of [{ width: 390, height: 844 }, { width: 360, height: 740 }]) {
+        await page.setViewportSize(size);
+        await button(`Remove ${LONG}`).click();
+        const heading = visible(page.getByRole('heading', { name: longTitle, exact: true })); await heading.waitFor();
+        await eventually(async () => await activeId() === 'owner-remove-cancel', `Cancel focused for the long name at ${size.width}`);
+        const dialog = page.getByRole('dialog'); await dialog.waitFor();
+        // Geometry is measured against the sheet's own scroll container (not the viewport), so a sheet that shrinks and scrolls cannot pass.
+        const measure = () => button('Cancel').evaluate(cancel => {
+          let box = cancel.parentElement; while (box && !['auto', 'scroll'].includes(getComputedStyle(box).overflowY)) box = box.parentElement;
+          if (!box) return null;
+          const rect = element => { const r = element?.getBoundingClientRect(); return r ? { x: r.x, y: r.y, width: r.width, height: r.height } : null; };
+          return { container: rect(box), scroll: { scrollHeight: box.scrollHeight, clientHeight: box.clientHeight, scrollWidth: box.scrollWidth, clientWidth: box.clientWidth },
+            title: rect(box.querySelector('[role="heading"]')), cancel: rect(cancel), confirm: rect(box.querySelector('[aria-label="Remove owner"]')), body: rect([...box.querySelectorAll('div')].find(el => el.textContent === 'They\'ll lose owner access to this restaurant only. Their customer account isn\'t affected.')) };
+        });
+        let g; await eventually(async () => { g = await measure(); return g && g.title && g.cancel && g.confirm && g.body; }, `sheet geometry at ${size.width}`);
+        const within = (box, outer, label) => { assert.ok(box.x >= outer.x - 0.5 && box.x + box.width <= outer.x + outer.width + 0.5, `${label} stays within the sheet width at ${size.width} (x ${box.x}, w ${box.width}, sheet ${outer.x}+${outer.width})`); assert.ok(box.y >= outer.y - 0.5 && box.y + box.height <= outer.y + outer.height + 0.5, `${label} stays inside the sheet's visible area at ${size.height}px (y ${box.y}, h ${box.height}, sheet ${outer.y}+${outer.height})`); };
+        assert.ok(g.container.y + g.container.height <= size.height + 0.5 && g.container.x >= 0 && g.container.x + g.container.width <= size.width + 0.5, 'the sheet itself is on screen');
+        assert.ok(g.scroll.scrollHeight <= g.scroll.clientHeight + 1, `the sheet needs no scrolling to reach both buttons at ${size.width}x${size.height} (scrollHeight ${g.scroll.scrollHeight}, clientHeight ${g.scroll.clientHeight})`);
+        assert.ok(g.scroll.scrollWidth <= g.scroll.clientWidth + 1, 'the sheet has no sideways scroll');
+        for (const [box, label] of [[g.title, 'the title'], [g.body, 'the explanation'], [g.cancel, 'Cancel'], [g.confirm, 'Remove owner']]) within(box, g.container, label);
+        assert.ok(g.title.height > 60, `the title wraps onto several lines (height ${g.title.height})`);
+        assert.ok(g.cancel.width > size.width / 2 && g.confirm.width > size.width / 2, 'both buttons keep their full width');
+        assert.ok(g.cancel.y + g.cancel.height <= g.confirm.y + 0.5, 'Cancel sits above Remove owner, not overlapping it');
+        assert.ok(g.confirm.height >= 44 && g.cancel.height >= 44, 'both buttons keep a 44px target');
+        assert.equal(await overflow() <= 0, true, `no sideways scroll behind the sheet at ${size.width}`);
+        const panel = await dialog.evaluate(node => [...node.querySelectorAll('*')].filter(el => el.scrollWidth > el.clientWidth + 1).length);
+        assert.equal(panel, 0, `nothing in the sheet is wider than its box at ${size.width}`);
+        if (size.width === 390) await shot(heading, 'remove-long-name');
+        await button('Cancel').click(); await heading.waitFor({ state: 'hidden' });
+        await eventually(async () => await activeId() === `Remove ${LONG}`, 'focus back on the long name Remove');
+      }
+      await page.setViewportSize({ width: 390, height: 844 });
+      assert.equal(calls.removes.length, 0, 'the long-name sheet sent nothing');
+
       // Remove: confirm sheet with Cancel focused; Escape and Cancel send nothing and return focus to the Remove button.
       await button('Remove Meena Pawar').click();
       await visible(page.getByRole('heading', { name: 'Remove Meena Pawar as an owner?' })).waitFor();
-      await text('They\'ll lose access to the owners\' app. Their customer account isn\'t affected.').waitFor();
+      // #317: removal is per restaurant, so the copy says so and no longer mentions the whole owners' app.
+      await text('They\'ll lose owner access to this restaurant only. Their customer account isn\'t affected.').waitFor();
+      assert.equal(await textLike(/lose access to the owners' app/).count(), 0, 'the old whole-app copy is gone');
       await eventually(async () => await activeId() === 'owner-remove-cancel', 'Cancel focused');
       await shot(visible(page.getByRole('heading', { name: 'Remove Meena Pawar as an owner?' })), 'remove-confirm');
       await page.getByRole('dialog').waitFor(); // the modal takes keys once its fade-in has ended
@@ -229,11 +268,58 @@ try {
       await button('Remove Rahul Pawar').click(); await button('Remove owner').click();
       await alerts().filter({ hasText: 'This person is no longer an owner. The list has been reloaded.' }).waitFor(); await eventually(async () => calls.list.length > before, 'reloaded after TARGET_NOT_OWNER');
 
+      // #317: a failed RELOAD (here after adding an owner) keeps the last list and shows the error inline with Retry; Retry restores the list.
+      const rowsBefore = await visible(page.getByRole('button', { name: /^Remove / })).count(); assert.ok(rowsBefore >= 2);
+      control.list = 'fail'; const listCalls = calls.list.length;
+      await fill('Nisha Pawar', '98200 77009'); await button('Add owner').click(); await text('Owner added').waitFor();
+      await eventually(async () => calls.list.length > listCalls, 'the reload was attempted');
+      const inline = alerts().filter({ hasText: 'Could not refresh the owners. This list may be out of date.' }); await inline.waitFor();
+      await text('Suresh Pawar (you)').waitFor(); await text('Rahul Pawar').waitFor(); await text(LONG).waitFor();
+      assert.equal(await visible(page.getByRole('button', { name: /^Remove / })).count(), rowsBefore, 'every row is still listed');
+      assert.equal(await text('Could not load owners').count(), 0, 'no full-screen error'); assert.equal(await text('Loading owners').count(), 0, 'no loading state');
+      assert.equal(await inline.getByRole('button', { name: 'Retry', exact: true }).count(), 1, 'Retry is part of the inline error');
+      assert.equal(await field('Name').isEnabled(), true, 'the form is still usable'); assert.equal(await overflow() <= 0, true, 'no sideways scroll with the inline error');
+      await shot(inline, 'reload-failed');
+      // Retrying while the server still fails keeps the list and the banner mounted (Retry disabled and "Retrying…", focus kept, one call per tap);
+      // once it answers the list is refreshed and the banner goes.
+      const retryButton = inline.getByRole('button', { name: 'Retry', exact: true });
+      const retried = calls.list.length; const retryGate = { arrived: deferred(), release: deferred() }; control.listGate = retryGate;
+      await retryButton.click(); await retryGate.arrived.promise;
+      const retrying = inline.getByRole('button', { name: 'Retrying…', exact: true }); await retrying.waitFor();
+      assert.equal(await retrying.isDisabled(), true, 'Retry is disabled while retrying'); assert.equal(await inline.count(), 1, 'the banner stays mounted while retrying');
+      await retrying.click({ force: true, timeout: 1000 }).catch(() => {}); await retrying.click({ force: true, timeout: 1000 }).catch(() => {});
+      assert.equal(await visible(page.getByRole('button', { name: /^Remove / })).count(), rowsBefore, 'rows kept while retrying');
+      retryGate.release.resolve(); await retryButton.waitFor();
+      await eventually(async () => await activeId() === 'owner-reload-retry', 'focus stays on Retry after a failed retry');
+      assert.equal(calls.list.length, retried + 1, 'taps during the retry started no second list call');
+      assert.equal(await visible(page.getByRole('button', { name: /^Remove / })).count(), rowsBefore, 'rows kept after a failed retry');
+      assert.equal(await retryButton.isEnabled(), true, 'Retry is enabled again after the failure');
+      control.list = 'ok'; await retryButton.click();
+      await text('Nisha Pawar').waitFor(); await inline.waitFor({ state: 'hidden' });
+      assert.equal(await visible(page.getByRole('button', { name: /^Remove / })).count(), rowsBefore + 1, 'the refreshed list has the new owner');
+      await text('Suresh Pawar (you)').waitFor();
+      // An events-only failure (the owners answer, recent changes do not) is not a failed reload: the list is current, there is no banner, and recent changes say so.
+      control.events = 'fail'; const eventsCalls = calls.events.length;
+      await fill('Pooja Pawar', '98200 77010'); await button('Add owner').click(); await text('Pooja Pawar').waitFor();
+      await eventually(async () => calls.events.length > eventsCalls, 'recent changes were asked for again');
+      await text('Could not load recent changes.').waitFor();
+      assert.equal(await alerts().filter({ hasText: 'Could not refresh the owners' }).count(), 0, 'no reload banner for an events-only failure');
+      assert.equal(await text('Could not load owners').count(), 0); control.events = 'ok';
+      // A lock during a refresh still locks the screen: the session ended while the list was open.
+      control.list = 'signin'; await fill('Omar Pawar', '98200 77011'); await button('Add owner').click();
+      await text('Your session ended. Sign in again.').waitFor(); await text('Sign in again').waitFor();
+      assert.equal(await text('Suresh Pawar (you)').count(), 0, 'no owner data after the lock'); assert.equal(await button('Add owner').count(), 0, 'no form after the lock');
+      assert.equal(await alerts().filter({ hasText: 'Could not refresh the owners' }).count(), 0, 'a lock is not shown as a failed refresh');
+      control.list = 'ok'; await back(); await openOwners(); await text('Suresh Pawar (you)').waitFor();
+
       // A failed load shows the error with Retry, then the list.
       await back(); control.list = 'fail'; await openOwners();
       await text('Could not load owners').waitFor(); await text('Could not load the owners. Check your connection and try again.').waitFor();
       assert.equal(await text('Suresh Pawar (you)').count(), 0, 'no list behind the error');
-      control.list = 'ok'; await button('Retry').click(); await text('Suresh Pawar (you)').waitFor();
+      const fullGate = { arrived: deferred(), release: deferred() }; control.listGate = fullGate; control.list = 'ok'; await button('Retry').click(); await fullGate.arrived.promise;
+      await text('Loading owners').waitFor(); assert.equal(await text('Suresh Pawar (you)').count(), 0, 'Retry from the full error state starts a fresh load, not a kept list');
+      assert.equal(await text('Could not load owners').count(), 0, 'the full error is replaced by the loading state');
+      fullGate.release.resolve(); await text('Suresh Pawar (you)').waitFor();
       // Access lost: lock copy, no owner data, no form.
       await back(); control.list = 'forbidden'; await openOwners();
       await text('You are no longer an owner of this restaurant. Sign in again.').waitFor();
@@ -259,7 +345,7 @@ try {
       await text('No changes yet.').waitFor();
       await shot(listHeading(), 'switched');
       assert.deepEqual(control.external, [], 'no third-party requests');
-      console.log(`PASS: ${slug} owners screen (#59): list with (you) and no Remove on self, history lines, add (exact body, no double submit, form cleared, list reloaded, announced), field errors, rate limit and retry, remove confirm with Cancel focused, refusals, 120-character name, load error and retry, access lost, identity switch, 390 and 1280`);
+      console.log(`PASS: ${slug} owners screen (#59): list with (you) and no Remove on self, history lines, add (exact body, no double submit, form cleared, list reloaded, announced), field errors, rate limit and retry, remove confirm with Cancel focused, per-restaurant removal copy, 120-character name in the list and in the confirmation sheet (geometry at 390 and 360), a failed reload keeping the list with an inline error and Retry, load error and retry, access lost, identity switch, 390 and 1280`);
     } finally { await context.close(); await admin.close(); }
   }
   assert.deepEqual(errors, []);
