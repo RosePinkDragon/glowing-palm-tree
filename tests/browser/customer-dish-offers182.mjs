@@ -7,7 +7,8 @@ import { profilesUnavailable, cartReady } from './otp-login.mjs';
 // #182 slice D3a-1b: dish special prices on the customer menu. Real built exports of both brands, synthetic HTTP only.
 // a) the menu row (struck price, special, chip, spoken label, "Free", nothing for an equal price, an 80-character name, a long offer name, no overflow, no motion);
 // b) the dish sheet ("You save", the Add total) while the cart keeps menu prices; c) the fake clock moving a window edge with no new request;
-// d) a failing or empty listing; e) demo mode; f) first-order-only specials for a customer who has ordered.
+// d) a failing or empty listing; e) demo mode; f) first-order-only specials for a customer who has ordered; g) featured dishes (the Ammu special card, the Kokani
+// signature carousel); h) the refresh lifecycle on a fake clock: one request per burst of events, the 30 s gap, a hidden tab, the 5-minute timer, a stale answer.
 const api = 'https://market-fixture.supabase.co';
 const shots = process.env.DISH_OFFER_SHOTS ?? 'dist/browser';
 const part = value => Buffer.from(JSON.stringify(value)).toString('base64url');
@@ -21,8 +22,8 @@ const longOffer = 'Extra long happy hour special offer name';
 assert.equal(longName.length, 80); assert.equal(longOffer.length, 40);
 const id = n => `182d3a00-0000-4000-8000-0000000001${String(n).padStart(2, '0')}`;
 const category = { id: '182d3a00-0000-4000-8000-000000000011', name: 'Meals', sort_order: 0 };
-const dish = (n, name, price) => ({ id: id(n), name, description: 'Synthetic fixture', category_id: category.id, menu_categories: { name: category.name, sort_order: 0 }, price_paise: price, available: true, is_demo: false, is_featured: false, sort_order: n, image_url: null });
-const dishes = [dish(1, longName, 25000), dish(2, 'Free fixture dessert', 12000), dish(3, 'Equal fixture soup', 15000)];
+const dish = (n, name, price, featured = false) => ({ id: id(n), name, description: 'Synthetic fixture', category_id: category.id, menu_categories: { name: category.name, sort_order: 0 }, price_paise: price, available: true, is_demo: false, is_featured: featured, sort_order: n, image_url: null });
+const dishes = [dish(1, longName, 25000), dish(2, 'Free fixture dessert', 12000, true), dish(3, 'Equal fixture soup', 15000)];
 const everyDay = [1, 2, 3, 4, 5, 6, 7];
 const offer = (n, name, rows, extra = {}) => ({ id: `182d3a00-0000-4000-8000-0000000002${String(n).padStart(2, '0')}`, name, kind: 'dish_price', first_order_only: false, ends_at: null, window: null, dishes: rows.map(([item, paise]) => ({ menu_item_id: id(item), special_price_paise: paise })), ...extra });
 const listing = [offer(1, longOffer, [[1, 19900]]), offer(2, 'Free dessert', [[2, 0]])];
@@ -34,7 +35,7 @@ try {
   for (const [index, slug] of ['ammu-sammu', 'kokani-dine-inn'].entries()) {
     const server = await serveWeb(`apps/${slug}-customer/dist/web`);
     const businessId = `182d3a00-0000-4000-8000-00000000000${index + 4}`;
-    const fx = { offers: listing, mode: 'list', calls: 0, orders: [], demo: false };
+    const fx = { offers: listing, mode: 'list', calls: 0, answered: 0, ordersAnswered: 0, orders: [], demo: false, menu: dishes, hold: false, release: null };
     const business = () => ({ id: businessId, slug, name: index ? 'Kokani Dine Inn' : 'Ammu Sammu', delivery_fee_paise: 2000, min_order_paise: 0, is_demo: fx.demo, ordering_enabled: true, accepting_orders: true });
     const placed = status => ({ id: orderId, business_id: businessId, customer_id: userId, status, version: 1, created_at: '2026-12-01T06:30:00Z', subtotal_paise: 25000, delivery_fee_paise: 2000, total_paise: 27000, customer_name: 'Synthetic customer', customer_phone: '9876543210', delivery_address_line: 'Flat 3, Bharne Naka', order_items: [{ menu_item_id: id(1), diet: null, name: longName, quantity: 1, unit_price_paise: 25000, line_total_paise: 25000 }], order_status_history: [] });
     /** A fresh page. `clock` is an India time on 2 Dec 2026 (the fake clock keeps running); `mode` and `offers` are set on `fx` before calling. */
@@ -57,16 +58,18 @@ try {
           case '/auth/v1/token': return json(session);
           case '/auth/v1/user': return json(user);
           case '/rest/v1/businesses': return json(business());
-          case '/rest/v1/menu_items': return json(dishes);
+          case '/rest/v1/menu_items': return json(fx.menu);
           case '/rest/v1/menu_categories': return json([category]);
           case '/rest/v1/customer_businesses': return json([]);
-          case '/rest/v1/orders': return json(url.searchParams.has('id') ? fx.orders[0] ?? null : fx.orders);
+          case '/rest/v1/orders': { const reply = await json(url.searchParams.has('id') ? fx.orders[0] ?? null : fx.orders); fx.ordersAnswered++; return reply; }
           case '/rest/v1/rpc/list_addresses': return json([]);
           case '/rest/v1/rpc/list_active_offers': return json([]);
           case '/rest/v1/rpc/quote_order': return json({ outcome: 'quoted', pricing: null, offer_error: null, nudge: null });
           case '/rest/v1/profiles': return profilesUnavailable(route);
           case '/rest/v1/rpc/list_active_dish_offers':
             fx.calls++;
+            if (fx.hold) { fx.hold = false; const body = fx.offers; await new Promise(resolve => { fx.release = resolve; }); fx.answered++; return json(body); } // answered late, on demand
+            fx.answered++;
             if (fx.mode === 'fail') return json({ code: 'XX000', message: 'fixture listing failure', details: null, hint: null }, 500);
             return json(fx.mode === 'empty' ? [] : fx.offers);
           default: throw new Error(`Unexpected dish offer fixture ${request.method()} ${url.pathname}`);
@@ -77,7 +80,26 @@ try {
       await page.goto(server.url, { waitUntil: 'domcontentloaded' });
       return { context, page, group: label => visible(page.getByRole('group', { name: label, exact: true })), row: name => visible(page.getByRole('button', { name: `View details for ${name}`, exact: true })), anySpecial: () => page.getByRole('group', { name: /^Was .*, now / }) };
     };
-    const reset = (patch = {}) => { Object.assign(fx, { offers: listing, mode: 'list', calls: 0, orders: [], demo: false }, patch); };
+    const reset = (patch = {}) => { Object.assign(fx, { offers: listing, mode: 'list', calls: 0, answered: 0, ordersAnswered: 0, orders: [], demo: false, menu: dishes, hold: false, release: null }, patch); };
+    const until = async (check, what) => { for (let i = 0; i < 300 && !check(); i++) await new Promise(resolve => setTimeout(resolve, 50)); assert.ok(check(), what); };
+    /** The answer has reached the page and been drawn: a short wait on the page's own clock, after the response itself is known to be sent. */
+    /** Jump the page's clock by `ms` (firing due timers once, as the laptop-lid case) and check that the page really reads the later time: Playwright's jump is sometimes dropped, so ask again if it was. */
+    const jump = async (page, ms) => {
+      const before = await page.evaluate(() => Date.now());
+      for (let attempt = 0; attempt < 4; attempt++) {
+        await page.clock.fastForward(ms);
+        for (let i = 0; i < 25; i++) { if (await page.evaluate(() => Date.now()) >= before + ms) return; await new Promise(resolve => setTimeout(resolve, 20)); }
+      }
+      assert.fail(`the clock jumped ${ms} ms`);
+    };
+    /** Let `ms` of the page's time pass, running every timer that falls due in it (a timer that is due is always run, unlike a jump). */
+    const run = async (page, ms) => {
+      const before = await page.evaluate(() => Date.now());
+      await page.clock.runFor(ms);
+      for (let i = 0; i < 250 && await page.evaluate(() => Date.now()) < before + ms; i++) await new Promise(resolve => setTimeout(resolve, 20));
+      assert.ok(await page.evaluate(() => Date.now()) >= before + ms, `the clock ran ${ms} ms`);
+    };
+    const settle = page => page.evaluate(() => new Promise(resolve => setTimeout(resolve, 50)));
     const noOverflow = async (page, what) => {
       const wide = await page.evaluate(() => {
         const limit = innerWidth + 1;
@@ -89,7 +111,8 @@ try {
     };
     const noErrorUi = async (page, what) => {
       const text = await page.evaluate(() => document.body.innerText);
-      assert.doesNotMatch(text, /could not|something went wrong|error|failed|unavailable/i, `${what}: no error UI (${text.match(/.{0,30}(could not|something went wrong|error|failed|unavailable).{0,30}/i)?.[0]})`);
+      const phrase = /could not|went wrong|try again|retry|refresh/i; // the app's own error wording, never a dish name
+      assert.doesNotMatch(text, phrase, `${what}: no error UI (${text.match(new RegExp('.{0,30}' + phrase.source + '.{0,30}', 'i'))?.[0]})`);
       assert.equal(await page.getByRole('alert').count(), 0, `${what}: no alert`);
     };
 
@@ -112,11 +135,17 @@ try {
       const chip = await chipText.evaluate(node => { const group = node.closest('[role="group"]')?.getBoundingClientRect(), box = node.getBoundingClientRect(), style = getComputedStyle(node); return { within: box.right <= (group ? Math.min(group.right, innerWidth) : innerWidth) + 1, whiteSpace: style.whiteSpace, ellipsis: style.textOverflow, height: box.height }; });
       assert.ok(chip.within, 'chip stays inside its row and the screen'); assert.equal(chip.whiteSpace, 'nowrap'); assert.equal(chip.ellipsis, 'ellipsis'); assert.ok(chip.height < 30, 'one line');
       // Free: "Free" and the spoken "free".
-      const free = group('Was 120 rupees, now free'); await free.waitFor();
-      assert.match(await free.innerText(), /Free/); assert.match(await free.innerText(), /₹120/);
+      const free = group('Was 120 rupees, now free'); await free.first().waitFor();
+      assert.equal(await free.count(), 2, 'the featured dish shows its special in the feature band and in the menu');
+      assert.match(await free.first().innerText(), /Free/); assert.match(await free.first().innerText(), /₹120/);
+      // The featured band (Ammu: Today's special card, Kokani: the signature carousel) shows the special too, with its offer chip.
+      const band = page.locator('#featured-menu');
+      await band.getByRole('group', { name: 'Was 120 rupees, now free', exact: true }).waitFor();
+      assert.equal(await band.getByRole('group', { name: /^Was / }).count(), 1, 'one special in the featured band');
+      assert.equal(await band.getByText('Free dessert', { exact: true }).count(), 1, 'its offer chip');
       // The dish with no offer shows its plain price and no group.
       await row('Equal fixture soup').waitFor();
-      assert.equal(await anySpecial().count(), 2, 'exactly the two specials');
+      assert.equal(await anySpecial().count(), 3, 'the long-named dish once, the featured free dish twice (band and menu)');
       assert.ok(await visible(page.getByText('₹150', { exact: true })).count() >= 1, 'a dish with no special keeps its menu price');
       assert.equal(await page.getByRole('group', { name: /now 150 rupees/ }).count(), 0);
       assert.equal(fx.calls, 1, 'one listing request on load');
@@ -149,30 +178,27 @@ try {
       await context.close();
     }
 
-    // c) The fake clock: 17:59:30 with a window ending at 18:00. The special goes at the edge, with no new request; a window about to open comes the same way.
+    // c) The fake clock: 17:59:30 with a window ending at 18:00 (the server lists only offers open now). The special goes at the edge with no new request and does not
+    // come back without one; a new offer that opens appears at the next refresh (the page shown again), not by itself.
     {
       reset({ offers: [offer(3, 'Happy hour', [[1, 19900]], { window: { from: '14:00', to: '18:00', days: everyDay } })] });
-      const { context, page, group, row } = await open({ clock: '17:59:30' });
+      const { context, page, group, row, anySpecial } = await open({ clock: '17:59:30' });
       const special = group('Was 250 rupees, now 199 rupees'); await special.waitFor();
       assert.equal(fx.calls, 1);
-      await page.clock.fastForward(60_000);
+      await jump(page, 60_000);
       await special.waitFor({ state: 'hidden' });
       await visible(page.getByText('₹250', { exact: true })).first().waitFor();
       assert.equal(await page.getByRole('group', { name: /^Was / }).count(), 0, 'the plain menu price is back');
+      await jump(page, 5_000); await settle(page);
+      assert.equal(await anySpecial().count(), 0, 'it does not come back by itself');
       assert.equal(fx.calls, 1, 'the window edge needs no new request');
+      // An offer that opens later shows at the next refresh: the page is shown again after the 30 s gap.
+      fx.offers = [offer(4, 'Evening treat', [[1, 15000]], { window: { from: '18:00', to: '23:00', days: everyDay } })];
+      await jump(page, 30_000);
+      await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+      await group('Was 250 rupees, now 150 rupees').waitFor();
+      assert.equal(fx.calls, 2, 'one more request, from the page being focused');
       await context.close();
-
-      reset({ offers: [offer(4, 'Happy hour', [[1, 19900]], { window: { from: '12:00', to: '18:00', days: everyDay } })] });
-      const early = await open({ clock: '11:59:30' });
-      await early.row(longName).waitFor();
-      for (let i = 0; i < 50 && !fx.calls; i++) await early.page.waitForTimeout(100);
-      await early.page.waitForTimeout(300); // the answer is in and the edge timer is set before the clock jumps
-      assert.equal(fx.calls, 1);
-      assert.equal(await early.anySpecial().count(), 0, 'before the window opens: menu price');
-      await early.page.clock.fastForward(60_000);
-      await early.group('Was 250 rupees, now 199 rupees').waitFor();
-      assert.equal(fx.calls, 1, 'opening needs no new request either');
-      await early.context.close();
     }
 
     // d) A failing or empty listing: menu prices, no error UI.
@@ -180,9 +206,7 @@ try {
       reset({ mode });
       const { context, page, row, anySpecial } = await open();
       await row(longName).waitFor();
-      for (let i = 0; i < 50 && !fx.calls; i++) await page.waitForTimeout(100);
-      assert.ok(fx.calls >= 1, `${mode}: the listing was asked for`);
-      await page.waitForTimeout(500);
+      await until(() => fx.answered >= 1, `${mode}: the listing was asked for and answered`); await settle(page);
       assert.equal(await anySpecial().count(), 0, `${mode}: menu prices only`);
       await visible(page.getByText('₹250', { exact: true })).first().waitFor();
       await noErrorUi(page, mode);
@@ -195,8 +219,7 @@ try {
       reset({ offers: [offer(5, 'Same price', [[3, 15000]])] });
       const { context, page, row, anySpecial } = await open();
       await row('Equal fixture soup').waitFor();
-      for (let i = 0; i < 50 && !fx.calls; i++) await page.waitForTimeout(100);
-      await page.waitForTimeout(500);
+      await until(() => fx.answered >= 1, 'the listing was answered'); await settle(page);
       assert.equal(await anySpecial().count(), 0, 'a special equal to the menu price shows nothing');
       await visible(page.getByText('₹150', { exact: true })).first().waitFor();
       await noErrorUi(page, 'equal price');
@@ -207,8 +230,7 @@ try {
     {
       reset({ demo: true });
       const { context, page, row, anySpecial } = await open();
-      await row(longName).waitFor();
-      await page.waitForTimeout(800);
+      await row(longName).waitFor(); await settle(page);
       assert.equal(fx.calls, 0, 'demo: no listing request');
       assert.equal(await anySpecial().count(), 0, 'demo: no special');
       await context.close();
@@ -220,24 +242,114 @@ try {
       reset({ offers: first });
       const fresh = await open({ signedIn: true });
       await fresh.group('Was 250 rupees, now 199 rupees').waitFor();
-      await fresh.page.waitForTimeout(800);
+      await until(() => fx.ordersAnswered >= 1, 'the order list was read'); await settle(fresh.page);
       assert.equal(await fresh.anySpecial().count(), 1, 'a customer with no order still sees it');
       await fresh.context.close();
 
       reset({ offers: first, orders: [placed('cancelled')] });
       const cancelled = await open({ signedIn: true });
       await cancelled.group('Was 250 rupees, now 199 rupees').waitFor();
-      await cancelled.page.waitForTimeout(800);
+      await until(() => fx.ordersAnswered >= 1, 'the order list was read'); await settle(cancelled.page);
       assert.equal(await cancelled.anySpecial().count(), 1, 'a cancelled order does not count (the server rule)');
       await cancelled.context.close();
 
       reset({ offers: first, orders: [placed('placed')] });
       const ordered = await open({ signedIn: true });
       await ordered.row(longName).waitFor();
-      for (let i = 0; i < 100 && await ordered.anySpecial().count(); i++) await ordered.page.waitForTimeout(100);
-      await ordered.page.waitForTimeout(500);
+      await until(() => fx.ordersAnswered >= 1, 'the order list was read');
+      for (let i = 0; i < 100 && await ordered.anySpecial().count(); i++) await new Promise(resolve => setTimeout(resolve, 50));
+      await settle(ordered.page);
       assert.equal(await ordered.anySpecial().count(), 0, 'a customer who has ordered no longer sees a first-order special');
       await ordered.context.close();
+    }
+
+    // f2) A cheaper first-order offer must not hide an everyday offer on the same dish for a customer who has ordered: they get the everyday price, a new customer the cheaper one.
+    {
+      const both = [offer(7, 'First order treat', [[1, 10000]], { first_order_only: true }), offer(8, 'Everyday price', [[1, 15000]])];
+      reset({ offers: both });
+      const fresh = await open({ signedIn: true });
+      await fresh.group('Was 250 rupees, now 100 rupees').waitFor();
+      await until(() => fx.ordersAnswered >= 1, 'the order list was read'); await settle(fresh.page);
+      assert.equal(await fresh.anySpecial().count(), 1, 'no order yet: the cheaper first-order price');
+      await fresh.context.close();
+
+      reset({ offers: both, orders: [placed('delivered')] });
+      const ordered = await open({ signedIn: true });
+      await ordered.group('Was 250 rupees, now 150 rupees').waitFor();
+      await until(() => fx.ordersAnswered >= 1, 'the order list was read'); await settle(ordered.page);
+      assert.equal(await ordered.group('Was 250 rupees, now 150 rupees').count(), 1, 'ordered: the everyday price still shows');
+      assert.equal(await ordered.page.getByRole('group', { name: /now 100 rupees/ }).count(), 0, 'and never the first-order price');
+      await ordered.context.close();
+    }
+
+    // h) The refresh lifecycle, on a fake clock. Offers with no window and no end, so no edge timer is involved.
+    const burst = page => page.evaluate(() => { for (let i = 0; i < 10; i++) { window.dispatchEvent(new Event('focus')); document.dispatchEvent(new Event('visibilitychange')); window.dispatchEvent(new Event('online')); } });
+    const send = (page, event) => page.evaluate(name => { if (name === 'visibilitychange') document.dispatchEvent(new Event(name)); else window.dispatchEvent(new Event(name)); }, event);
+    const hide = (page, hidden) => page.evaluate(value => { Object.defineProperty(document, 'hidden', { configurable: true, get: () => value }); document.dispatchEvent(new Event('visibilitychange')); }, hidden);
+    {
+      reset({ offers: [offer(9, 'Always on', [[1, 19900]])] });
+      const { context, page, group } = await open();
+      await group('Was 250 rupees, now 199 rupees').waitFor(); await until(() => fx.answered >= 1, 'first answer');
+      assert.equal(fx.calls, 1, 'one request on load (the menu being read again is not a new menu)');
+      await burst(page); await burst(page); await burst(page); await settle(page);
+      assert.equal(fx.calls, 1, '30 focus, visibility and online events within 30 s of the load: still one request');
+      // Each trigger asks once the 30 s gap has passed, and only once.
+      for (const [event, total] of [['online', 2], ['visibilitychange', 3], ['focus', 4]]) {
+        await page.waitForLoadState('networkidle');
+        // Playwright's clock calls are applied asynchronously: if the page did not see the later time in time, jump again and repeat the event (a request that never comes still fails below).
+        for (let attempt = 0; attempt < 3 && fx.calls < total; attempt++) {
+          await jump(page, 31_000); await send(page, event);
+          for (let w = 0; w < 40 && fx.calls < total; w++) await new Promise(resolve => setTimeout(resolve, 50));
+        }
+        await until(() => fx.calls >= total, `${event} asks again after 31 s`); await until(() => fx.answered >= total, 'answered');
+        await send(page, 'focus'); await burst(page); await settle(page);
+        assert.equal(fx.calls, total, `${event}: exactly one request, the burst after it is inside the gap`);
+      }
+      // A tab hidden for ten minutes does not poll; being shown again asks once.
+      await hide(page, true); await run(page, 600_000); await settle(page);
+      assert.equal(fx.calls, 4, 'hidden for 10 minutes: no request');
+      await hide(page, false); await until(() => fx.calls >= 5, 'shown again asks');
+      await settle(page); assert.equal(fx.calls, 5);
+      await context.close();
+    }
+    {
+      // The 5-minute timer, on a visible page: nothing at 4 minutes, one request at 5.
+      reset({ offers: [offer(9, 'Always on', [[1, 19900]])] });
+      const { context, page, group } = await open();
+      await group('Was 250 rupees, now 199 rupees').waitFor(); await until(() => fx.answered >= 1, 'first answer');
+      await run(page, 240_000); await settle(page);
+      assert.equal(fx.calls, 1, 'nothing at 4 minutes');
+      await run(page, 65_000); await until(() => fx.calls >= 2, 'the 5-minute timer asks');
+      await until(() => fx.answered >= 2, 'answered'); await settle(page);
+      assert.equal(fx.calls, 2, 'exactly one request');
+      await context.close();
+    }
+    {
+      // Without a timer firing, the clock still decides: the window closed while the page slept, and focusing it inside the 30 s gap hides the special with no request.
+      reset({ offers: [offer(10, 'Closing soon', [[1, 19900]], { window: { from: '14:00', to: '17:59', days: everyDay } })] });
+      const { context, page, group, anySpecial } = await open({ clock: '17:58:50' });
+      await group('Was 250 rupees, now 199 rupees').waitFor(); await until(() => fx.answered >= 1, 'first answer');
+      await page.clock.setSystemTime(ist('17:59:05')); // the clock moves, no timer runs
+      await send(page, 'focus');
+      for (let i = 0; i < 40 && await anySpecial().count(); i++) await new Promise(resolve => setTimeout(resolve, 50));
+      assert.equal(await anySpecial().count(), 0, 'the special is gone on the next look at the page');
+      assert.equal(fx.calls, 1, 'with no new request');
+      await context.close();
+    }
+    {
+      // An answer that arrives late is ignored: a changed menu asks again, and the newer answer stays.
+      reset({ offers: [offer(11, 'Alpha', [[1, 19900]])], hold: true });
+      const { context, page, group, anySpecial } = await open();
+      await until(() => fx.calls >= 1, 'the first request is held');
+      fx.offers = [offer(12, 'Beta', [[1, 10000]])];
+      fx.menu = [dishes[0], dishes[1], { ...dishes[2], price_paise: 16000 }]; // a different menu: the dishes' prices changed
+      await send(page, 'online'); // the menu is read again
+      await group('Was 250 rupees, now 100 rupees').waitFor();
+      assert.equal(fx.calls, 2, 'the new menu asked once more');
+      fx.release(); await until(() => fx.answered >= 2, 'the late answer was sent'); await settle(page);
+      assert.equal(await anySpecial().count(), 1, 'the late answer changed nothing');
+      assert.equal(await group('Was 250 rupees, now 100 rupees').count(), 1, 'the newer answer stays');
+      await context.close();
     }
     await server.close?.();
   }

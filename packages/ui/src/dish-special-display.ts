@@ -18,9 +18,12 @@ export function activeSpecial(specials: DishSpecials | undefined, item: Pick<Men
   return special && isRealDiscount(item.pricePaise, special.specialPricePaise) ? special : null;
 }
 
-/** The one rule every screen uses: example (demo) menus and example dishes carry example prices only, so they never show a special. */
-export function specialForItem(specials: DishSpecials | undefined, item: Pick<MenuItem, 'id' | 'pricePaise' | 'isDemo'>, demo = false): DishSpecial | null {
-  return demo || item.isDemo ? null : activeSpecial(specials, item);
+/**
+ * The one rule every screen uses. Example (demo) menus and example dishes carry example prices only, so they never show a special.
+ * A dish that is not available shows none either: the server only lists specials for dishes that can be ordered, so a struck price on one would promise a price nobody can get.
+ */
+export function specialForItem(specials: DishSpecials | undefined, item: Pick<MenuItem, 'id' | 'pricePaise' | 'isDemo' | 'isAvailable'>, demo = false): DishSpecial | null {
+  return demo || item.isDemo || !item.isAvailable ? null : activeSpecial(specials, item);
 }
 
 /** Offer name for the chip; "Offer" when the name is empty or only spaces and zero-width characters. */

@@ -1,5 +1,5 @@
 import type { ActiveDishOffer } from '@market/services';
-import { msUntilDishOfferEdge, type DishSpecial } from './dish-offer-model.ts';
+import type { DishSpecial } from './dish-offer-model';
 
 /** The pure decisions behind useDishOffers (#182 slice D3a-1b): when to ask the server again, which answer to keep, and when the next price edge is. */
 export const REFRESH_INTERVAL_MS = 5 * 60_000;
@@ -8,23 +8,23 @@ export const TRIGGER_GAP_MS = 30_000;
 /** setTimeout stores its delay in 32 bits: anything longer fires at once. */
 export const MAX_TIMER_MS = 2 ** 31 - 1;
 
-export type RefreshTrigger = 'mount' | 'menu' | 'interval' | 'visible' | 'focus' | 'active' | 'online';
+export type RefreshTrigger = 'menu' | 'interval' | 'visible' | 'focus' | 'active' | 'online';
 
 /**
  * Should this trigger start a request now?
- * - A new mount or a new menu always asks (and supersedes any request still running: its answer is ignored).
+ * - A new menu (the first load included) always asks (and supersedes any request still running: its answer is ignored).
  * - The 5-minute timer asks unless a request is running or the tab is hidden (being shown again asks).
  * - Visibility, focus, active and online ask unless a request is running or one started less than 30 s ago.
- * A clock that moved backwards (negative gap) never blocks a request for long.
+ * A clock that was set back by more than the gap does not block a request until it catches up; a few milliseconds of jitter does.
  */
 export function shouldStartRefresh(input: { trigger: RefreshTrigger; now: number; lastStartedAt: number | null; inFlight: boolean; hidden?: boolean }): boolean {
   const { trigger, now, lastStartedAt, inFlight, hidden = false } = input;
-  if (trigger === 'mount' || trigger === 'menu') return true;
+  if (trigger === 'menu') return true;
   if (inFlight) return false;
   if (trigger === 'interval') return !hidden;
   if (lastStartedAt === null) return true;
   const gap = now - lastStartedAt;
-  return gap < 0 || gap >= TRIGGER_GAP_MS;
+  return gap >= TRIGGER_GAP_MS || gap < -TRIGGER_GAP_MS;
 }
 
 /** An answer counts only if no newer request or reset has happened since it was asked (stale, out of order, unmounted, menu changed). */
@@ -33,13 +33,12 @@ export function isCurrentResponse(requestSeq: number, latestSeq: number): boolea
 }
 
 /**
- * How long until a special could appear or disappear without any new data: the next offer window edge or end, capped for setTimeout.
- * null when there are no offers (nothing to wait for).
+ * The timer for the next window edge or offer end, from `msUntilDishOfferEdge`. null when there is nothing to wait for (that function answers with the
+ * 2^31-1 ms cap when no edge exists, and a timer that long is no use): no timer is armed then. Never below 1 ms.
  */
-export function edgeTimerDelay(offers: readonly ActiveDishOffer[], now: Date): number | null {
-  if (!offers.length || !Number.isFinite(now.getTime())) return null;
-  const delay = msUntilDishOfferEdge(offers, now);
-  return Math.min(Math.max(delay, 1), MAX_TIMER_MS);
+export function timerDelayFromEdge(msUntilEdge: number): number | null {
+  if (!Number.isFinite(msUntilEdge) || msUntilEdge >= MAX_TIMER_MS) return null;
+  return Math.max(msUntilEdge, 1);
 }
 
 /** True when the customer already has an order that the server counts for "first order only": any order here that is not cancelled. */
@@ -47,15 +46,13 @@ export function hasNonCancelledOrder(orders: readonly { status: string }[]): boo
   return orders.some(order => order.status !== 'cancelled');
 }
 
-/** Drops first-order-only specials for a customer who has already ordered. Unknown (no order list yet, signed out) keeps them: the server decides at checkout. */
-export function visibleSpecials(specials: ReadonlyMap<string, DishSpecial>, hasOrdered: boolean): ReadonlyMap<string, DishSpecial> {
-  if (!hasOrdered) return specials;
-  let hidden = false;
-  const kept = new Map<string, DishSpecial>();
-  for (const [id, special] of specials) {
-    if (special.firstOrderOnly) hidden = true; else kept.set(id, special);
-  }
-  return hidden ? kept : specials;
+/**
+ * The offers to choose a price from. A customer who has already ordered cannot use a first-order-only offer, so those are removed BEFORE the best price
+ * per dish is chosen (otherwise a cheaper first-order offer would hide a dish that an everyday offer still discounts).
+ * Unknown (signed out, orders not loaded yet) keeps them all: the server decides at checkout.
+ */
+export function offersForCustomer(offers: readonly ActiveDishOffer[], hasOrdered: boolean): readonly ActiveDishOffer[] {
+  return hasOrdered ? offers.filter(offer => !offer.firstOrderOnly) : offers;
 }
 
 /** Same specials (so the previous Map object can be reused and the menu does not re-render for nothing). */

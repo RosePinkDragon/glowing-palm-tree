@@ -22,13 +22,13 @@ export function OfferChip({ offerName, onDark = false, hidden = false }: { offer
  * Read aloud as one group: "Was 250 rupees, now 199 rupees". No motion, no countdown.
  * `wrap` lets the pieces flow onto a second line (stacked menus); the carta row keeps them on one line beside its dotted leader.
  */
-export function DishPrice({ menuPaise, special, size, lineHeight = size + 6, heading = false, onDark = false, muted = false, wrap = true, chip = true }: {
-  menuPaise: number; special: DishSpecial; size: number; lineHeight?: number; heading?: boolean; onDark?: boolean; /** Unavailable dish: the price keeps the muted ink it has without a special. */ muted?: boolean; wrap?: boolean; chip?: boolean;
+export function DishPrice({ menuPaise, special, size, lineHeight = size + 6, heading = false, onDark = false, wrap = true, chip = true }: {
+  menuPaise: number; special: DishSpecial; size: number; lineHeight?: number; heading?: boolean; onDark?: boolean; wrap?: boolean; chip?: boolean;
 }) {
   const { colors } = useMarketTheme();
   const f = useFamilies();
   const struckSize = Math.max(12, size - 4);
-  const ink = onDark ? '#FFFFFF' : muted ? colors.muted : colors.ink;
+  const ink = onDark ? '#FFFFFF' : colors.ink;
   // Never let a bad special reach the price formatter (it throws): show the plain menu price instead.
   if (!isRealDiscount(menuPaise, special.specialPricePaise)) return <Text style={{ color: ink, ...(heading ? f.heading(size, lineHeight) : f.semi(size, lineHeight)) }}>{formatINRFromPaise(menuPaise)}</Text>;
   return <View accessible role="group" accessibilityLabel={wasNowLabel(menuPaise, special.specialPricePaise)} focusable={false}

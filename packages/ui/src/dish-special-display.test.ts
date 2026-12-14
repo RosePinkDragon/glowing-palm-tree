@@ -115,10 +115,18 @@ test('a menu price that is Infinity, NaN, fractional or unsafe never has an acti
 
 test('the demo rule is one rule: demo menu or demo dish shows no special', () => {
   const map = specials(19900);
-  assert.equal(specialForItem(map, { ...item, isDemo: false }, false)?.specialPricePaise, 19900);
-  assert.equal(specialForItem(map, { ...item, isDemo: false })?.specialPricePaise, 19900);
-  assert.equal(specialForItem(map, { ...item, isDemo: true }, false), null);
-  assert.equal(specialForItem(map, { ...item, isDemo: false }, true), null);
-  assert.equal(specialForItem(map, { ...item, isDemo: true }, true), null);
-  assert.equal(specialForItem(undefined, { ...item, isDemo: false }, false), null);
+  assert.equal(specialForItem(map, { ...item, isDemo: false, isAvailable: true }, false)?.specialPricePaise, 19900);
+  assert.equal(specialForItem(map, { ...item, isDemo: false, isAvailable: true })?.specialPricePaise, 19900);
+  assert.equal(specialForItem(map, { ...item, isDemo: true, isAvailable: true }, false), null);
+  assert.equal(specialForItem(map, { ...item, isDemo: false, isAvailable: true }, true), null);
+  assert.equal(specialForItem(map, { ...item, isDemo: true, isAvailable: true }, true), null);
+  assert.equal(specialForItem(undefined, { ...item, isDemo: false, isAvailable: true }, false), null);
+});
+
+test('a dish that is not available shows no special (the server lists only dishes that can be ordered)', () => {
+  const map = specials(19900);
+  assert.equal(specialForItem(map, { ...item, isDemo: false, isAvailable: false }), null);
+  assert.equal(specialForItem(map, { ...item, isDemo: false, isAvailable: false }, false), null);
+  assert.equal(specialForItem(map, { ...item, isDemo: false, isAvailable: true })?.specialPricePaise, 19900, 'the same dish available shows it');
+  assert.equal(specialForItem(map, { ...item, isDemo: true, isAvailable: false }), null, 'an unavailable example dish: still none');
 });

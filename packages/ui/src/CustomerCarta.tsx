@@ -111,7 +111,7 @@ function CartaRow({ item, controls }: { item: MenuItem; controls: Controls }) {
         <Text accessibilityRole="header" aria-level={4} style={{ flexShrink: 1, color: ink, ...f.heading(19, titleLine) }}>{item.name}</Text>
       </View>
       <View {...decorative} style={{ flex: 1, minWidth: 14, marginTop: titleLine - 7, borderBottomWidth: 1.5, borderStyle: 'dotted', borderColor: colors.muted }} />
-      {special ? <DishPrice menuPaise={item.pricePaise} special={special} size={19} lineHeight={titleLine} heading muted={off} wrap={false} chip={false} /> : <Text accessibilityLabel={priceLabel(item)} style={{ flexShrink: 0, color: ink, ...f.heading(19, titleLine) }}>{formatINRFromPaise(item.pricePaise)}</Text>}
+      {special ? <DishPrice menuPaise={item.pricePaise} special={special} size={19} lineHeight={titleLine} heading wrap={false} chip={false} /> : <Text accessibilityLabel={priceLabel(item)} style={{ flexShrink: 0, color: ink, ...f.heading(19, titleLine) }}>{formatINRFromPaise(item.pricePaise)}</Text>}
       <Pressable accessibilityRole="button" accessibilityLabel={`View details for ${item.name}`} onPress={() => controls.onOpen(item)} style={[StyleSheet.absoluteFill, { minHeight: 44 }]} />
     </View>
     {item.isDemo ? <Text style={{ color: colors.primary, letterSpacing: 1, textTransform: 'uppercase', ...f.semi(11, 16) }}>Example</Text> : null}
