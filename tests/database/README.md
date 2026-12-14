@@ -29,4 +29,13 @@ limit, the Asia/Kolkata daily window and cancellation giving a use back. `offers
 use, races six orders for two uses (automatic and code), and races one customer's two orders against a per-customer limit and first order
 only, plus a concurrent identical request. Both run in the final-schema pass for both PostGIS layouts.
 
+`offers-dish.sql` (#182 slice D1) covers dish-level special prices: the `offer_dishes` table (RLS, no client writes, composite keys, the RESTRICT menu key), the offers
+checks for `dish_price`, the owner's `save_offer_dishes` (version, lock after use, caps, other restaurant's dishes), the issue's happy-hour example with
+explicit instants (IST and UTC day edges, past-midnight windows, weekdays, Kokani late hours), Rs 0 and not-cheaper special prices, the owner changing a menu
+price, two offers on one dish, the coupon rule (eligible and effective subtotals for percent, flat, free delivery and codes, minimum-order boundaries, the
+restaurant minimum on the whole cart), the quote shape (a cart without a dish offer keeps exactly the old keys), the order lines and redemptions, forged line
+checks, stale and fabricated `dish_offer` in the accepted pricing, limits and cancellation, and `list_active_dish_offers`. `offers-dish-races.sh` races the last
+dish use, six orders for two uses, per-customer and first-order limits, a dish edit against a first redemption in flight (both directions), a dish offer locked
+together with an order-level offer and a code, cancel then reuse, and customers who send a valid code still getting the dish offer. `offers-dish-before-migration.sql` writes legacy redemptions just before the dish-offers migration (run.sh applies it there) and `offers-dish-upgrade.sql` checks afterwards that `discount_paise` was backfilled and `offer_usage_stats` is unchanged, then removes them.
+
 `owner-membership.sql` (#59 slice C1) covers the owner list, audit and add/remove functions: grants (authenticated-only, service_role-only completion), scope (customers and other restaurants' owners refused), self-removal, the last usable owner, token and job revocation for one restaurant only, idempotent add, a pending target, last-four-digit audit, the add rate limit, deletion redaction and the 120-character name. `owner-membership-races.sh` races two owners removing each other, a removal against the other owner's account deletion, an add against a removal of the same user in both orders, and an add against the target's deletion, synchronised on real lock waits.
