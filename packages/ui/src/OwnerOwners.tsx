@@ -20,7 +20,7 @@ type Load =
   | { kind: 'error'; message: string }
   | { kind: 'locked'; message: string };
 const wrap = Platform.OS === 'web' ? ({ overflowWrap: 'anywhere', wordBreak: 'break-word' } as object) : {};
-const cancelId = 'owner-remove-cancel';
+const cancelId = 'owner-remove-cancel', retryId = 'owner-reload-retry';
 
 export function OwnerOwners({ services, slug, onBack }: { services: MarketServices; slug: Parameters<MarketServices['addOwner']>[0]; onBack: () => void }) {
   const { colors } = useMarketTheme();
@@ -32,24 +32,41 @@ export function OwnerOwners({ services, slug, onBack }: { services: MarketServic
   const [adding, setAdding] = useState(false);
   const [notice, setNotice] = useState('');
   const [listProblem, setListProblem] = useState('');
+  const [reloadProblem, setReloadProblem] = useState(''), [retrying, setRetrying] = useState(false);
   const [target, setTarget] = useState<OwnerMember | null>(null);
   const [removing, setRemoving] = useState(false);
   const [removeProblem, setRemoveProblem] = useState<RemoveProblem | null>(null);
   const nameRef = useRef<ComponentRef<typeof TextInput> | null>(null), phoneRef = useRef<ComponentRef<typeof TextInput> | null>(null);
   const headingRef = useRef<ComponentRef<typeof Text> | null>(null);
+  const loadRef = useRef(load), retryingRef = useRef(false), refocusRetry = useRef(false);
+  useEffect(() => { loadRef.current = load; }, [load]);
+  // A disabled button drops focus, so after a failed retry the (re-enabled) Retry button takes it back; a success removes the banner instead.
+  useEffect(() => {
+    if (!refocusRetry.current || retrying) return;
+    refocusRetry.current = false;
+    if (reloadProblem && Platform.OS === 'web') document.getElementById(retryId)?.focus();
+  }, [retrying, reloadProblem]);
   const requestId = useRef(0), busy = useRef(false), mounted = useRef(true), opener = useRef<HTMLElement | null>(null);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; requestId.current++; }; }, []);
 
   // The first load, a retry and a services change clear what was on screen, so another account never sees this list (the screen is also
-  // keyed by the signed-in user). `keep` is for refreshing after our own add or remove: the list stays visible, so focus and the form survive.
+  // keyed by the signed-in user). `keep` is for refreshing after our own add or remove, and for retrying a failed refresh: the list stays
+  // visible, so focus and the form survive. A failed refresh keeps the last list with an inline error and Retry (#317); that banner stays
+  // mounted while Retry runs (disabled, "Retrying…") so focus is not lost, and clears only when the refresh succeeds.
   const reload = useCallback((keep = false) => {
     const id = ++requestId.current;
-    setLoad(current => keep && current.kind === 'ready' ? current : { kind: 'loading' });
+    const keeping = keep && loadRef.current.kind === 'ready';
+    const hadRetryFocus = Platform.OS === 'web' && typeof document !== 'undefined' && document.activeElement?.id === retryId;
+    if (keeping) { retryingRef.current = true; refocusRetry.current = hadRetryFocus; setRetrying(true); }
+    else { retryingRef.current = false; setRetrying(false); setReloadProblem(''); setLoad({ kind: 'loading' }); }
     void Promise.allSettled([services.listOwners(slug), services.listOwnerEvents(slug, 10)]).then(([owners, events]) => {
       if (id !== requestId.current) return;
+      retryingRef.current = false; setRetrying(false);
       const failure = owners.status === 'rejected' ? owners.reason : events.status === 'rejected' && isOwnerLock(events.reason) ? events.reason : null;
-      if (failure) setLoad(isOwnerLock(failure) ? { kind: 'locked', message: lockCopy(failure) } : { kind: 'error', message: ownerCopy.loadFailed });
-      else if (owners.status === 'fulfilled') setLoad({ kind: 'ready', owners: owners.value, events: events.status === 'fulfilled' ? events.value : null, at: new Date() });
+      if (failure && isOwnerLock(failure)) { setReloadProblem(''); setLoad({ kind: 'locked', message: lockCopy(failure) }); }
+      else if (failure && keeping) { setReloadProblem(ownerCopy.reloadFailed); }
+      else if (failure) setLoad({ kind: 'error', message: ownerCopy.loadFailed });
+      else if (owners.status === 'fulfilled') { setReloadProblem(''); setLoad({ kind: 'ready', owners: owners.value, events: events.status === 'fulfilled' ? events.value : null, at: new Date() }); }
     });
   }, [services, slug]);
   useEffect(() => { reload(); return () => { requestId.current++; }; }, [reload]);
@@ -144,6 +161,10 @@ export function OwnerOwners({ services, slug, onBack }: { services: MarketServic
           <View style={{ backgroundColor: colors.surface, borderRadius: 20, borderWidth: 1, borderColor: colors.border, overflow: 'hidden' }}>
             {load.owners.map((member, index) => <View key={member.userId}>{index ? <View aria-hidden style={{ height: 1, backgroundColor: colors.border, marginHorizontal: 16 }} /> : null}{row(member, load.at)}</View>)}
           </View>
+          {reloadProblem ? <View role="alert" accessibilityRole="alert" style={{ padding: 12, borderRadius: 12, backgroundColor: colors.warningTint, gap: 10 }}>
+            <Text style={{ ...body(14), color: colors.warning, ...bold, ...wrap }}>{reloadProblem}</Text>
+            <MarketButton nativeID={retryId} label={retrying ? 'Retrying…' : 'Retry'} variant="secondary" disabled={retrying} onPress={() => { if (!retryingRef.current) reload(true); }} />
+          </View> : null}
           {listProblem ? <View role="alert" accessibilityRole="alert" style={{ padding: 12, borderRadius: 12, backgroundColor: colors.warningTint }}><Text style={{ ...body(14), color: colors.warning, ...bold }}>{listProblem}</Text></View> : null}
         </View>
         <MarketSection title="Add an owner">

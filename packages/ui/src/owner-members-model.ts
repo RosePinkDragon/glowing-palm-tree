@@ -21,6 +21,7 @@ export const ownerCopy = {
   removed: 'Owner removed',
   nameRequired: 'Enter the owner\'s name.',
   loadFailed: 'Could not load the owners. Check your connection and try again.',
+  reloadFailed: 'Could not refresh the owners. This list may be out of date.',
   locked: 'Your session ended. Sign in again.',
   accessLost: 'You are no longer an owner of this restaurant. Sign in again.',
   accountChanged: 'Your account changed. Reload the app, then try again.',
@@ -30,7 +31,7 @@ export const ownerCopy = {
   rateLimited: 'Too many owners were added recently. Try again later.',
   pendingDeletion: 'This person\'s account is being deleted.',
   removeTitle: (name: string) => `Remove ${name} as an owner?`,
-  removeBody: 'They\'ll lose access to the owners\' app. Their customer account isn\'t affected.',
+  removeBody: 'They\'ll lose owner access to this restaurant only. Their customer account isn\'t affected.',
 } as const;
 
 /** Normalise a typed or pasted Indian mobile to its 10 digits, or null. Accepts +91, 91 and a leading 0, like the services do. */
