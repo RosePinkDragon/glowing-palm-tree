@@ -61,6 +61,7 @@ Deno.test('invalid versions, unknown fields, identifiers and invalid buckets fai
 Deno.test('limits batch rows and observations across rows, including exact limits', async () => {
   const rows = (length: number, count: number) => Array.from({ length }, () => ({ ...sample, count }));
   const accepted = [
+    { label: 'minimum count', batch: { ...valid, samples: rows(1, 1) } },
     { label: 'both caps', batch: { ...valid, samples: rows(20, 5) } },
     { label: 'observation cap across distinct metrics', batch: {
       ...valid, brand: 'kokani-dine-inn', audience: 'admin',
@@ -75,6 +76,8 @@ Deno.test('limits batch rows and observations across rows, including exact limit
   }
 
   const rejected = [
+    { label: 'zero count alone', samples: rows(1, 0) },
+    { label: 'zero after valid count', samples: [sample, { ...sample, bucket: 3, count: 0 }] },
     { label: 'empty batch', samples: [] },
     { label: 'row cap only', samples: rows(21, 1) },
     { label: 'observation cap only', samples: [{ ...sample, count: 99 }, { metric: 'checkout_submit', bucket: 4, count: 2 }] },
@@ -115,21 +118,26 @@ Deno.test('limits streamed UTF-8 bytes even with absent or understated Content-L
 });
 
 Deno.test('fails closed without the trusted IP or secret and groups IPv6 addresses by /64 and normalizes mapped IPv4', async () => {
+  const longest = '2001:0db8:0000:0001:0000:0000:192.168.100.100';
+  assert.equal(longest.length, 45);
   const untrustedHeaders: Record<string, string>[] = [
     { 'x-forwarded-for': clientIp, 'x-real-ip': clientIp },
     { 'cf-connecting-ip': '192.0.2.1, 192.0.2.2' },
     { 'cf-connecting-ip': '2001:::1' },
+    { 'cf-connecting-ip': longest + '0' },
     { 'cf-connecting-ip': 'fe80::1%eth0' },
   ];
   let calls = 0;
   for (const untrusted of untrustedHeaders) {
     const response = await handle(post(valid, { ...untrusted, 'content-type': 'application/json' }),
       async () => { calls++; return true; });
-    assert.equal(response.status, 503);
+    assert.equal(response.status, 503, JSON.stringify(untrusted));
+    assert.deepEqual(await response.json(), { error: 'unavailable' });
   }
   assert.equal(calls, 0);
   assert.equal((await handle(post(valid), createIngest({ ...fixture, rateSecret: 'too-short' }, unexpected))).status, 503);
   for (const [input, canonical] of [
+    [longest, '2001:db8:0:1::/64'],
     ['2001:0DB8:0:0:0:0:0:5', '2001:db8:0:0::/64'],
     ['2001:db8::a:b:c:d', '2001:db8:0:0::/64'],
     ['2001:db8:0:1:abcd:ef01:1234:5678', '2001:db8:0:1::/64'],
@@ -137,10 +145,13 @@ Deno.test('fails closed without the trusted IP or secret and groups IPv6 address
     ['::1', '0:0:0:0::/64'],
     ['::', '0:0:0:0::/64'],
   ]) {
-    assert.equal((await handle(post(valid, { ...headers, 'cf-connecting-ip': input }), async ip => {
-      assert.equal(ip, canonical);
+    const networks: string[] = [];
+    const response = await handle(post(valid, { ...headers, 'cf-connecting-ip': input }), async ip => {
+      networks.push(ip);
       return true;
-    })).status, 204);
+    });
+    assert.equal(response.status, 204, input);
+    assert.deepEqual(networks, [canonical], input);
   }
 });
 
