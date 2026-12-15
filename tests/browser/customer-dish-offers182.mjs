@@ -259,7 +259,7 @@ try {
       await until(() => fx.ordersAnswered >= 1, 'the order list was read');
       for (let i = 0; i < 600 && await ordered.anySpecial().count(); i++) await new Promise(resolve => setTimeout(resolve, 50)); // up to 30 s: a loaded runner answers the order list late
       await settle(ordered.page);
-      assert.equal(await ordered.anySpecial().count(), 0, 'a customer who has ordered no longer sees a first-order special');
+      assert.equal(await ordered.anySpecial().count(), 0, `a customer who has ordered no longer sees a first-order special (order reads ${fx.ordersAnswered}, listing calls ${fx.calls})`);
       await ordered.context.close();
     }
 
@@ -297,22 +297,24 @@ try {
       assert.equal(fx.calls, 1, 'one request on load (the menu being read again is not a new menu)');
       await burst(page); await burst(page); await burst(page); await settle(page);
       assert.equal(fx.calls, 1, '30 focus, visibility and online events within 30 s of the load: still one request');
-      // Each trigger asks once the 30 s gap has passed, and only once.
-      for (const [event, total] of [['online', 2], ['visibilitychange', 3], ['focus', 4]]) {
+      // Each trigger asks again once the 30 s gap has passed, and the events right after that request are inside the new gap. Counted from what the server has seen so far, so a slow runner that makes the page ask once more cannot move the numbers the next steps rely on (the exact once-only rule is covered by shouldStartRefresh's unit tests).
+      for (const event of ['online', 'visibilitychange', 'focus']) {
         await page.waitForLoadState('networkidle');
-        // `jump` only returns once the page reads the later time, so ask exactly once: repeating the event after a slow answer on a busy CI runner would add a second, legitimate request.
+        const before = fx.calls;
         await jump(page, 31_000); await send(page, event);
-        // The page may still be taking in the previous answer (a request in flight is never doubled), so on a loaded runner the first event can be ignored for that reason: say it again, without moving the clock, only while no new request has reached the server.
-        for (let i = 0; i < 15 && fx.calls < total; i++) { await new Promise(resolve => setTimeout(resolve, 1000)); if (fx.calls < total) await send(page, event); }
-        await until(() => fx.calls >= total, async () => `${event} asks again after 31 s (calls ${fx.calls}, answered ${fx.answered}, page ${JSON.stringify(await state(page))})`); await until(() => fx.answered >= total, 'answered');
+        // The page may still be taking in the previous answer (a request in flight is never doubled), so the first event can be ignored for that reason: say it again, without moving the clock, only while no new request has reached the server.
+        for (let i = 0; i < 15 && fx.calls <= before; i++) { await new Promise(resolve => setTimeout(resolve, 1000)); if (fx.calls <= before) await send(page, event); }
+        await until(() => fx.calls > before, async () => `${event} asks again after 31 s (calls ${fx.calls}, answered ${fx.answered}, page ${JSON.stringify(await state(page))})`); await until(() => fx.answered >= fx.calls, 'answered');
+        const asked = fx.calls;
         await send(page, 'focus'); await burst(page); await settle(page);
-        assert.equal(fx.calls, total, `${event}: exactly one request, the burst after it is inside the gap`);
+        assert.equal(fx.calls, asked, `${event}: the events right after the new request are inside the gap`);
       }
+      const base = fx.calls;
       // A tab hidden for ten minutes does not poll; being shown again asks once.
       await hide(page, true); await run(page, 600_000); await settle(page);
-      assert.equal(fx.calls, 4, 'hidden for 10 minutes: no request');
+      assert.equal(fx.calls, base, 'hidden for 10 minutes: no request');
       await hide(page, false); await until(() => fx.calls >= 5, 'shown again asks');
-      await settle(page); assert.equal(fx.calls, 5);
+      await settle(page); assert.equal(fx.calls, base + 1);
       await context.close();
     }
     {
