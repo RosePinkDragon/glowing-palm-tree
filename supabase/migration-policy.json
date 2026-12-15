@@ -1,4 +1,7 @@
 {
-  "mode": "pre-release-open",
-  "baseline": null
+  "mode": "frozen",
+  "baseline": {
+    "version": "20261117000500",
+    "commit": "188b9e15a64d90d84d30b5d33a8729dfa5e79af0"
+  }
 }
