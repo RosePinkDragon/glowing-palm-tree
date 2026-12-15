@@ -380,6 +380,18 @@ const ownerOfferMessages: Record<OwnerOfferErrorCode, string> = {
 export class OwnerOfferError extends ServiceError {
   constructor(code: OwnerOfferErrorCode, cause?: unknown) { super(code, ownerOfferMessages[code], cause); this.name = 'OwnerOfferError'; }
 }
+/**
+ * A dish offer is written in steps (the terms first, paused; then its dishes; then switched on). When a later step fails the offer
+ * already exists and is paused: `offer` is that paused copy, `dishesSaved` says whether its dishes were stored. `code` and `message` are the cause's.
+ */
+export class OfferDishesError extends ServiceError {
+  readonly offer: OwnerOffer; readonly dishesSaved: boolean;
+  constructor(offer: OwnerOffer, cause: unknown, dishesSaved = false) {
+    const known = cause instanceof ServiceError ? cause : undefined;
+    super('BACKEND_ERROR', known?.message ?? 'The dishes could not be saved.', cause, known?.code);
+    this.name = 'OfferDishesError'; this.offer = offer; this.dishesSaved = dishesSaved;
+  }
+}
 const offerKinds: ReadonlySet<string> = new Set(['percent', 'flat', 'free_delivery', 'dish_price']);
 const clockPattern = /^(?:[01][0-9]|2[0-3]):[0-5][0-9]$/;
 const instant = (v: unknown): number | null => typeof v === 'string' && v.trim() !== '' && Number.isFinite(Date.parse(v)) ? Date.parse(v) : null;
@@ -1907,7 +1919,18 @@ export function createMarketServices(options: ServiceOptions) {
         !dishes.every(d => saved.some(v => v.menuItemId === d.menuItemId && v.specialPricePaise === d.specialPricePaise))) {
       throw new ServiceError('INVALID_RESPONSE', 'Reload the offer to check its dishes.');
     }
-    return previous !== 'paused' ? patchOffer(draft.id, data.version, { paused: false }) : { ...draft, version: data.version, dishes: saved };
+    if (previous === 'paused') return { ...draft, version: data.version, dishes: saved };
+    // The dishes are stored; only switching the offer back on failed.
+    try { return await patchOffer(draft.id, data.version, { paused: false }); }
+    catch (error) { throw new OfferDishesError({ ...draft, version: data.version, dishes: saved }, error, true); }
+  };
+  /** Everything after the first write: a failure here leaves a paused offer, so say so. A refusal for a used offer is restored by saveDishTerms and stays as it is for an edit. */
+  const dishStep = async (draft: OwnerOffer, dishes: OfferDish[], previous: 'new' | 'running' | 'paused', started: number) => {
+    try { return await saveDishTerms(draft, dishes, previous, started); }
+    catch (error) {
+      if (error instanceof OfferDishesError || (previous !== 'new' && error instanceof OwnerOfferError && error.code === 'OFFER_LOCKED')) throw error;
+      throw new OfferDishesError(draft, error);
+    }
   };
   const readOfferForChange = async (id: string, expectedVersion: number, started: number) => {
     if (!orderIdPattern.test(id) || !Number.isSafeInteger(expectedVersion) || expectedVersion < 1 || expectedVersion >= 2147483647) {
@@ -1936,7 +1959,7 @@ export function createMarketServices(options: ServiceOptions) {
     if (result.error) { if (disposed || generation !== started) throw new ServiceError('SESSION_CHANGED', 'Your session changed. Reload your offers to check what was saved.'); offerWriteError(result.error); }
     // A new offer has no redemptions, so there is nothing to read back.
     const created = mapOwnerOffer(result.data, undefined, new Date());
-    return valid.dishes ? saveDishTerms(created, valid.dishes, 'new', started) : created;
+    return valid.dishes ? dishStep(created, valid.dishes, 'new', started) : created;
   };
   /** One offer, one statement, guarded by the version the owner loaded. No row back means the version moved (stale) or the offer is gone. */
   const patchOffer = async (id: string, expectedVersion: number, columns: Record<string, unknown>): Promise<OwnerOffer> => {
@@ -1969,7 +1992,7 @@ export function createMarketServices(options: ServiceOptions) {
       checkOfferSession(started);
       const draft = await patchOffer(id, expectedVersion, { ...offerColumns(valid), paused: true });
       if (draft.id !== id || draft.version !== expectedVersion + 1) throw new OwnerOfferError('OFFER_STALE');
-      return saveDishTerms(draft, valid.dishes, current.paused ? 'paused' : 'running', started);
+      return dishStep(draft, valid.dishes, current.paused ? 'paused' : 'running', started);
     }
     const full = 'kind' in valid;
     return patchOffer(id, expectedVersion, full ? offerColumns(valid as OfferInput) : { ...('name' in valid ? { name: valid.name } : {}), ...('endsAt' in valid ? { ends_at: valid.endsAt } : {}) });

@@ -1,5 +1,6 @@
 import { formatINRFromPaise } from '@market/core';
-import { OfferValidationError, validateOffer, type OfferApplyMode, type OfferField, type OfferInput, type OfferKind, type OfferLockedPatch, type OfferStatus, type OwnerOffer } from '@market/services';
+import { OfferValidationError, validateOffer, type OfferApplyMode, type OfferField, type OfferInput, type OfferLockedPatch, type OfferStatus, type OwnerOffer, type OwnerOfferKind } from '@market/services';
+import { checkDishRows, priceText, type DishChoice } from './dish-offer-form-model.ts';
 import type { PillTone } from './MarketChips';
 
 // Pure model for the owners' Offers screens (#182 slice B): list order, wording, and the form's text <-> OfferInput conversion.
@@ -8,7 +9,7 @@ import type { PillTone } from './MarketChips';
 export const offerEndedMessage = 'This offer has ended. Create a new one to run it again.';
 export const endInPastMessage = 'End must be in the future.';
 export const offerLockedMessage = 'Terms are locked once an offer has been used. End it and create a new one to change them.';
-export const kindLabels: Record<OfferKind, string> = { percent: 'Percent off', flat: 'Flat ₹ off', free_delivery: 'Free delivery' };
+export const kindLabels: Record<OwnerOfferKind, string> = { percent: 'Percent off', flat: 'Flat ₹ off', free_delivery: 'Free delivery', dish_price: 'Special dish prices' };
 export const weekdayShort = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'] as const;
 export const weekdayLong = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'] as const;
 const inr = (paise: number) => formatINRFromPaise(paise);
@@ -87,14 +88,17 @@ export function formatWindow(window: NonNullable<OfferInput['window']>): string 
 
 // ---- The form ----
 export interface OfferForm {
-  name: string; kind: OfferInput['kind']; dishes?: OfferInput['dishes']; value: string; maxDiscount: string; minOrder: string; applyMode: OfferApplyMode; code: string; firstOrderOnly: boolean;
+  name: string; kind: OfferInput['kind']; dishes?: OfferInput['dishes']; /** What the owner typed for each chosen dish, by dish id; it wins over the saved price in `dishes`. */ dishPrices: Record<string, string>; value: string; maxDiscount: string; minOrder: string; applyMode: OfferApplyMode; code: string; firstOrderOnly: boolean;
   perCustomerLimit: string; totalLimit: string; startsAt: string; endsAt: string; windowOn: boolean; windowFrom: string; windowTo: string; windowDays: number[];
 }
 export type OfferFormErrors = Partial<Record<OfferField, string>>;
-export const emptyOfferForm = (): OfferForm => ({ name: '', kind: 'percent', value: '', maxDiscount: '', minOrder: '', applyMode: 'automatic', code: '', firstOrderOnly: false, perCustomerLimit: '', totalLimit: '',
+/** Problems with single dishes, by dish id (the form's `dishes` error says there are some). */
+export type DishErrors = Record<string, string>;
+export const dishesCheckPrices = 'Check the prices marked below.';
+export const emptyOfferForm = (): OfferForm => ({ name: '', kind: 'percent', dishPrices: {}, value: '', maxDiscount: '', minOrder: '', applyMode: 'automatic', code: '', firstOrderOnly: false, perCustomerLimit: '', totalLimit: '',
   startsAt: '', endsAt: '', windowOn: false, windowFrom: '15:00', windowTo: '18:00', windowDays: [1, 2, 3, 4, 5, 6, 7] });
 export function formFromOffer(o: OwnerOffer): OfferForm {
-  return { name: o.name, kind: o.kind, ...(o.dishes ? { dishes: o.dishes } : {}), value: o.value === null ? '' : o.kind === 'flat' ? rupeesInput(o.value) : String(o.value), maxDiscount: o.maxDiscountPaise === null ? '' : rupeesInput(o.maxDiscountPaise),
+  return { name: o.name, kind: o.kind, ...(o.dishes ? { dishes: o.dishes } : {}), dishPrices: Object.fromEntries((o.dishes ?? []).map(d => [d.menuItemId, priceText(d.specialPricePaise)])), value: o.value === null ? '' : o.kind === 'flat' ? rupeesInput(o.value) : String(o.value), maxDiscount: o.maxDiscountPaise === null ? '' : rupeesInput(o.maxDiscountPaise),
     minOrder: o.minOrderPaise ? rupeesInput(o.minOrderPaise) : '', applyMode: o.applyMode, code: o.code ?? '', firstOrderOnly: o.firstOrderOnly, perCustomerLimit: o.perCustomerLimit === null ? '' : String(o.perCustomerLimit),
     totalLimit: o.totalLimit === null ? '' : String(o.totalLimit), startsAt: istInput(o.startsAt), endsAt: istInput(o.endsAt), windowOn: o.window !== null, windowFrom: o.window?.from ?? '15:00', windowTo: o.window?.to ?? '18:00',
     windowDays: o.window?.days ?? [1, 2, 3, 4, 5, 6, 7] };
@@ -114,27 +118,34 @@ const optionalWhole = (text: string) => text.trim() === '' ? null : whole(text);
 const optionalPaise = (text: string) => text.trim() === '' ? null : parseRupees(text) ?? NaN;
 
 /** Text in, a complete OfferInput out, or one plain message per invalid field. Nothing is sent while any field is invalid. */
-export function validateOfferForm(form: OfferForm, options: { now?: Date } = {}): { ok: true; input: OfferInput } | { ok: false; errors: OfferFormErrors } {
+export function validateOfferForm(form: OfferForm, options: { now?: Date; menu?: readonly DishChoice[] | null } = {}): { ok: true; input: OfferInput } | { ok: false; errors: OfferFormErrors; dishErrors?: DishErrors } {
   const errors: OfferFormErrors = {};
+  const dish = form.kind === 'dish_price' ? checkDishRows(form.dishes ?? [], form.dishPrices, options.menu ?? null) : null;
+  const dishProblem = dish && (dish.summary !== null || Object.keys(dish.errors).length > 0);
   const starts = parseIstInput(form.startsAt), ends = parseIstInput(form.endsAt);
   const code = form.code.trim().toUpperCase();
   const candidate: OfferInput = {
-    name: form.name, kind: form.kind, ...(form.kind === 'dish_price' ? { dishes: form.dishes } : {}),
+    name: form.name, kind: form.kind, ...(dish ? { dishes: dish.dishes } : {}),
     value: form.kind === 'free_delivery' || form.kind === 'dish_price' ? null : form.kind === 'percent' ? whole(form.value) : parseRupees(form.value) ?? NaN,
-    maxDiscountPaise: form.kind === 'percent' ? optionalPaise(form.maxDiscount) : null, minOrderPaise: form.minOrder.trim() === '' ? 0 : parseRupees(form.minOrder) ?? NaN,
-    applyMode: form.applyMode, code: form.applyMode === 'code' ? code : null, firstOrderOnly: form.firstOrderOnly, perCustomerLimit: optionalWhole(form.perCustomerLimit), totalLimit: optionalWhole(form.totalLimit),
+    maxDiscountPaise: form.kind === 'percent' ? optionalPaise(form.maxDiscount) : null, minOrderPaise: dish ? 0 : form.minOrder.trim() === '' ? 0 : parseRupees(form.minOrder) ?? NaN,
+    applyMode: dish ? 'automatic' : form.applyMode, code: !dish && form.applyMode === 'code' ? code : null, firstOrderOnly: form.firstOrderOnly, perCustomerLimit: optionalWhole(form.perCustomerLimit), totalLimit: optionalWhole(form.totalLimit),
     startsAt: starts.ok ? starts.iso : 'invalid', endsAt: ends.ok ? ends.iso : 'invalid',
     window: form.windowOn ? { from: form.windowFrom.trim(), to: form.windowTo.trim(), days: form.windowDays } : null,
   };
   // An end in the past would end the offer the moment it is saved (a new offer would never run): ending is the End action's job.
   const past = ends.ok && ends.iso !== null && Date.parse(ends.iso) <= (options.now ?? new Date()).getTime();
-  try { const input = validateOffer(candidate); return past ? { ok: false, errors: { endsAt: endInPastMessage } } : { ok: true, input }; }
-  catch (error) {
+  const dishFail = () => dish!.summary ?? dishesCheckPrices;
+  try {
+    const input = validateOffer(candidate);
+    if (dishProblem) return { ok: false, errors: { ...(past ? { endsAt: endInPastMessage } : {}), dishes: dishFail() }, dishErrors: dish!.errors };
+    return past ? { ok: false, errors: { endsAt: endInPastMessage } } : { ok: true, input };
+  } catch (error) {
     if (!(error instanceof OfferValidationError)) throw error;
     const text = messages(form.kind);
     for (const [field, message] of Object.entries(error.fields) as [OfferField, string][]) errors[field] = field === 'endsAt' ? (ends.ok ? message : dateHint) : text[field] ?? message;
     if (past && !errors.endsAt) errors.endsAt = endInPastMessage;
-    return { ok: false, errors };
+    if (dishProblem) errors.dishes = dishFail();
+    return { ok: false, errors, ...(dishProblem ? { dishErrors: dish!.errors } : {}) };
   }
 }
 /** The only fields an offer that has been used can still change. */
