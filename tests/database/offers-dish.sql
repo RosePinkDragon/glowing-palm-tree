@@ -387,7 +387,7 @@ select public.test_assert((select i.name='D300' and i.unit_price_paise=30000 and
   from public.order_items i where i.order_id=(current_setting('t.order')::jsonb->>'id')::uuid and i.name='D300') and (select i.dish_offer_id is null and i.dish_discount_paise=0 and i.line_total_paise=25000 from public.order_items i where i.order_id=(current_setting('t.order')::jsonb->>'id')::uuid and i.name='D250'),'the line snapshot names the dish offer and the price paid; the other line has none');
 -- The owner sees the usage and the discount per offer.
 set role authenticated; select public.td_login(5);
-select public.test_assert((select (v->0->>'uses')::integer=1 and (v->0->>'discount_given_paise')::integer=20000 and jsonb_array_length(v)=1 from (select public.offer_usage_stats('10000000-0000-4000-8000-000000000001') v) q),'offer_usage_stats counts the dish offer use and its discount');
+select public.test_assert((select (v->0->>'uses')::integer=1 and (v->0->>'discount_given_paise')::integer=20000 and jsonb_array_length(v)=1 and public.td_keys(v->0)='any_redemption,discount_given_paise,offer_id,uses' from (select public.offer_usage_stats('10000000-0000-4000-8000-000000000001') v) q),'offer_usage_stats counts the dish offer use and its discount, with exactly its documented keys');
 select public.test_assert(public.transition_order((current_setting('t.order')::jsonb->>'id')::uuid,'cancelled',1)->>'status'='cancelled','the owner cancels the order');
 select public.test_assert((select (v->0->>'uses')::integer=0 and (v->0->>'discount_given_paise')::integer=0 and (v->0->>'any_redemption')::boolean from (select public.offer_usage_stats('10000000-0000-4000-8000-000000000001') v) q),'cancelling gives the dish offer use back');
 reset role;
