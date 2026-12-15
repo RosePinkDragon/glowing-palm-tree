@@ -3090,3 +3090,874 @@ begin
   end loop;
   return next;
 end $$;
+
+-- Folded from 20261126150000_customer_profiles.sql (#368)
+-- Customer profile shared by both restaurant apps (#45, slice 1: database).
+--
+-- One row per Auth account, holding the customer's full name. It is not per restaurant: a customer who signs in to
+-- either app (each with its own session) reads and writes the same row. Phone comes from Auth and is not stored here.
+-- Orders keep their own customer_name / customer_phone snapshots; this table never changes them.
+--
+-- Privacy. Only the owner of a row can see or change it. Restaurant owners, admins and business members get no policy
+-- and no grant of their own: being an admin of a restaurant gives no access here. anon has no privilege at all and
+-- service_role is unchanged (it bypasses RLS, as everywhere). Owner names in the owners' app come from the membership
+-- (#59), not from profiles.
+--
+-- Account initialization / backfill. Profiles are created on first save: no name is stored anywhere server-side today
+-- (the checkout's "Me" name lives only on the device, and auth user_metadata is not trusted), so there is nothing to
+-- backfill and no row is created at sign-up. A missing row simply means "no name yet" (the app asks once per account).
+-- Never invent a row from user_metadata or from an order's customer_name.
+--
+-- Writes. A client may set only full_name: INSERT and UPDATE are granted on that column alone, and user_id defaults to
+-- auth.uid(), so a request cannot name another user or change the row's owner (a trigger also refuses it for any role).
+-- That is what PostgREST's upsert (on_conflict=user_id) sends. There is no DELETE grant or policy; the row goes only with
+-- the Auth account (ON DELETE CASCADE, which runs without RLS). Write policies require an active Auth session exactly as
+-- the other direct writes do (#213 slice B, session_rls_private.require_active_session(), a lock-free STABLE lookup);
+-- SELECT does not.
+--
+-- Lock order (docs/RELEASE.md): unchanged. The table takes no advisory or lifecycle lock and nothing locks it; its only
+-- lock interaction is the FK to auth.users (KEY SHARE on the user row, the first lock in the order) and the cascade.
+-- Row-level security is enabled but not forced, like the rest of the schema: the table owner (migrations, trusted
+-- SECURITY DEFINER code) bypasses it.
+
+create table public.profiles (
+  user_id uuid primary key default auth.uid() references auth.users(id) on delete cascade,
+  full_name text not null,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+  constraint profiles_full_name_trimmed_check check (char_length(btrim(full_name)) between 1 and 120 and full_name = btrim(full_name))
+);
+
+alter table public.profiles enable row level security;
+
+-- The row's owner, creation time and update time are managed here, not by clients.
+create function public.prepare_profile() returns trigger language plpgsql set search_path = '' as $$
+begin
+  if tg_op = 'INSERT' then
+    new.created_at := now(); new.updated_at := new.created_at;
+  else
+    if new.user_id is distinct from old.user_id then raise exception 'profile owner is immutable' using errcode = '22023'; end if;
+    new.created_at := old.created_at; new.updated_at := now();
+  end if;
+  return new;
+end $$;
+revoke all on function public.prepare_profile() from public, anon, authenticated, service_role;
+create trigger prepare_profile before insert or update on public.profiles
+  for each row execute function public.prepare_profile();
+
+create policy profiles_own_select on public.profiles for select to authenticated using (user_id = auth.uid());
+create policy profiles_own_insert on public.profiles for insert to authenticated
+  with check (user_id = auth.uid() and (select session_rls_private.require_active_session()));
+create policy profiles_own_update on public.profiles for update to authenticated
+  using (user_id = auth.uid() and (select session_rls_private.require_active_session()))
+  with check (user_id = auth.uid() and (select session_rls_private.require_active_session()));
+
+revoke all on public.profiles from public, anon, authenticated;
+grant select on public.profiles to authenticated;
+grant insert (full_name) on public.profiles to authenticated;
+grant update (full_name) on public.profiles to authenticated;
+
+-- Folded from 20261126200000_opening_hours.sql (#368)
+-- #253 slice 1: per-restaurant opening hours, owner-editable, enforced by the server.
+--
+-- Representation. businesses.opens_at / closes_at are wall-clock times in India time (Asia/Kolkata), minute precision,
+-- one window per day. Both null means no hours are set and the restaurant is open all day. The window is
+-- [opens_at, closes_at): opening is inclusive, closing is exclusive. A closing time of 00:00 means midnight at the END of
+-- the day (so 11:00 to 00:00 is 11:00 to midnight); 24:00 is never stored (the owner RPC normalises it to 00:00 and the check
+-- rejects it), so midnight has exactly one representation. Nothing crosses into the next day: a window needs
+-- opens_at < closes_at, or closes_at = 00:00 with opens_at after 00:00. opens_at = closes_at is invalid.
+--
+-- Enforcement is in offers_private.price_items, which quote_order and place_order both call; place_order calls it only
+-- after its idempotent-replay lookup, so a replay of an order already placed still returns outside hours. A closed
+-- restaurant is refused with SQLSTATE PT409 (the same as the owner's open/closed switch, HTTP 409), DETAIL
+-- 'OUTSIDE_HOURS' and HINT = the opening time as HH:MM. The switch (accepting_orders, #58) still applies within hours.
+--
+-- Lock order (docs/RELEASE.md): unchanged. save_opening_hours takes users KEY SHARE and sessions SHARE
+-- (require_active_session), then the business row FOR NO KEY UPDATE, then the owner's membership FOR SHARE, exactly as
+-- save_restaurant_settings. Checkout holds the business row FOR SHARE, so an hours edit waits for a checkout in flight
+-- and a later checkout sees the new hours; the hours check reads the business row inside that lock. No new lock.
+
+alter table public.businesses add column opens_at time(0), add column closes_at time(0);
+alter table public.businesses add constraint business_opening_hours_valid check (
+  (opens_at is null and closes_at is null) or (
+    opens_at is not null and closes_at is not null
+    and opens_at >= time '00:00' and opens_at < time '24:00' and closes_at >= time '00:00' and closes_at < time '24:00'
+    and extract(second from opens_at) = 0 and extract(second from closes_at) = 0
+    and opens_at <> closes_at and (opens_at < closes_at or closes_at = time '00:00')
+  )
+);
+
+-- Owner decisions (26 Nov 2026), set only where nothing has been set. A fresh project has no restaurant rows when
+-- migrations run; docs/RELEASE.md carries the same two statements for the trusted setup step.
+update public.businesses set opens_at = time '11:00', closes_at = time '00:00'
+  where slug = 'kokani-dine-inn' and opens_at is null and closes_at is null;
+update public.businesses set opens_at = time '09:00', closes_at = time '19:30'
+  where slug = 'ammu-sammu' and opens_at is null and closes_at is null;
+
+-- Hours are owner-editable settings: they bump settings_version like the other four.
+drop trigger restaurant_settings_version on public.businesses;
+create trigger restaurant_settings_version before update of contact_phone, whatsapp_phone, delivery_fee_paise, min_order_paise, opens_at, closes_at
+  on public.businesses for each row execute function restaurant_settings_private.bump_version();
+
+-- Pure: is the instant p_at inside the window? Null hours mean always open.
+create function public.business_open_at(p_opens time, p_closes time, p_at timestamptz)
+returns boolean language sql stable set search_path = '' as $$
+  select case when p_opens is null or p_closes is null then true
+    else (p_at at time zone 'Asia/Kolkata')::time >= p_opens
+      and ((p_at at time zone 'Asia/Kolkata')::time < p_closes or p_closes = time '00:00') end
+$$;
+-- A restaurant's hours at p_at (default now). Unknown restaurants are never open. Invoker rights: businesses is public.
+create function public.business_open_now(p_business uuid, p_at timestamptz default now())
+returns boolean language sql stable set search_path = '' as $$
+  select coalesce((select public.business_open_at(b.opens_at, b.closes_at, p_at) from public.businesses b where b.id = p_business), false)
+$$;
+
+-- Owner edit. Same checks, order and optimistic concurrency as save_settings; the form sends both times, or both null
+-- to clear the hours. '24:00' is accepted as midnight and stored as 00:00.
+create function restaurant_settings_private.save_opening_hours(p_business_slug text, p_opens_at time, p_closes_at time, p_expected_version integer)
+returns jsonb language plpgsql security definer set search_path = '' as $$
+declare caller uuid := auth.uid(); b public.businesses%rowtype; closes time := p_closes_at;
+begin
+  if caller is null then raise exception 'authentication required' using errcode = '42501'; end if;
+  perform customer_lifecycle_private.require_active_session(caller);
+  select * into b from public.businesses where slug = p_business_slug for no key update;
+  if not found then raise exception 'business unavailable' using errcode = '42501'; end if;
+  perform 1 from public.business_memberships where business_id = b.id and user_id = caller and role = 'admin' for share;
+  if not found then raise exception 'business unavailable' using errcode = '42501'; end if;
+  if p_expected_version is null or p_expected_version <> b.settings_version then
+    raise exception 'restaurant details changed; refresh before saving' using errcode = '40001';
+  end if;
+  if closes = time '24:00' then closes := time '00:00'; end if;
+  if (p_opens_at is null) <> (closes is null) then
+    raise exception 'Set both opening and closing times, or neither.' using errcode = '22023', detail = 'openingHours';
+  end if;
+  if p_opens_at is not null then
+    if p_opens_at < time '00:00' or p_opens_at >= time '24:00' or extract(second from p_opens_at) <> 0 then
+      raise exception 'Enter an opening time in whole minutes.' using errcode = '22023', detail = 'opensAt';
+    end if;
+    if closes < time '00:00' or closes >= time '24:00' or extract(second from closes) <> 0 then
+      raise exception 'Enter a closing time in whole minutes.' using errcode = '22023', detail = 'closesAt';
+    end if;
+    if p_opens_at = closes or not (p_opens_at < closes or closes = time '00:00') then
+      raise exception 'Closing must be after opening on the same day (midnight is allowed).' using errcode = '22023', detail = 'closesAt';
+    end if;
+  end if;
+  update public.businesses set opens_at = p_opens_at, closes_at = closes where id = b.id returning * into b;
+  return jsonb_build_object('opens_at', to_char(b.opens_at, 'HH24:MI'), 'closes_at', to_char(b.closes_at, 'HH24:MI'), 'settings_version', b.settings_version);
+end $$;
+create function public.save_opening_hours(p_business_slug text, p_opens_at time, p_closes_at time, p_expected_version integer)
+returns jsonb language sql security invoker set search_path = '' as $$
+  select restaurant_settings_private.save_opening_hours(p_business_slug, p_opens_at, p_closes_at, p_expected_version)
+$$;
+
+revoke all on function public.business_open_at(time,time,timestamptz), public.business_open_now(uuid,timestamptz),
+  restaurant_settings_private.save_opening_hours(text,time,time,integer), public.save_opening_hours(text,time,time,integer)
+  from public, anon, authenticated;
+grant execute on function public.business_open_at(time,time,timestamptz), public.business_open_now(uuid,timestamptz) to anon, authenticated;
+grant execute on function restaurant_settings_private.save_opening_hours(text,time,time,integer), public.save_opening_hours(text,time,time,integer) to authenticated;
+
+-- Shared pricing (copied exactly from 20261126120100_refuse_demo_restaurants.sql); the ONLY change is the added
+-- hours check directly after the demo check.
+create or replace function offers_private.price_items(p_business uuid, p_items jsonb, p_lock boolean)
+returns table (subtotal bigint, lines jsonb) language plpgsql security definer set search_path = '' as $$
+declare item jsonb; menu public.menu_items%rowtype; item_id uuid; qty integer; seen uuid[] := array[]::uuid[];
+begin
+  if exists (select 1 from public.businesses where id = p_business and is_demo) then
+    raise exception 'demo restaurant cannot take orders' using errcode = '22023', detail = 'DEMO_RESTAURANT';
+  end if;
+  -- #253: outside the opening hours (India time). PT409 like the open/closed switch; the hint is the opening time.
+  if not public.business_open_now(p_business) then
+    raise exception 'restaurant is outside its opening hours' using errcode = 'PT409', detail = 'OUTSIDE_HOURS',
+      hint = (select to_char(opens_at, 'HH24:MI') from public.businesses where id = p_business);
+  end if;
+  subtotal := 0; lines := '[]'::jsonb;
+  if jsonb_typeof(p_items) is distinct from 'array' then raise exception 'invalid items' using errcode = '22023'; end if;
+  if jsonb_array_length(p_items) not between 1 and 20 then raise exception 'invalid items' using errcode = '22023'; end if;
+  for item in select value from jsonb_array_elements(p_items) loop
+    if jsonb_typeof(item) is distinct from 'object' or coalesce(item->>'menu_item_id','') !~ '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$' or
+      coalesce(item->>'quantity','') !~ '^[1-9][0-9]?$' then raise exception 'invalid item' using errcode = '22023'; end if;
+    item_id := (item->>'menu_item_id')::uuid; qty := (item->>'quantity')::integer;
+    if qty > 10 or item_id = any(seen) then raise exception 'invalid item quantity or duplicate' using errcode = '22023'; end if;
+    seen := array_append(seen, item_id);
+    if p_lock then
+      select * into menu from public.menu_items where id = item_id and business_id = p_business and available and not is_demo for share;
+    else
+      select * into menu from public.menu_items where id = item_id and business_id = p_business and available and not is_demo;
+    end if;
+    if not found then raise exception 'item unavailable' using errcode = '22023'; end if;
+    subtotal := subtotal + menu.price_paise::bigint * qty;
+    lines := lines || jsonb_build_array(jsonb_build_object('menu_item_id', menu.id, 'quantity', qty, 'unit_price_paise', menu.price_paise, 'line_total_paise', menu.price_paise::bigint * qty));
+  end loop;
+  return next;
+end $$;
+
+-- Folded from 20261126210000_account_deletion.sql (#368)
+-- Customer account deletion (#51, slice 1: database and services; no screens).
+--
+-- Owner decision of 26 Nov 2026: the account closes at once and the active data goes at once (profile, saved addresses,
+-- device tokens, notifications, restaurant links); past orders stay with the restaurant and a scheduled job blanks the
+-- customer's name, phone, address and pin when the retention period ends. The period is a setting, 365 days as a
+-- placeholder until the lawyer answers under #195 (DPDP Rules 2025, rule 8(3)). Nothing here depends on that answer.
+--
+-- 1. Auth user removal. SQL cannot call GoTrue's admin API, and whether the SECURITY DEFINER owner may DELETE from auth.users
+--    on a hosted project cannot be shown by local tests (they run as superuser). So the RPC does everything except remove
+--    the auth.users row: it marks the account deletion_pending (the unused state in customer_lifecycle_private.accounts),
+--    stamps deletion_requested_at, and a trusted finisher (an Edge Function with the service role in a later slice, or the
+--    SQL fallback in docs/RELEASE.md) removes the user. A pending account can do nothing: checkout, join, leave and
+--    token registration already refuse it through lock_account, and the RLS session helper below now refuses it too, so
+--    a fresh sign-in with the same phone can neither create a profile or address nor order. Removing the auth user then
+--    cascades the remaining rows (accounts, sessions, leftovers) and signs the person out everywhere.
+--    service_role lists what still waits for that step with list_accounts_pending_auth_deletion().
+-- 2. Orders stay. orders.customer_id becomes nullable (ON DELETE SET NULL, so even a direct auth user delete cannot be
+--    blocked or lose an order). A BEFORE UPDATE trigger stamps orders.customer_deleted_at the moment the link is cut, by
+--    this RPC or by the foreign key action. The retention clock runs from that stamp, per order. offer_redemptions keeps
+--    its rows too (customer_id set null) so an offer's usage counts stay right. checkout_pricing_rejections is only a
+--    replay guard for a customer who no longer exists and its primary key contains customer_id, so it is deleted
+--    (ON DELETE CASCADE) rather than nulled.
+-- 3. Purge. purge_deleted_customer_order_snapshots() (service_role only) blanks the customer snapshot columns of orders
+--    whose customer_deleted_at is older than the retention setting, once, and stamps customer_pii_purged_at. CHECK
+--    constraints keep the snapshot columns required for every order that is not purged.
+--
+-- Lock order (docs/RELEASE.md): users KEY SHARE -> sessions SHARE -> accounts FOR UPDATE -> business (FOR NO KEY UPDATE for
+-- an owner, the shared per-restaurant owner lock; #59 reuses it) -> advisory -> token, order and other rows. The same
+-- accounts lock serializes the active-order check with checkout (place_order and transition_order take it first).
+
+-- 1. Account state and retention setting -------------------------------------------------------
+alter table customer_lifecycle_private.accounts
+  add column deletion_requested_at timestamptz,
+  add constraint accounts_deletion_requested_pending check (deletion_requested_at is null or state = 'deletion_pending');
+
+-- One row, changed in one place: update customer_lifecycle_private.retention_settings set order_snapshot_retention = interval '...'.
+create table customer_lifecycle_private.retention_settings (
+  singleton boolean primary key default true check (singleton),
+  order_snapshot_retention interval not null default interval '365 days' check (order_snapshot_retention >= interval '1 day')
+);
+insert into customer_lifecycle_private.retention_settings default values;
+alter table customer_lifecycle_private.retention_settings enable row level security;
+revoke all on customer_lifecycle_private.retention_settings from public, anon, authenticated, service_role;
+
+-- A pending account is refused by every RLS write that requires an active session (profile and address inserts, owner
+-- writes), with the error the lifecycle lock raises. SELECT policies do not call this helper and are unchanged.
+create or replace function session_rls_private.require_active_session() returns boolean
+language plpgsql stable security definer set search_path = '' as $$
+declare claim text := auth.jwt()->>'session_id';
+begin
+  if auth.uid() is not null and claim ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then
+    perform 1 from auth.sessions s
+      where s.id = claim::uuid and s.user_id = auth.uid() and (s.not_after is null or s.not_after > clock_timestamp());
+    if found then
+      if exists (select 1 from customer_lifecycle_private.accounts a where a.customer_id = auth.uid() and a.state = 'deletion_pending') then
+        raise exception 'account lifecycle pending' using errcode = 'PT409', detail = 'ACCOUNT_LIFECYCLE_PENDING';
+      end if;
+      return true;
+    end if;
+  end if;
+  raise exception 'invalid session' using errcode = '42501', detail = 'INVALID_SESSION';
+end $$;
+
+-- 2. Orders and records that outlive the account -----------------------------------------------
+alter table public.orders drop constraint orders_customer_id_fkey;
+alter table public.orders alter column customer_id drop not null;
+alter table public.orders add constraint orders_customer_id_fkey foreign key (customer_id) references auth.users(id) on delete set null;
+alter table public.orders
+  add column customer_deleted_at timestamptz,
+  add column customer_pii_purged_at timestamptz;
+alter table public.orders alter column customer_name drop not null, alter column customer_phone drop not null,
+  alter column delivery_address_line drop not null, alter column latitude drop not null, alter column longitude drop not null;
+alter table public.orders drop constraint order_address_evidence;
+alter table public.orders
+  -- Linked to a customer, or anonymised with the time the link was cut; never both, never neither.
+  add constraint orders_customer_link check ((customer_id is not null and customer_deleted_at is null) or (customer_id is null and customer_deleted_at is not null)),
+  add constraint orders_purge_after_deletion check (customer_pii_purged_at is null or (customer_id is null and customer_pii_purged_at >= customer_deleted_at)),
+  -- Until purged every snapshot stays required, exactly as before; a purged order carries none of them.
+  add constraint orders_snapshot_required check (customer_pii_purged_at is not null or (customer_name is not null and customer_phone is not null
+    and delivery_address_line is not null and latitude is not null and longitude is not null
+    and saved_address_id is not null and saved_address_version is not null and address_label is not null and address_house is not null
+    and address_street_area is not null and address_location_source is not null)),
+  add constraint orders_snapshot_blank_when_purged check (customer_pii_purged_at is null or (customer_name is null and customer_phone is null
+    and delivery_address_line is null and latitude is null and longitude is null and address_label is null and address_custom_label is null
+    and address_house is null and address_street_area is null and address_landmark is null and address_location_source is null
+    and saved_address_id is null and saved_address_version is null and placed_from_distance_m is null and kitchen_distance_m is null));
+create index orders_purge_due_idx on public.orders (customer_deleted_at) where customer_pii_purged_at is null and customer_id is null;
+
+-- The link is cut either by request_account_deletion or by the foreign key's SET NULL: stamp the time in both.
+create function customer_lifecycle_private.stamp_customer_deleted() returns trigger language plpgsql set search_path = '' as $$
+begin
+  if old.customer_id is not null and new.customer_id is null and new.customer_deleted_at is null then
+    new.customer_deleted_at := clock_timestamp();
+  end if;
+  return new;
+end $$;
+create trigger stamp_customer_deleted before update of customer_id on public.orders
+  for each row execute function customer_lifecycle_private.stamp_customer_deleted();
+revoke all on function customer_lifecycle_private.stamp_customer_deleted() from public, anon, authenticated, service_role;
+
+alter table public.offer_redemptions drop constraint offer_redemptions_customer_id_fkey;
+alter table public.offer_redemptions alter column customer_id drop not null;
+alter table public.offer_redemptions add constraint offer_redemptions_customer_id_fkey foreign key (customer_id) references auth.users(id) on delete set null;
+
+alter table public.checkout_pricing_rejections drop constraint checkout_pricing_rejections_customer_id_fkey;
+alter table public.checkout_pricing_rejections add constraint checkout_pricing_rejections_customer_id_fkey foreign key (customer_id) references auth.users(id) on delete cascade;
+
+-- order_status_history.changed_by also blocked the delete (an owner who is also deleting their account).
+alter table public.order_status_history drop constraint order_status_history_changed_by_fkey;
+alter table public.order_status_history add constraint order_status_history_changed_by_fkey foreign key (changed_by) references auth.users(id) on delete set null;
+
+-- An anonymised order is always final, so no transition can reach it; but an owner's attempt would take the customer's
+-- lifecycle lock first and fail on a null customer with a misleading authentication error. Same function as
+-- 20261126000000_active_session_checks.sql with the lock made conditional, so the refusal is the ordinary 'invalid order transition'.
+create or replace function public.transition_order(p_order_id uuid, p_status text, p_expected_version integer)
+returns jsonb language plpgsql security definer set search_path = '' as $$
+declare o public.orders%rowtype; caller uuid := auth.uid(); actor text; step bigint; target_customer uuid; target_business uuid;
+begin
+  if caller is null then raise exception 'authentication required' using errcode='42501'; end if;
+  perform customer_lifecycle_private.require_active_session(caller);
+  perform 1 from auth.users where id=caller for key share;
+  if not found then raise exception 'authentication required' using errcode='42501'; end if;
+  select customer_id,business_id into target_customer,target_business from public.orders where id=p_order_id;
+  if not found or not public.is_business_admin(target_business) then raise exception 'order unavailable' using errcode='42501'; end if;
+  if target_customer is not null then perform customer_lifecycle_private.lock_account(target_customer); end if;
+  perform 1 from public.businesses where id=target_business for share;
+  select * into o from public.orders where id=p_order_id for update;
+  if not found then raise exception 'order unavailable' using errcode='42501'; end if;
+  -- Lock the membership so revocation and transition cannot race.
+  select m.display_name into actor from public.business_memberships m where m.business_id=o.business_id and m.user_id=caller and m.role='admin' for share;
+  if not found then raise exception 'order unavailable' using errcode='42501'; end if;
+  if p_expected_version is null or p_expected_version <> o.version then raise exception 'order version conflict' using errcode='40001'; end if;
+  if not ((o.status='placed' and p_status in ('accepted','cancelled')) or
+          (o.status='accepted' and p_status in ('preparing','cancelled')) or
+          (o.status='preparing' and p_status in ('out_for_delivery','cancelled')) or
+          (o.status='out_for_delivery' and p_status='delivered')) then
+    raise exception 'invalid order transition' using errcode='22023';
+  end if;
+  update public.orders set status=p_status, version=version+1 where id=o.id returning * into o;
+  insert into public.order_status_history(order_id,status,changed_by) values(o.id,o.status,caller) returning id into step;
+  insert into public.order_status_actors(history_id,business_id,actor_id,actor_name) values(step,o.business_id,caller,actor);
+  return jsonb_build_object('id',o.id,'business_id',o.business_id,'status',o.status,'version',o.version,'subtotal_paise',o.subtotal_paise,'delivery_fee_paise',o.delivery_fee_paise,'total_paise',o.total_paise,'created_at',o.created_at);
+end $$;
+
+-- The customer-owned active data, removed on the first request and again on every repeat (the RLS active-session helper takes no
+-- lock, so a profile or address written at the very moment of deletion can land after the first pass; a repeat call or the
+-- trusted finisher cleans it up). Idempotent. Called with the accounts lock held.
+create function customer_lifecycle_private.clear_account_active_data(caller uuid, cutoff timestamptz) returns void
+language plpgsql security definer set search_path = '' as $$
+begin
+  -- Device tokens (every audience): lock in id order, keep completed push audit rows with the token reference removed, drop
+  -- pending jobs with their tokens (same order as leave_business).
+  perform d.id from public.device_tokens d where d.user_id = caller order by d.id for update;
+  update public.notification_outbox q set device_token_id = null from public.device_tokens d
+    where q.device_token_id = d.id and q.completed_at is not null and d.user_id = caller;
+  delete from public.notification_outbox q using public.device_tokens d where q.device_token_id = d.id and q.completed_at is null and d.user_id = caller;
+  delete from public.device_tokens where user_id = caller;
+  perform public.purge_customer_notifications(caller, null, cutoff);
+
+  delete from public.customer_addresses where customer_id = caller;
+  delete from public.profiles where user_id = caller;
+  delete from public.customer_businesses where customer_id = caller;
+  delete from customer_lifecycle_private.leave_requests where customer_id = caller;
+  delete from offers_private.code_attempts where customer_id = caller;
+  delete from public.checkout_pricing_rejections where customer_id = caller;
+
+end $$;
+revoke all on function customer_lifecycle_private.clear_account_active_data(uuid, timestamptz) from public, anon, authenticated, service_role;
+
+-- An order whose customer was removed by a direct auth.users delete can still be transitioned by the owner: the feed row has no
+-- recipient, so skip it. Identical to the baseline function except for the one added line (guard on a null customer).
+create or replace function public.record_customer_notification() returns trigger
+language plpgsql security definer set search_path = '' as $$
+begin
+  if tg_op = 'UPDATE' and new.status is not distinct from old.status then return new; end if;
+  if new.customer_id is null then return new; end if;
+  insert into public.customer_notifications(user_id,business_id,order_id,event_status,title,body)
+  values(new.customer_id,new.business_id,new.id,new.status,'Order update',case new.status
+    when 'placed' then 'Your order was placed.'
+    when 'accepted' then 'Your order was accepted.'
+    when 'preparing' then 'Your order is being prepared.'
+    when 'out_for_delivery' then 'Your order is out for delivery.'
+    when 'delivered' then 'Your order was delivered.'
+    when 'cancelled' then 'Your order was cancelled.' end)
+  on conflict on constraint customer_notification_event_unique do nothing;
+  return new;
+end $$;
+
+-- 3. The deletion request -----------------------------------------------------------------------
+-- Everything commits together or nothing does. A second call (a retry after a lost response, or after signing in again with
+-- the same phone) finds the account already pending and returns the same confirmation without doing anything.
+create function customer_lifecycle_private.request_account_deletion() returns jsonb
+language plpgsql security definer set search_path = '' as $$
+declare caller uuid := auth.uid(); account_state text; requested timestamptz; cutoff timestamptz; owned uuid[];
+begin
+  -- users KEY SHARE and sessions SHARE first (refuses a missing, expired or foreign session with INVALID_SESSION).
+  perform customer_lifecycle_private.require_active_session(caller);
+  insert into customer_lifecycle_private.accounts(customer_id) values (caller) on conflict do nothing;
+  select state, deletion_requested_at into account_state, requested
+    from customer_lifecycle_private.accounts where customer_id = caller for update;
+  if account_state = 'deletion_pending' then
+    perform customer_lifecycle_private.clear_account_active_data(caller, clock_timestamp());
+    return jsonb_build_object('customer_id', caller, 'state', 'deletion_pending', 'requested_at', coalesce(requested, clock_timestamp()));
+  end if;
+
+  -- Restaurants this account owns: lock each (ordered, so two owners deleting at once cannot deadlock) and require another
+  -- owner whose own account is not already being deleted. The membership is removed below in this transaction, so the
+  -- second of two simultaneous owner deletions waits here, then finds no other usable owner and is refused.
+  select coalesce(array_agg(business_id order by business_id), array[]::uuid[]) into owned
+    from public.business_memberships where user_id = caller and role = 'admin';
+  perform 1 from public.businesses where id = any(owned) order by id for no key update;
+  if exists (
+    select 1 from unnest(owned) o(business_id) where not exists (
+      select 1 from public.business_memberships m
+      where m.business_id = o.business_id and m.role = 'admin' and m.user_id <> caller
+        and not exists (select 1 from customer_lifecycle_private.accounts a where a.customer_id = m.user_id and a.state = 'deletion_pending'))) then
+    raise exception 'add another owner first' using errcode = 'PT409', detail = 'ONLY_OWNER';
+  end if;
+  -- Terminal states are delivered and cancelled (transition_order). Checkout and transitions hold the accounts lock we hold.
+  if exists (select 1 from public.orders where customer_id = caller and status not in ('delivered', 'cancelled')) then
+    raise exception 'finish active orders' using errcode = 'PT409', detail = 'ACCOUNT_HAS_ACTIVE_ORDER';
+  end if;
+
+  cutoff := clock_timestamp();
+  update customer_lifecycle_private.accounts set state = 'deletion_pending', deletion_requested_at = cutoff where customer_id = caller;
+
+  perform customer_lifecycle_private.clear_account_active_data(caller, cutoff);
+
+  -- Owner leftovers: the membership, and the owner's name on past history ("Former owner").
+  delete from public.business_memberships where user_id = caller;
+  perform public.redact_owner_history_names(caller);
+  update public.order_status_history set changed_by = null where changed_by = caller;
+  update public.accepting_orders_changes set changed_by = null where changed_by = caller;
+
+  -- Orders and offer uses stay for the restaurants, unlinked. The trigger stamps customer_deleted_at (the retention clock).
+  update public.offer_redemptions set customer_id = null where customer_id = caller;
+  update public.orders set customer_id = null where customer_id = caller;
+
+  return jsonb_build_object('customer_id', caller, 'state', 'deletion_pending', 'requested_at', cutoff);
+end $$;
+
+create function public.request_account_deletion() returns jsonb
+language sql security invoker set search_path = '' as $$ select customer_lifecycle_private.request_account_deletion() $$;
+revoke all on function customer_lifecycle_private.request_account_deletion(), public.request_account_deletion()
+  from public, anon, authenticated, service_role;
+grant execute on function customer_lifecycle_private.request_account_deletion(), public.request_account_deletion() to authenticated;
+
+-- 4. The trusted finisher's list and the retention purge (service_role and the SQL editor only) --
+create function public.list_accounts_pending_auth_deletion(p_limit integer default 100)
+returns table (customer_id uuid, requested_at timestamptz) language sql stable security definer set search_path = '' as $$
+  select a.customer_id, a.deletion_requested_at from customer_lifecycle_private.accounts a
+  where a.state = 'deletion_pending' and a.deletion_requested_at is not null
+  order by a.deletion_requested_at, a.customer_id limit greatest(coalesce(p_limit, 100), 0)
+$$;
+
+create function customer_lifecycle_private.order_snapshot_retention() returns interval
+language sql stable security definer set search_path = '' as $$
+  select order_snapshot_retention from customer_lifecycle_private.retention_settings where singleton
+$$;
+revoke all on function customer_lifecycle_private.order_snapshot_retention() from public, anon, authenticated, service_role;
+
+create function public.purge_deleted_customer_order_snapshots() returns integer
+language plpgsql security definer set search_path = '' as $$
+declare purged integer;
+begin
+  update public.orders set
+    customer_name = null, customer_phone = null, delivery_address_line = null, latitude = null, longitude = null,
+    address_label = null, address_custom_label = null, address_house = null, address_street_area = null, address_landmark = null,
+    address_location_source = null, saved_address_id = null, saved_address_version = null, placed_from_distance_m = null, kitchen_distance_m = null,
+    customer_pii_purged_at = clock_timestamp()
+  where customer_id is null and customer_pii_purged_at is null and status in ('delivered', 'cancelled')
+    and customer_deleted_at < clock_timestamp() - customer_lifecycle_private.order_snapshot_retention();
+  get diagnostics purged = row_count;
+  return purged;
+end $$;
+revoke all on function public.list_accounts_pending_auth_deletion(integer), public.purge_deleted_customer_order_snapshots()
+  from public, anon, authenticated, service_role;
+grant execute on function public.list_accounts_pending_auth_deletion(integer), public.purge_deleted_customer_order_snapshots() to service_role;
+
+-- Folded from 20261126210100_remove_redundant_transition_user_lock.sql (#368)
+-- #238: require_active_session already holds the caller's user lock.
+create or replace function public.transition_order(p_order_id uuid, p_status text, p_expected_version integer)
+returns jsonb language plpgsql security definer set search_path = '' as $$
+declare o public.orders%rowtype; caller uuid := auth.uid(); actor text; step bigint; target_customer uuid; target_business uuid;
+begin
+  if caller is null then raise exception 'authentication required' using errcode='42501'; end if;
+  perform customer_lifecycle_private.require_active_session(caller);
+  if not found then raise exception 'authentication required' using errcode='42501'; end if;
+  select customer_id,business_id into target_customer,target_business from public.orders where id=p_order_id;
+  if not found or not public.is_business_admin(target_business) then raise exception 'order unavailable' using errcode='42501'; end if;
+  if target_customer is not null then perform customer_lifecycle_private.lock_account(target_customer); end if;
+  perform 1 from public.businesses where id=target_business for share;
+  select * into o from public.orders where id=p_order_id for update;
+  if not found then raise exception 'order unavailable' using errcode='42501'; end if;
+  -- Lock the membership so revocation and transition cannot race.
+  select m.display_name into actor from public.business_memberships m where m.business_id=o.business_id and m.user_id=caller and m.role='admin' for share;
+  if not found then raise exception 'order unavailable' using errcode='42501'; end if;
+  if p_expected_version is null or p_expected_version <> o.version then raise exception 'order version conflict' using errcode='40001'; end if;
+  if not ((o.status='placed' and p_status in ('accepted','cancelled')) or
+          (o.status='accepted' and p_status in ('preparing','cancelled')) or
+          (o.status='preparing' and p_status in ('out_for_delivery','cancelled')) or
+          (o.status='out_for_delivery' and p_status='delivered')) then
+    raise exception 'invalid order transition' using errcode='22023';
+  end if;
+  update public.orders set status=p_status, version=version+1 where id=o.id returning * into o;
+  insert into public.order_status_history(order_id,status,changed_by) values(o.id,o.status,caller) returning id into step;
+  insert into public.order_status_actors(history_id,business_id,actor_id,actor_name) values(step,o.business_id,caller,actor);
+  return jsonb_build_object('id',o.id,'business_id',o.business_id,'status',o.status,'version',o.version,'subtotal_paise',o.subtotal_paise,'delivery_fee_paise',o.delivery_fee_paise,'total_paise',o.total_paise,'created_at',o.created_at);
+end $$;
+
+-- Folded from 20261126220000_finish_account_deletions.sql (#368)
+-- Customer account deletion (#51, slice 2a: the trusted finisher's database side; no screens).
+--
+-- The finish-account-deletions Edge Function (service role) removes the Auth user of each account that
+-- list_accounts_pending_auth_deletion() returns. Two service-role-only RPCs bracket the Auth admin call, because SQL cannot make it:
+--   prepare_account_auth_deletion(id)   re-runs the active-data cleanup under the account lock, as docs/RELEASE.md asks, and says
+--                                       whether the Auth user may now be deleted ('pending'), is already gone ('gone') or must NOT be
+--                                       deleted because the account is not pending ('not_pending').
+--   complete_account_auth_deletion(id, requested_at)  after the admin call: refuses unless the auth.users row is really gone, then
+--                                       records the completion. Idempotent (a retry after a lost response changes nothing).
+-- The accounts row cascades away with the Auth user, so completion is recorded in its own table. It holds the account's random id (the
+-- primary key makes the call idempotent and lets a later status check ask "is this deletion finished") and two timestamps, no name,
+-- phone or address, and nothing else links to that id any more (orders were unlinked by request_account_deletion or the foreign key).
+-- Lock order as in docs/RELEASE.md: users KEY SHARE, then the accounts row FOR UPDATE, then the rows cleanup touches.
+
+create table customer_lifecycle_private.account_deletion_completions (
+  customer_id uuid primary key,
+  requested_at timestamptz,
+  completed_at timestamptz not null default clock_timestamp()
+);
+alter table customer_lifecycle_private.account_deletion_completions enable row level security;
+revoke all on customer_lifecycle_private.account_deletion_completions from public, anon, authenticated, service_role;
+
+create function public.prepare_account_auth_deletion(p_customer_id uuid) returns text
+language plpgsql security definer set search_path = '' as $$
+declare account_state text;
+begin
+  if p_customer_id is null then raise exception 'customer required' using errcode = '22023'; end if;
+  perform 1 from auth.users where id = p_customer_id for key share;
+  if not found then return 'gone'; end if;
+  select state into account_state from customer_lifecycle_private.accounts where customer_id = p_customer_id for update;
+  if account_state is distinct from 'deletion_pending' then return 'not_pending'; end if;
+  perform customer_lifecycle_private.clear_account_active_data(p_customer_id, clock_timestamp());
+  return 'pending';
+end $$;
+
+create function public.complete_account_auth_deletion(p_customer_id uuid, p_requested_at timestamptz default null) returns boolean
+language plpgsql security definer set search_path = '' as $$
+begin
+  if p_customer_id is null then raise exception 'customer required' using errcode = '22023'; end if;
+  -- Never record a completion for a user that still exists (the admin call has not happened or failed).
+  if exists (select 1 from auth.users where id = p_customer_id) then return false; end if;
+  -- Orders were unlinked and stamped by the foreign key action; nothing may still point at the removed user.
+  if exists (select 1 from public.orders where customer_id = p_customer_id) then
+    raise exception 'orders still linked' using errcode = 'XX000';
+  end if;
+  insert into customer_lifecycle_private.account_deletion_completions(customer_id, requested_at)
+    values (p_customer_id, p_requested_at) on conflict do nothing;
+  return true;
+end $$;
+
+revoke all on function public.prepare_account_auth_deletion(uuid), public.complete_account_auth_deletion(uuid, timestamptz)
+  from public, anon, authenticated, service_role;
+grant execute on function public.prepare_account_auth_deletion(uuid), public.complete_account_auth_deletion(uuid, timestamptz) to service_role;
+
+-- Folded from 20261127040000_require_offer_sessions.sql (#368)
+-- #238: authorize offer lookups before pricing or logging a code attempt.
+create or replace function offers_private.check_offer_code(p_business_slug text, p_code text) returns jsonb
+language plpgsql security definer set search_path = '' as $$
+declare caller uuid := auth.uid(); b uuid; r jsonb; o public.offers%rowtype;
+begin
+  if caller is null then raise exception 'authentication required' using errcode = '42501'; end if;
+  perform customer_lifecycle_private.require_active_session(caller);
+  if p_code is null or char_length(p_code) > 64 then raise exception 'invalid offer code' using errcode = '22023'; end if;
+  select id into b from public.businesses where slug = p_business_slug;
+  if not found then raise exception 'business unavailable' using errcode = '22023'; end if;
+  r := offers_private.resolve(b, caller, p_code, null, null, null);
+  if r->'error' <> 'null'::jsonb then
+    return jsonb_build_object('applies', false, 'reason', r->'error'->>'reason', 'retry_after_seconds', r->'error'->'retry_after_seconds', 'offer', null);
+  end if;
+  select * into strict o from public.offers where id = (r->'offer'->>'id')::uuid;
+  return jsonb_build_object('applies', true, 'reason', null, 'retry_after_seconds', null, 'offer', jsonb_build_object(
+    'id', o.id, 'name', o.name, 'kind', o.kind, 'value', o.value, 'max_discount_paise', o.max_discount_paise,
+    'min_order_paise', o.min_order_paise, 'first_order_only', o.first_order_only));
+end $$;
+
+create or replace function offers_private.quote_order(p_business_slug text, p_items jsonb, p_offer_code text) returns jsonb
+language plpgsql security definer set search_path = '' as $$
+declare caller uuid := auth.uid(); b public.businesses%rowtype; priced record; r jsonb; code text; offer_error jsonb;
+begin
+  if caller is null then raise exception 'authentication required' using errcode = '42501'; end if;
+  perform customer_lifecycle_private.require_active_session(caller);
+  if p_offer_code is not null and char_length(p_offer_code) > 64 then raise exception 'invalid offer code' using errcode = '22023'; end if;
+  code := nullif(upper(btrim(p_offer_code)), '');
+  select * into b from public.businesses where slug = p_business_slug;
+  if not found then raise exception 'business unavailable' using errcode = '22023'; end if;
+  select * into priced from offers_private.price_items(b.id, p_items, false);
+  r := offers_private.resolve(b.id, caller, code, priced.subtotal, b.delivery_fee_paise, null);
+  if r->'error' <> 'null'::jsonb then
+    offer_error := r->'error';
+    r := offers_private.resolve(b.id, caller, null, priced.subtotal, b.delivery_fee_paise, null);
+  end if;
+  return jsonb_build_object('outcome', 'quoted',
+    'pricing', offers_private.build_quote(b.delivery_fee_paise, b.min_order_paise, priced.subtotal, priced.lines, r),
+    'offer_error', offer_error, 'nudge', r->'nudge');
+end $$;
+
+-- The helper itself rejects an absent user, and its successful PERFORM always sets FOUND.
+create or replace function public.transition_order(p_order_id uuid, p_status text, p_expected_version integer)
+returns jsonb language plpgsql security definer set search_path = '' as $$
+declare o public.orders%rowtype; caller uuid := auth.uid(); actor text; step bigint; target_customer uuid; target_business uuid;
+begin
+  if caller is null then raise exception 'authentication required' using errcode='42501'; end if;
+  perform customer_lifecycle_private.require_active_session(caller);
+  select customer_id,business_id into target_customer,target_business from public.orders where id=p_order_id;
+  if not found or not public.is_business_admin(target_business) then raise exception 'order unavailable' using errcode='42501'; end if;
+  if target_customer is not null then perform customer_lifecycle_private.lock_account(target_customer); end if;
+  perform 1 from public.businesses where id=target_business for share;
+  select * into o from public.orders where id=p_order_id for update;
+  if not found then raise exception 'order unavailable' using errcode='42501'; end if;
+  -- Lock the membership so revocation and transition cannot race.
+  select m.display_name into actor from public.business_memberships m where m.business_id=o.business_id and m.user_id=caller and m.role='admin' for share;
+  if not found then raise exception 'order unavailable' using errcode='42501'; end if;
+  if p_expected_version is null or p_expected_version <> o.version then raise exception 'order version conflict' using errcode='40001'; end if;
+  if not ((o.status='placed' and p_status in ('accepted','cancelled')) or
+          (o.status='accepted' and p_status in ('preparing','cancelled')) or
+          (o.status='preparing' and p_status in ('out_for_delivery','cancelled')) or
+          (o.status='out_for_delivery' and p_status='delivered')) then
+    raise exception 'invalid order transition' using errcode='22023';
+  end if;
+  update public.orders set status=p_status, version=version+1 where id=o.id returning * into o;
+  insert into public.order_status_history(order_id,status,changed_by) values(o.id,o.status,caller) returning id into step;
+  insert into public.order_status_actors(history_id,business_id,actor_id,actor_name) values(step,o.business_id,caller,actor);
+  return jsonb_build_object('id',o.id,'business_id',o.business_id,'status',o.status,'version',o.version,'subtotal_paise',o.subtotal_paise,'delivery_fee_paise',o.delivery_fee_paise,'total_paise',o.total_paise,'created_at',o.created_at);
+end $$;
+
+-- Folded from 20261127041500_checkout_budget_recovery.sql (#368)
+-- New checkout snapshots use E.164. The original request digest continues to cover the caller's exact input.
+-- Capture created_at after acquiring the account lock so a transaction started before a reset still counts afterwards.
+create or replace function offers_private.place_order(p_business_slug text, p_items jsonb, p_delivery jsonb, p_location jsonb, p_idempotency_key uuid, p_accepted_pricing jsonb, p_offer_code text)
+returns jsonb language plpgsql security definer set search_path = '' as $$
+declare
+  caller uuid := auth.uid(); b public.businesses%rowtype; existing public.orders%rowtype;
+  menu public.menu_items%rowtype; item jsonb; qty integer;
+  priced record; subtotal bigint; total bigint; order_id uuid := gen_random_uuid(); request_digest text;
+  crypto_schema text; rejected public.checkout_pricing_rejections%rowtype; quote jsonb;
+  addr public.customer_addresses%rowtype; spatial_schema text; covered boolean;
+  phone_lat double precision; phone_lon double precision; phone_at timestamptz; phone_distance double precision; kitchen_distance double precision;
+  offer_code text; locked uuid[]; resolution jsonb; code_error jsonb; discount bigint; offer jsonb; change_reason text; previous_reason text; retry_after integer;
+begin
+  if caller is null or p_idempotency_key is null then raise exception 'authentication and idempotency key required' using errcode='22023'; end if;
+  perform customer_lifecycle_private.require_active_session(caller);
+  if p_offer_code is not null and char_length(p_offer_code) > 64 then raise exception 'invalid offer code' using errcode='22023'; end if;
+  offer_code := nullif(upper(btrim(p_offer_code)), '');
+  perform customer_lifecycle_private.lock_account(caller);
+  select * into b from public.businesses where slug=p_business_slug for share;
+  if not found then raise exception 'business unavailable' using errcode='22023'; end if;
+  -- Read-only gate: left/pending relationships refuse checkout. A completed leave must
+  -- retain its left marker; replays and pricing rejections must never enroll a customer.
+  if exists(select 1 from public.customer_businesses where customer_id=caller and business_id=b.id and state='left') then
+    raise exception 'join this business before checkout' using errcode='PT403', detail='BUSINESS_JOIN_REQUIRED';
+  end if;
+  if exists(select 1 from public.customer_businesses where customer_id=caller and business_id=b.id and state='leave_pending') then
+    raise exception 'business lifecycle pending' using errcode='PT409', detail='BUSINESS_LIFECYCLE_PENDING';
+  end if;
+  select n.nspname into strict crypto_schema from pg_catalog.pg_extension e
+    join pg_catalog.pg_namespace n on n.oid=e.extnamespace where e.extname='pgcrypto';
+  -- The digest covers address_id/address_version inside p_delivery and the offer code. The code key is added only
+  -- when a code is sent, so a request without one hashes exactly as it did before offers.
+  execute format('select pg_catalog.encode(%I.digest($1, ''sha256''), ''hex'')', crypto_schema)
+    into request_digest using (jsonb_build_object('business',p_business_slug,'items',p_items,'delivery',p_delivery,'location',p_location,'accepted_pricing',p_accepted_pricing)
+      || case when offer_code is null then '{}'::jsonb else jsonb_build_object('offer_code',offer_code) end)::text;
+  -- Serialize even simultaneous first attempts before checking the unique key.
+  perform pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(caller::text || ':' || b.id::text || ':' || p_idempotency_key::text, 0));
+  -- Replays come first: a retry returns the original order even if the saved
+  -- address was edited or deleted afterwards, and even if its offer has since ended or been used up.
+  select * into existing from public.orders where customer_id=caller and business_id=b.id and idempotency_key=p_idempotency_key;
+  if found then
+    if existing.request_hash <> request_digest then raise exception 'idempotency key reused with different request' using errcode='22023'; end if;
+    return jsonb_build_object('outcome','placed','id',existing.id,'order_number',existing.order_number,'business_id',existing.business_id,'status',existing.status,'version',existing.version,'subtotal_paise',existing.subtotal_paise,'delivery_fee_paise',existing.delivery_fee_paise,'discount_paise',existing.discount_paise,
+      'offer',case when existing.offer_id is null then null else jsonb_build_object('id',existing.offer_id,'name',existing.offer_name,'code',existing.offer_code,'kind',existing.offer_kind) end,
+      'total_paise',existing.total_paise,'created_at',existing.created_at);
+  end if;
+  select * into rejected from public.checkout_pricing_rejections where customer_id=caller and business_id=b.id and idempotency_key=p_idempotency_key;
+  if found then
+    if rejected.request_hash <> request_digest then raise exception 'idempotency key reused with different request' using errcode='22023'; end if;
+    if rejected.offer_reason is not null then
+      return jsonb_build_object('outcome','offer_changed','reason',rejected.offer_reason,'pricing',rejected.pricing)
+        || case when rejected.offer_retry_after is null then '{}'::jsonb else jsonb_build_object('retry_after_seconds',rejected.offer_retry_after) end;
+    end if;
+    return jsonb_build_object('outcome','pricing_changed','pricing',rejected.pricing);
+  end if;
+  if not b.accepting_orders then
+    -- PT409: PostgREST answers HTTP 409 rather than a server error.
+    raise exception 'restaurant is not accepting orders' using errcode='PT409';
+  end if;
+  if jsonb_typeof(p_delivery) is distinct from 'object' or
+     coalesce(length(trim(p_delivery->>'name')),0) not between 1 and 120 or
+     (coalesce(char_length(p_delivery->>'phone'),0) not between 1 and 40 or coalesce(p_delivery->>'phone', '') !~ '^[[:space:]]*\+?[0-9[:space:]().-]+$' or coalesce(pg_catalog.regexp_replace(p_delivery->>'phone', '[[:space:]().-]', '', 'g'), '') !~ '^(\+91|91|0)?[6-9][0-9]{9}$') or
+     not (p_delivery ? 'address_id') or p_delivery ? 'address_line' or
+     coalesce(p_delivery->>'address_id','') !~ '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$' or
+     coalesce(p_delivery->>'address_version','') !~ '^[1-9][0-9]{0,8}$' then
+    raise exception 'invalid delivery details' using errcode='22023';
+  end if;
+  -- Offer locks come after the checkout key and before every address/menu/order row (see the lock order above).
+  locked := offers_private.lock_offers(b.id, caller, offer_code);
+  -- Ownership is explicit: this function bypasses RLS. Lock the row so the
+  -- snapshot below is exactly the version the customer reviewed.
+  select * into addr from public.customer_addresses
+    where id=(p_delivery->>'address_id')::uuid and customer_id=caller for share;
+  if not found or addr.version <> (p_delivery->>'address_version')::integer then
+    -- PT412: HTTP 412, the reviewed address is gone or changed; reload it.
+    raise exception 'saved address changed' using errcode='PT412';
+  end if;
+  if not b.ordering_enabled or b.service_area is null or b.service_area_verified_at is null
+     or nullif(trim(b.service_area_source), '') is null or nullif(trim(b.service_area_version), '') is null then
+    raise exception 'delivery unavailable' using errcode='22023';
+  end if;
+  select n.nspname into strict spatial_schema from pg_catalog.pg_extension e
+    join pg_catalog.pg_namespace n on n.oid=e.extnamespace where e.extname='postgis';
+  execute format('select %1$I.st_covers($1::%1$I.geography, %1$I.st_setsrid(%1$I.st_makepoint($2,$3),4326)::%1$I.geography)', spatial_schema)
+    into covered using b.service_area, addr.longitude, addr.latitude;
+  if not coalesce(covered,false) then raise exception 'delivery unavailable' using errcode='22023'; end if;
+  -- Kitchen-to-pin distance for the owners' queue card; unknown when no kitchen point is set.
+  if b.kitchen_location is not null then
+    execute format('select %1$I.st_distance($1::%1$I.geography, %1$I.st_setsrid(%1$I.st_makepoint($2,$3),4326)::%1$I.geography)', spatial_schema)
+      into kitchen_distance using b.kitchen_location, addr.longitude, addr.latitude;
+  end if;
+  -- The phone fix never blocks an order: anything missing, malformed, coarser
+  -- than 150 m, old or in the future just leaves the distance unknown. It is
+  -- the customer's own claim, so owners treat it as a hint, never as proof.
+  begin
+    if jsonb_typeof(p_location) = 'object' then
+      phone_lat := (p_location->>'latitude')::double precision;
+      phone_lon := (p_location->>'longitude')::double precision;
+      phone_at := (p_location->>'captured_at')::timestamptz;
+      if phone_lat between -90 and 90 and phone_lon between -180 and 180
+         and (p_location->>'accuracy')::double precision between 0 and 150
+         and phone_at between clock_timestamp() - interval '10 minutes' and clock_timestamp() + interval '30 seconds' then
+        execute format('select %1$I.st_distance(%1$I.st_setsrid(%1$I.st_makepoint($1,$2),4326)::%1$I.geography, %1$I.st_setsrid(%1$I.st_makepoint($3,$4),4326)::%1$I.geography)', spatial_schema)
+          into phone_distance using phone_lon, phone_lat, addr.longitude, addr.latitude;
+      end if;
+    end if;
+  exception when others then phone_distance := null;
+  end;
+  select * into priced from offers_private.price_items(b.id, p_items, true);
+  subtotal := priced.subtotal;
+  resolution := offers_private.resolve(b.id, caller, offer_code, subtotal, b.delivery_fee_paise, locked);
+  if resolution->'error' <> 'null'::jsonb then
+    -- The code no longer applies. Never drop it silently: refuse with the reason and the cart priced without it,
+    -- which is exactly what a retry without the code will compute. (resolve returned, so its attempt log commits.)
+    code_error := resolution->'error';
+    resolution := offers_private.resolve(b.id, caller, null, subtotal, b.delivery_fee_paise, null);
+  end if;
+  discount := (resolution->>'discount_paise')::bigint;
+  offer := resolution->'offer';
+  total := subtotal + b.delivery_fee_paise - discount;
+  quote := offers_private.build_quote(b.delivery_fee_paise, b.min_order_paise, subtotal, priced.lines, resolution);
+  if total > 2147483647 then raise exception 'invalid order total' using errcode='22023'; end if;
+  if code_error is not null or p_accepted_pricing is distinct from quote then
+    -- A changed quote creates no order. Replaying its key remains a rejection,
+    -- even if menu prices later return to the previously accepted values.
+    change_reason := code_error->>'reason';
+    if change_reason is null and jsonb_typeof(p_accepted_pricing->'offer') = 'object'
+       and (jsonb_typeof(offer) is distinct from 'object' or offer->>'id' is distinct from p_accepted_pricing->'offer'->>'id') then
+      -- The quoted offer is gone: say why when it still exists, otherwise that it changed. The id is client data,
+      -- so a malformed one is simply "changed" (never a cast error).
+      if p_accepted_pricing->'offer'->>'id' ~ '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$' then
+        select e.reason into previous_reason from public.offers o
+          cross join lateral offers_private.evaluate(o, caller, subtotal, b.delivery_fee_paise, clock_timestamp()) e
+          where o.id = (p_accepted_pricing->'offer'->>'id')::uuid and o.business_id = b.id;
+      end if;
+      change_reason := coalesce(previous_reason, 'changed');
+    end if;
+    if change_reason = 'rate_limited' then retry_after := (code_error->>'retry_after_seconds')::integer; end if;
+    insert into public.checkout_pricing_rejections(customer_id,business_id,idempotency_key,request_hash,pricing,offer_reason,offer_retry_after)
+      values(caller,b.id,p_idempotency_key,request_digest,quote,change_reason,retry_after);
+    if change_reason is not null then
+      return jsonb_build_object('outcome','offer_changed','reason',change_reason,'pricing',quote)
+        || case when retry_after is null then '{}'::jsonb else jsonb_build_object('retry_after_seconds',retry_after) end;
+    end if;
+    return jsonb_build_object('outcome','pricing_changed','pricing',quote);
+  end if;
+  if subtotal < b.min_order_paise or total > 2147483647 then raise exception 'invalid order total' using errcode='22023'; end if;
+  -- Enroll only when creating a new order, after all normal-return replay/rejection paths.
+  -- Still under the account lock; failure of the order transaction rolls this back too.
+  insert into public.customer_businesses(customer_id,business_id) values(caller,b.id) on conflict do nothing;
+  insert into public.orders(id,business_id,customer_id,customer_name,customer_phone,delivery_address_line,latitude,longitude,
+    address_label,address_custom_label,address_house,address_street_area,address_landmark,address_location_source,
+    saved_address_id,saved_address_version,placed_from_distance_m,kitchen_distance_m,subtotal_paise,delivery_fee_paise,discount_paise,total_paise,
+    offer_id,offer_name,offer_code,offer_kind,idempotency_key,request_hash,created_at)
+  values(order_id,b.id,caller,trim(p_delivery->>'name'),'+91' || pg_catalog.right(pg_catalog.regexp_replace(p_delivery->>'phone', '[[:space:]().-]', '', 'g'), 10),
+    concat_ws(', ',addr.house,addr.street_area,addr.landmark),addr.latitude,addr.longitude,
+    addr.label,addr.custom_label,addr.house,addr.street_area,addr.landmark,addr.location_source,
+    addr.id,addr.version,round(phone_distance)::integer,round(kitchen_distance)::integer,subtotal::integer,b.delivery_fee_paise,discount::integer,total::integer,
+    (offer->>'id')::uuid,offer->>'name',offer->>'code',offer->>'kind',p_idempotency_key,request_digest,pg_catalog.clock_timestamp())
+  returning * into existing;
+  if jsonb_typeof(offer) = 'object' then
+    insert into public.offer_redemptions(offer_id,order_id,customer_id,business_id) values(existing.offer_id,existing.id,caller,b.id);
+  end if;
+  for item in select value from jsonb_array_elements(p_items) loop
+    select * into strict menu from public.menu_items where id=(item->>'menu_item_id')::uuid;
+    qty := (item->>'quantity')::integer;
+    insert into public.order_items(order_id,menu_item_id,name,unit_price_paise,quantity,line_total_paise,diet)
+      values(order_id,menu.id,menu.name,menu.price_paise,qty,menu.price_paise::bigint*qty,menu.diet);
+  end loop;
+  insert into public.order_status_history(order_id,status,changed_by) values(order_id,'placed',caller);
+  return jsonb_build_object('outcome','placed','id',existing.id,'order_number',existing.order_number,'business_id',existing.business_id,'status',existing.status,'version',existing.version,'subtotal_paise',existing.subtotal_paise,'delivery_fee_paise',existing.delivery_fee_paise,'discount_paise',existing.discount_paise,
+    'offer',case when existing.offer_id is null then null else jsonb_build_object('id',existing.offer_id,'name',existing.offer_name,'code',existing.offer_code,'kind',existing.offer_kind) end,
+    'total_paise',existing.total_paise,'created_at',existing.created_at);
+end $$;
+
+-- One rolling-window cutoff per account and restaurant. Retain the order, status and accounting history on reset.
+create table offers_private.order_budget_resets (
+  customer_id uuid not null references auth.users(id) on delete cascade,
+  business_id uuid not null references public.businesses(id) on delete cascade,
+  reset_at timestamptz not null,
+  primary key (customer_id, business_id)
+);
+alter table offers_private.order_budget_resets enable row level security;
+revoke all on table offers_private.order_budget_resets from public, anon, authenticated, service_role;
+
+create function offers_private.order_budget_count(p_customer_id uuid, p_business_id uuid, p_now timestamptz)
+returns bigint language sql stable set search_path = '' as $$
+  select count(*) from public.orders o
+  where o.customer_id = p_customer_id and o.business_id = p_business_id
+    and o.created_at > greatest(p_now - interval '1 hour', (
+      select r.reset_at from offers_private.order_budget_resets r
+      where r.customer_id = p_customer_id and r.business_id = p_business_id
+    ))
+$$;
+revoke all on function offers_private.order_budget_count(uuid, uuid, timestamptz) from public, anon, authenticated, service_role;
+
+-- The existing BEFORE INSERT trigger still runs before order-number allocation.
+create or replace function offers_private.enforce_order_budget() returns trigger
+language plpgsql security definer set search_path = '' as $$
+begin
+  perform customer_lifecycle_private.lock_account(new.customer_id);
+  if offers_private.order_budget_count(new.customer_id, new.business_id, pg_catalog.clock_timestamp()) >= 20 then
+    raise exception 'order submission limit reached' using errcode = 'PT429', detail = 'ORDER_RATE_LIMITED';
+  end if;
+  return new;
+end $$;
+
+create function public.manage_order_budget(p_business_slug text, p_customer_id uuid, p_reset boolean default false)
+returns jsonb language plpgsql security definer set search_path = '' as $$
+declare business uuid; checked_at timestamptz; reset_time timestamptz; used_slots bigint;
+begin
+  if p_reset then
+    -- Serialize against checkout before taking any business or cutoff lock.
+    perform customer_lifecycle_private.lock_account(p_customer_id);
+  end if;
+  select id into business from public.businesses where slug = p_business_slug for key share;
+  if not found then raise exception 'business unavailable' using errcode = '22023'; end if;
+
+  checked_at := pg_catalog.clock_timestamp();
+  if p_reset then
+    insert into offers_private.order_budget_resets(customer_id, business_id, reset_at)
+      values (p_customer_id, business, checked_at)
+    on conflict (customer_id, business_id) do update set reset_at = excluded.reset_at;
+  end if;
+  select (select r.reset_at from offers_private.order_budget_resets r
+            where r.customer_id = p_customer_id and r.business_id = business),
+         offers_private.order_budget_count(p_customer_id, business, checked_at)
+    into reset_time, used_slots;
+  return jsonb_build_object('used', used_slots, 'limit', 20, 'reset_at', reset_time);
+end $$;
+revoke all on function public.manage_order_budget(text, uuid, boolean) from public, anon, authenticated, service_role;
+grant execute on function public.manage_order_budget(text, uuid, boolean) to service_role;

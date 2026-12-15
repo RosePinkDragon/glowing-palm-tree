@@ -714,7 +714,7 @@ until account deletion; only explicit join replaces its generation.
 
 ## Customer profile (#45, slice 1: database and services)
 
-Added by the forward-only migration `20261126150000_customer_profiles.sql`; the baseline is untouched. `public.profiles` holds one
+Added by the migration `20261126150000_customer_profiles.sql`, now folded into the baseline (#368). `public.profiles` holds one
 `full_name` per Auth account (primary key `user_id`, `ON DELETE CASCADE`), shared by both restaurant apps; phone comes from Auth and orders keep
 their own name/phone snapshots. `full_name` is trimmed, 1 to 120 characters (CHECK), matching `place_order` and the shared TypeScript validator.
 
@@ -785,7 +785,7 @@ Slice C1 added the forward-only migration `20261201143000_owner_membership.sql`.
 
 ## Customer account deletion (#51, slice 1: database and services)
 
-Added by the forward-only migration `20261126210000_account_deletion.sql` (it must sort after every migration on `main`, including `20261126200000_opening_hours.sql`). Database and services only: no screens, no web page (slice 2); the Edge Function that removes Auth users is described below. Nothing here touches a remote project.
+Added by the migration `20261126210000_account_deletion.sql`, now folded into the baseline (#368) after `20261126200000_opening_hours.sql`, the order they were written in. Database and services only: no screens, no web page (slice 2); the Edge Function that removes Auth users is described below. Nothing here touches a remote project.
 
 **What `public.request_account_deletion()` does** (customers only; invoker wrapper over a private SECURITY DEFINER function, `search_path=''`; one transaction, so it either does everything or nothing). Lock order: users KEY SHARE, sessions SHARE (the active-session check), the account row FOR UPDATE, then each owned restaurant FOR NO KEY UPDATE in id order (the same per-restaurant owner lock #59 reuses), then token, order and other rows. `place_order`, `join_business`, `leave_business`, token registration and `transition_order` take the same account lock, so an order cannot slip in while deletion starts.
 
@@ -798,7 +798,7 @@ Added by the forward-only migration `20261126210000_account_deletion.sql` (it mu
 
 ### Finish account deletions (Edge Function, #51 slice 2a)
 
-Migration `20261126220000_finish_account_deletions.sql` adds two service_role-only RPCs and a private completion table; the function is `supabase/functions/finish-account-deletions` ([notes](../supabase/functions/finish-account-deletions/README.md)). Nothing is deployed or scheduled by the repository.
+Migration `20261126220000_finish_account_deletions.sql` (now folded into the baseline, #368) adds two service_role-only RPCs and a private completion table; the function is `supabase/functions/finish-account-deletions` ([notes](../supabase/functions/finish-account-deletions/README.md)). Nothing is deployed or scheduled by the repository.
 
 1. **Secret.** Generate at least 32 random characters on a trusted machine and store them as a function secret: `supabase secrets set FINISH_ACCOUNT_DELETIONS_SECRET=<value>`. Never put it in chat, GitHub or a frontend variable. Use the exact value in Vault and in the function secret. The function reads it at startup, so redeploy after rotation. A trailing newline changes the value and causes HTTP 401 responses. `SUPABASE_URL` and `SUPABASE_SERVICE_ROLE_KEY` are provided to the function by Supabase. Optional: `FINISH_ACCOUNT_DELETIONS_BATCH` (accounts per page, 1 to 50, default 20).
 2. **Deploy** after the migration is applied: `supabase functions deploy finish-account-deletions` (JWT verification is off in `config.toml`; the handler checks the secret first and answers 401 to anything else, including when the secret is missing or short).
@@ -954,7 +954,7 @@ Added by the forward-only migration `20261215120000_dish_offers.sql`, which **mu
 
 ## Opening hours (#253, slice 1: database and services)
 
-No screens in this slice; one migration (`20261126200000_opening_hours.sql`), services and core helpers.
+No screens in this slice; one migration (`20261126200000_opening_hours.sql`, now folded into the baseline, #368), services and core helpers.
 
 - `businesses.opens_at` and `closes_at` are `time(0)` in India time (Asia/Kolkata), whole minutes, one window per day. Both null means no hours (open all day), which is also what the seed and every fresh restaurant row has until set. The window is `[opens_at, closes_at)`: opening inclusive, closing exclusive. `closes_at = 00:00` means midnight at the end of the day (Kokani Dine Inn is 11:00 to 00:00); `24:00` is never stored (the owner RPC turns it into 00:00; the check rejects it). The check also rejects half a window, an empty window (`opens_at = closes_at`) and a window that crosses midnight into the next day.
 - The migration sets Kokani Dine Inn 11:00 to 00:00 and Ammu Sammu 09:00 to 19:30 only where both columns are null and the row exists; for a fresh project see the SQL in [Supabase and launch data](#supabase-and-launch-data), step 5.
