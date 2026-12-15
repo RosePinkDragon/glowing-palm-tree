@@ -3961,3 +3961,866 @@ begin
 end $$;
 revoke all on function public.manage_order_budget(text, uuid, boolean) from public, anon, authenticated, service_role;
 grant execute on function public.manage_order_budget(text, uuid, boolean) to service_role;
+
+-- Folded from 20261127055724_share_checkout_budget_limit.sql (#368)
+-- Store the checkout limit here so enforcement and the support RPC report the same value.
+create function offers_private.order_budget_limit() returns integer
+language sql immutable set search_path = '' as $$
+  select 20
+$$;
+revoke all on function offers_private.order_budget_limit() from public, anon, authenticated, service_role;
+
+create or replace function offers_private.enforce_order_budget() returns trigger
+language plpgsql security definer set search_path = '' as $$
+begin
+  perform customer_lifecycle_private.lock_account(new.customer_id);
+  if offers_private.order_budget_count(new.customer_id, new.business_id, pg_catalog.clock_timestamp()) >= offers_private.order_budget_limit() then
+    raise exception 'order submission limit reached' using errcode = 'PT429', detail = 'ORDER_RATE_LIMITED';
+  end if;
+  return new;
+end $$;
+
+create or replace function public.manage_order_budget(p_business_slug text, p_customer_id uuid, p_reset boolean default false)
+returns jsonb language plpgsql security definer set search_path = '' as $$
+declare business uuid; checked_at timestamptz; reset_time timestamptz; used_slots bigint;
+begin
+  if p_reset then
+    -- Serialize against checkout before taking any business or cutoff lock.
+    perform customer_lifecycle_private.lock_account(p_customer_id);
+  end if;
+  select id into business from public.businesses where slug = p_business_slug for key share;
+  if not found then raise exception 'business unavailable' using errcode = '22023'; end if;
+
+  checked_at := pg_catalog.clock_timestamp();
+  if p_reset then
+    insert into offers_private.order_budget_resets(customer_id, business_id, reset_at)
+      values (p_customer_id, business, checked_at)
+    on conflict (customer_id, business_id) do update set reset_at = excluded.reset_at;
+  end if;
+  select (select r.reset_at from offers_private.order_budget_resets r
+            where r.customer_id = p_customer_id and r.business_id = business),
+         offers_private.order_budget_count(p_customer_id, business, checked_at)
+    into reset_time, used_slots;
+  return jsonb_build_object('used', used_slots, 'limit', offers_private.order_budget_limit(), 'reset_at', reset_time);
+end $$;
+
+-- Folded from 20261127083848_direct_write_session_guard.sql (#368)
+-- Check direct API writes before row filtering and BEFORE ROW validation, even for zero target rows.
+-- Keep the effective role so trusted SECURITY DEFINER routines and referential actions keep their own checks.
+create function session_rls_private.guard_direct_write() returns trigger
+language plpgsql security invoker set search_path = '' as $$
+begin
+  if current_user = 'authenticated' then
+    perform session_rls_private.require_active_session();
+  end if;
+  return null;
+end $$;
+revoke all on function session_rls_private.guard_direct_write() from public, anon, authenticated, service_role;
+
+create trigger require_active_session before insert or update or delete on public.menu_items
+  for each statement execute function session_rls_private.guard_direct_write();
+create trigger require_active_session before insert or update or delete on public.menu_categories
+  for each statement execute function session_rls_private.guard_direct_write();
+create trigger require_active_session before insert or update on public.offers
+  for each statement execute function session_rls_private.guard_direct_write();
+create trigger require_active_session before insert or update or delete on public.customer_addresses
+  for each statement execute function session_rls_private.guard_direct_write();
+create trigger require_active_session before update on public.customer_notifications
+  for each statement execute function session_rls_private.guard_direct_write();
+create trigger require_active_session before insert or update on public.profiles
+  for each statement execute function session_rls_private.guard_direct_write();
+create trigger require_active_session before insert or update or delete on public.device_tokens
+  for each statement execute function session_rls_private.guard_direct_write();
+
+-- Direct token writes still have no grants. If a grant is added, require the same session
+-- predicate in addition to the existing devices_self ownership and audience checks.
+create policy devices_active_session_insert on public.device_tokens as restrictive for insert to authenticated
+  with check ((select session_rls_private.require_active_session()));
+create policy devices_active_session_update on public.device_tokens as restrictive for update to authenticated
+  using ((select session_rls_private.require_active_session()))
+  with check ((select session_rls_private.require_active_session()));
+create policy devices_active_session_delete on public.device_tokens as restrictive for delete to authenticated
+  using ((select session_rls_private.require_active_session()));
+
+-- Folded from 20261201143000_owner_membership.sql (#368)
+-- Owners add and remove other owners (#59, slice C1: database only; no Edge Function, services or screens).
+--
+-- Owner decisions (1 Dec): the audit keeps only the LAST 4 DIGITS of a phone; the owner name limit is 120 characters; adding
+-- someone whose account is pending deletion is refused; removal revokes owner access for ONE restaurant only (the person's
+-- customer sign-in, their other restaurants and their sessions are untouched).
+--
+-- 1. Name limit 1-120 on business_memberships.display_name AND order_status_actors.actor_name (transition_order copies the
+--    membership name into the snapshot, so a 61-character owner name would otherwise fail every status change).
+-- 2. owner_membership_events: the audit. RLS on, no grants; owners read it only through list_owner_events.
+-- 3. Shared "usable owner" helpers (an admin member whose account is not deletion_pending). remove_owner and complete_add_owner
+--    use them. request_account_deletion is NOT rewritten: its inline predicate is the same definition, and it already takes the
+--    business lock before it re-checks (see "Lock protocol").
+-- 4. list_owners, list_owner_events, remove_owner, prepare_add_owner (authenticated); complete_add_owner (service_role only).
+--    Each is a private SECURITY DEFINER function (search_path '') behind a public SECURITY INVOKER wrapper.
+-- 5. redact_owner_history_names also redacts the audit rows of a deleted account.
+--
+-- Lock protocol (extends docs/RELEASE.md; never reverse it):
+--   remove_owner        users KEY SHARE -> sessions SHARE (require_active_session) -> businesses FOR NO KEY UPDATE -> every admin
+--                       membership of the restaurant FOR UPDATE (user_id order) -> device tokens / outbox rows.
+--   complete_add_owner  users KEY SHARE (actor, then target) -> target accounts row FOR SHARE -> businesses FOR NO KEY UPDATE ->
+--                       memberships FOR UPDATE. The accounts SHARE lock conflicts with request_account_deletion's FOR UPDATE, so a
+--                       target cannot become pending between the check and the commit of the new membership.
+--   request_account_deletion (unchanged) takes accounts FOR UPDATE -> businesses FOR NO KEY UPDATE -> memberships, then flips the
+--   state and deletes the memberships in one transaction. An owner is therefore never pending while still holding a membership
+--   that another owner action can see once it holds the business lock, and the business lock serializes every owner change.
+--
+-- Error codes (SQLSTATE / detail; no names, numbers or ids in any message):
+--   42501 OWNER_ACCESS_REQUIRED  not an active owner of that restaurant (also an unknown slug), or no longer one under the lock
+--   42501 INVALID_SESSION        from require_active_session
+--   22023 INVALID_TARGET | INVALID_PHONE | INVALID_DISPLAY_NAME | INVALID_REQUEST
+--   PT409 CANNOT_REMOVE_SELF | LAST_USABLE_OWNER | ALREADY_OWNER | TARGET_PENDING_DELETION
+--   PT404 TARGET_NOT_OWNER (remove) | TARGET_NOT_FOUND (complete_add_owner: no such Auth user)
+--   PT429 RATE_LIMITED (prepare_add_owner)
+
+-- 1. Name limit ---------------------------------------------------------------------------------------------------------------
+alter table public.business_memberships drop constraint membership_display_name_valid;
+alter table public.business_memberships add constraint membership_display_name_valid check (
+  display_name = btrim(display_name) and char_length(display_name) between 1 and 120
+  and display_name !~ '[[:cntrl:] ­ -​‎‏ -  ⁠⁦-⁩　﻿]');
+alter table public.order_status_actors drop constraint order_status_actor_name_valid;
+alter table public.order_status_actors add constraint order_status_actor_name_valid check (
+  actor_name = btrim(actor_name) and char_length(actor_name) between 1 and 120
+  and actor_name !~ '[[:cntrl:] ­ -​‎‏ -  ⁠⁦-⁩　﻿]');
+
+-- Identical to the baseline function except the two messages (the limit is in the constraint, which maps by name).
+create or replace function owner_settings_private.set_display_name(p_business_slug text, p_display_name text)
+returns jsonb language plpgsql security definer set search_path = '' as $$
+declare caller uuid := auth.uid(); session uuid; business uuid; member public.business_memberships%rowtype; failed_constraint text;
+begin
+  if caller is null then raise exception 'authentication required' using errcode='42501'; end if;
+  begin session := (auth.jwt()->>'session_id')::uuid;
+  exception when invalid_text_representation then raise exception 'invalid session' using errcode='42501'; end;
+  if session is null then raise exception 'invalid session' using errcode='42501'; end if;
+  perform 1 from auth.sessions where id=session and user_id=caller
+    and (not_after is null or not_after > clock_timestamp()) for share;
+  if not found then raise exception 'invalid session' using errcode='42501'; end if;
+  select id into business from public.businesses where slug=p_business_slug;
+  -- This lock also serializes the rename with transition_order's FOR SHARE snapshot read.
+  select * into member from public.business_memberships
+    where business_id=business and user_id=caller and role='admin' for update;
+  if not found then raise exception 'owner access unavailable' using errcode='42501'; end if;
+  if p_display_name is null then
+    raise exception 'Enter a trimmed owner name of 1 to 120 characters without control or invisible characters.' using errcode='22023', detail='displayName';
+  end if;
+  begin
+    update public.business_memberships set display_name=p_display_name
+      where business_id=business and user_id=caller and role='admin' returning * into member;
+  exception when check_violation then
+    get stacked diagnostics failed_constraint = constraint_name;
+    if failed_constraint <> 'membership_display_name_valid' then raise; end if;
+    raise exception 'Enter a trimmed owner name of 1 to 120 characters without control or invisible characters.' using errcode='22023', detail='displayName';
+  end;
+  return jsonb_build_object('business_id',member.business_id,'user_id',member.user_id,'display_name',member.display_name);
+end $$;
+
+-- 2. The audit ----------------------------------------------------------------------------------------------------------------
+-- One row per owner added or removed. Only the last four digits of the phone are ever stored. actor_id and target_id are cleared
+-- (and the names replaced by "Former owner") when the account is deleted, by redact_owner_history_names; the foreign keys' SET NULL
+-- is only a backstop for a direct Auth deletion. Never in Realtime. Owners read it through list_owner_events only.
+create table public.owner_membership_events (
+  id bigint generated always as identity primary key,
+  business_id uuid not null references public.businesses(id) on delete cascade,
+  action text not null check (action in ('added','removed')),
+  actor_id uuid references auth.users(id) on delete set null,
+  actor_name text not null constraint owner_event_actor_name_valid check (
+    actor_name = btrim(actor_name) and char_length(actor_name) between 1 and 120
+    and actor_name !~ '[[:cntrl:] ­ -​‎‏ -  ⁠⁦-⁩　﻿]'),
+  target_id uuid references auth.users(id) on delete set null,
+  target_name text not null constraint owner_event_target_name_valid check (
+    target_name = btrim(target_name) and char_length(target_name) between 1 and 120
+    and target_name !~ '[[:cntrl:] ­ -​‎‏ -  ⁠⁦-⁩　﻿]'),
+  target_phone_last4 char(4) check (target_phone_last4 ~ '^[0-9]{4}$'),
+  created_at timestamptz not null default clock_timestamp()
+);
+create index owner_membership_events_business on public.owner_membership_events(business_id, created_at desc, id desc);
+create index owner_membership_events_actor on public.owner_membership_events(actor_id) where actor_id is not null;
+create index owner_membership_events_target on public.owner_membership_events(target_id) where target_id is not null;
+alter table public.owner_membership_events enable row level security;
+revoke all on public.owner_membership_events from public, anon, authenticated, service_role;
+
+-- 3. Private schema, add-owner rate limit, shared helpers ----------------------------------------------------------------------
+create schema owner_membership_private;
+revoke all on schema owner_membership_private from public, anon, authenticated, service_role;
+grant usage on schema owner_membership_private to authenticated, service_role;
+
+-- Admitted prepare_add_owner calls (no phone, no name). Developers only: RLS on, no policy, no grant.
+create table owner_membership_private.add_attempts (
+  id bigint generated always as identity primary key,
+  actor_id uuid not null references auth.users(id) on delete cascade,
+  business_id uuid not null references public.businesses(id) on delete cascade,
+  created_at timestamptz not null default clock_timestamp()
+);
+create index owner_membership_add_attempts_actor on owner_membership_private.add_attempts(actor_id, created_at desc);
+create index owner_membership_add_attempts_business on owner_membership_private.add_attempts(business_id, created_at desc);
+alter table owner_membership_private.add_attempts enable row level security;
+revoke all on owner_membership_private.add_attempts from public, anon, authenticated, service_role;
+
+-- A usable owner is an admin member whose account is not pending deletion. Reads only; callers hold the business lock.
+create function owner_membership_private.is_usable_owner(p_business uuid, p_user uuid) returns boolean
+language sql stable security definer set search_path = '' as $$
+  select exists (select 1 from public.business_memberships m
+    where m.business_id = p_business and m.user_id = p_user and m.role = 'admin'
+      and not exists (select 1 from customer_lifecycle_private.accounts a where a.customer_id = m.user_id and a.state = 'deletion_pending'))
+$$;
+create function owner_membership_private.has_other_usable_owner(p_business uuid, p_excluding uuid) returns boolean
+language sql stable security definer set search_path = '' as $$
+  select exists (select 1 from public.business_memberships m
+    where m.business_id = p_business and m.role = 'admin' and m.user_id is distinct from p_excluding
+      and owner_membership_private.is_usable_owner(p_business, m.user_id))
+$$;
+-- Last four digits of an Auth phone (stored without the plus). Null when there is no phone.
+create function owner_membership_private.phone_last4(p_user uuid) returns text
+language sql stable security definer set search_path = '' as $$
+  select case when length(s.d) >= 4 then right(s.d, 4) end
+  from (select regexp_replace(coalesce(u.phone, ''), '[^0-9]', '', 'g') d from auth.users u where u.id = p_user) s
+$$;
+revoke all on function owner_membership_private.is_usable_owner(uuid, uuid), owner_membership_private.has_other_usable_owner(uuid, uuid),
+  owner_membership_private.phone_last4(uuid) from public, anon, authenticated, service_role;
+
+-- 4a. list_owners ----------------------------------------------------------------------------------------------------------------
+create function owner_membership_private.list_owners(p_business_slug text)
+returns table (user_id uuid, display_name text, phone_last4 text, is_self boolean, added_at timestamptz)
+language plpgsql stable security definer set search_path = '' as $$
+declare caller uuid := auth.uid(); business uuid;
+begin
+  if caller is null then raise exception 'owner access required' using errcode = '42501', detail = 'OWNER_ACCESS_REQUIRED'; end if;
+  perform session_rls_private.require_active_session();
+  select b.id into business from public.businesses b join public.business_memberships c
+    on c.business_id = b.id and c.user_id = caller and c.role = 'admin' where b.slug = p_business_slug;
+  if business is null then raise exception 'owner access required' using errcode = '42501', detail = 'OWNER_ACCESS_REQUIRED'; end if;
+  return query select m.user_id, m.display_name, owner_membership_private.phone_last4(m.user_id), m.user_id = caller, m.created_at
+    from public.business_memberships m where m.business_id = business and m.role = 'admin' order by m.created_at, m.user_id;
+end $$;
+create function public.list_owners(p_business_slug text)
+returns table (user_id uuid, display_name text, phone_last4 text, is_self boolean, added_at timestamptz)
+language sql stable security invoker set search_path = '' as $$ select * from owner_membership_private.list_owners(p_business_slug) $$;
+
+-- 4b. list_owner_events (newest first; the limit is clamped to 1..100) -----------------------------------------------------------
+create function owner_membership_private.list_owner_events(p_business_slug text, p_limit integer)
+returns table (id bigint, action text, actor_name text, target_name text, target_phone_last4 text, created_at timestamptz)
+language plpgsql stable security definer set search_path = '' as $$
+declare caller uuid := auth.uid(); business uuid;
+begin
+  if caller is null then raise exception 'owner access required' using errcode = '42501', detail = 'OWNER_ACCESS_REQUIRED'; end if;
+  perform session_rls_private.require_active_session();
+  select b.id into business from public.businesses b join public.business_memberships c
+    on c.business_id = b.id and c.user_id = caller and c.role = 'admin' where b.slug = p_business_slug;
+  if business is null then raise exception 'owner access required' using errcode = '42501', detail = 'OWNER_ACCESS_REQUIRED'; end if;
+  return query select e.id, e.action, e.actor_name, e.target_name, e.target_phone_last4::text, e.created_at
+    from public.owner_membership_events e where e.business_id = business
+    order by e.created_at desc, e.id desc limit least(greatest(coalesce(p_limit, 50), 1), 100);
+end $$;
+create function public.list_owner_events(p_business_slug text, p_limit integer default 50)
+returns table (id bigint, action text, actor_name text, target_name text, target_phone_last4 text, created_at timestamptz)
+language sql stable security invoker set search_path = '' as $$ select * from owner_membership_private.list_owner_events(p_business_slug, p_limit) $$;
+
+-- 4c. remove_owner ---------------------------------------------------------------------------------------------------------------
+create function owner_membership_private.remove_owner(p_business_slug text, p_user_id uuid) returns jsonb
+language plpgsql security definer set search_path = '' as $$
+declare caller uuid := auth.uid(); business uuid; caller_name text; target public.business_memberships%rowtype; last4 text; removed_at timestamptz;
+begin
+  -- users KEY SHARE and sessions SHARE first (INVALID_SESSION for a missing, expired or foreign session).
+  perform customer_lifecycle_private.require_active_session(caller);
+  -- Cheap unlocked screen so a customer or another restaurant's owner never takes the business lock.
+  select b.id into business from public.businesses b join public.business_memberships c
+    on c.business_id = b.id and c.user_id = caller and c.role = 'admin' where b.slug = p_business_slug;
+  if business is null then raise exception 'owner access required' using errcode = '42501', detail = 'OWNER_ACCESS_REQUIRED'; end if;
+  if p_user_id is null then raise exception 'target required' using errcode = '22023', detail = 'INVALID_TARGET'; end if;
+  if p_user_id = caller then raise exception 'cannot remove yourself' using errcode = 'PT409', detail = 'CANNOT_REMOVE_SELF'; end if;
+
+  perform 1 from public.businesses where id = business for no key update;
+  perform 1 from public.business_memberships where business_id = business and role = 'admin' order by user_id for update;
+  -- Everything below is judged under the locks: the caller may have been removed, or have deleted their account, while we waited.
+  -- The caller needs only a membership here; the "leaves a usable owner" rule below is what protects the restaurant.
+  select m.display_name into caller_name from public.business_memberships m
+    where m.business_id = business and m.user_id = caller and m.role = 'admin';
+  if caller_name is null then raise exception 'owner access required' using errcode = '42501', detail = 'OWNER_ACCESS_REQUIRED'; end if;
+  select * into target from public.business_memberships m where m.business_id = business and m.user_id = p_user_id and m.role = 'admin';
+  if not found then raise exception 'not an owner of this restaurant' using errcode = 'PT404', detail = 'TARGET_NOT_OWNER'; end if;
+  if not owner_membership_private.has_other_usable_owner(business, p_user_id) then
+    raise exception 'at least one other owner is required' using errcode = 'PT409', detail = 'LAST_USABLE_OWNER';
+  end if;
+
+  -- Revoke owner push for THIS restaurant only (same order as clear_account_active_data): lock tokens by id, keep completed push
+  -- audit rows with the token reference removed, drop unsent jobs, drop the admin tokens. Customer tokens are not touched.
+  perform d.id from public.device_tokens d where d.user_id = p_user_id and d.business_id = business and d.audience = 'admin' order by d.id for update;
+  update public.notification_outbox q set device_token_id = null from public.device_tokens d
+    where q.device_token_id = d.id and q.completed_at is not null
+      and d.user_id = p_user_id and d.business_id = business and d.audience = 'admin';
+  delete from public.notification_outbox q using public.device_tokens d
+    where q.device_token_id = d.id and q.completed_at is null
+      and d.user_id = p_user_id and d.business_id = business and d.audience = 'admin';
+  delete from public.device_tokens where user_id = p_user_id and business_id = business and audience = 'admin';
+
+  -- order_status_actors keeps the names already recorded on past order steps (only account deletion redacts them).
+  last4 := owner_membership_private.phone_last4(p_user_id);
+  delete from public.business_memberships where business_id = business and user_id = p_user_id and role = 'admin';
+  insert into public.owner_membership_events(business_id, action, actor_id, actor_name, target_id, target_name, target_phone_last4)
+    values (business, 'removed', caller, caller_name, p_user_id, target.display_name, last4) returning created_at into removed_at;
+  return jsonb_build_object('business_id', business, 'user_id', p_user_id, 'removed', true, 'removed_at', removed_at);
+end $$;
+create function public.remove_owner(p_business_slug text, p_user_id uuid) returns jsonb
+language sql security invoker set search_path = '' as $$ select owner_membership_private.remove_owner(p_business_slug, p_user_id) $$;
+
+-- 4d. prepare_add_owner: the caller-side precheck the add-owner Edge Function runs BEFORE it creates any Auth user -------------------
+-- Accepts a 10-digit Indian mobile (6-9 first), optionally with 0, 91 or +91 and spaces or dashes; returns it as +91XXXXXXXXXX.
+-- Limits (admitted calls): 10 per owner and 30 per restaurant in the last hour. Refused calls are not counted (they roll back).
+create function owner_membership_private.prepare_add_owner(p_business_slug text, p_phone text) returns jsonb
+language plpgsql security definer set search_path = '' as $$
+declare caller uuid := auth.uid(); business uuid; digits text; normalised text;
+begin
+  perform customer_lifecycle_private.require_active_session(caller);
+  select b.id into business from public.businesses b join public.business_memberships c
+    on c.business_id = b.id and c.user_id = caller and c.role = 'admin' where b.slug = p_business_slug;
+  if business is null or not owner_membership_private.is_usable_owner(business, caller) then
+    raise exception 'owner access required' using errcode = '42501', detail = 'OWNER_ACCESS_REQUIRED';
+  end if;
+  if p_phone is null or char_length(p_phone) > 32 then raise exception 'invalid phone' using errcode = '22023', detail = 'INVALID_PHONE'; end if;
+  digits := regexp_replace(p_phone, '[ ()-]', '', 'g');
+  if digits !~ '^(\+?91|0)?[6-9][0-9]{9}$' then raise exception 'invalid phone' using errcode = '22023', detail = 'INVALID_PHONE'; end if;
+  normalised := '+91' || right(digits, 10);
+  if exists (select 1 from public.business_memberships m join auth.users u on u.id = m.user_id
+      where m.business_id = business and m.role = 'admin' and u.phone is not null and ltrim(u.phone, '+') = substr(normalised, 2)) then
+    raise exception 'already an owner' using errcode = 'PT409', detail = 'ALREADY_OWNER';
+  end if;
+  -- Serialize the limit per owner and per restaurant (advisory locks are taken after every row lock this function takes).
+  perform pg_advisory_xact_lock(hashtextextended('owner-add:actor:' || caller::text, 0));
+  perform pg_advisory_xact_lock(hashtextextended('owner-add:business:' || business::text, 0));
+  delete from owner_membership_private.add_attempts where created_at < clock_timestamp() - interval '1 day';
+  if (select count(*) from owner_membership_private.add_attempts a where a.actor_id = caller and a.created_at > clock_timestamp() - interval '1 hour') >= 10
+     or (select count(*) from owner_membership_private.add_attempts a where a.business_id = business and a.created_at > clock_timestamp() - interval '1 hour') >= 30 then
+    raise exception 'too many owner additions' using errcode = 'PT429', detail = 'RATE_LIMITED';
+  end if;
+  insert into owner_membership_private.add_attempts(actor_id, business_id) values (caller, business);
+  return jsonb_build_object('business_id', business, 'actor_id', caller, 'phone', normalised);
+end $$;
+create function public.prepare_add_owner(p_business_slug text, p_phone text) returns jsonb
+language sql security invoker set search_path = '' as $$ select owner_membership_private.prepare_add_owner(p_business_slug, p_phone) $$;
+
+-- 4e. complete_add_owner: trusted server code only, after the Edge Function created or found the Auth user ------------------------
+-- The actor id comes from the Edge Function's verified JWT, never from request JSON. Idempotent: an existing owner is left exactly as
+-- they are (name included) and no second audit row is written. The name is stored on the membership; profiles are never touched.
+create function owner_membership_private.complete_add_owner(p_business_slug text, p_actor_id uuid, p_user_id uuid, p_display_name text)
+returns jsonb language plpgsql security definer set search_path = '' as $$
+declare business uuid; actor_label text; account_state text; failed_constraint text; inserted boolean; last4 text;
+begin
+  if p_business_slug is null or p_actor_id is null or p_user_id is null then
+    raise exception 'invalid request' using errcode = '22023', detail = 'INVALID_REQUEST';
+  end if;
+  perform 1 from auth.users where id = p_actor_id for key share;
+  if not found then raise exception 'owner access required' using errcode = '42501', detail = 'OWNER_ACCESS_REQUIRED'; end if;
+  perform 1 from auth.users where id = p_user_id for key share;
+  if not found then raise exception 'no such account' using errcode = 'PT404', detail = 'TARGET_NOT_FOUND'; end if;
+  if p_actor_id <> p_user_id then
+    insert into customer_lifecycle_private.accounts(customer_id) values (p_user_id) on conflict do nothing;
+    select state into account_state from customer_lifecycle_private.accounts where customer_id = p_user_id for share;
+    if account_state = 'deletion_pending' then
+      raise exception 'account is being deleted' using errcode = 'PT409', detail = 'TARGET_PENDING_DELETION';
+    end if;
+  end if;
+
+  select b.id into business from public.businesses b where b.slug = p_business_slug;
+  if business is null then raise exception 'owner access required' using errcode = '42501', detail = 'OWNER_ACCESS_REQUIRED'; end if;
+  perform 1 from public.businesses where id = business for no key update;
+  perform 1 from public.business_memberships where business_id = business and role = 'admin' order by user_id for update;
+  -- Re-check the actor under the locks: removed, or pending deletion, since the caller-side precheck.
+  select m.display_name into actor_label from public.business_memberships m where m.business_id = business and m.user_id = p_actor_id and m.role = 'admin';
+  if actor_label is null or not owner_membership_private.is_usable_owner(business, p_actor_id) then
+    raise exception 'owner access required' using errcode = '42501', detail = 'OWNER_ACCESS_REQUIRED';
+  end if;
+  if p_display_name is null then raise exception 'invalid name' using errcode = '22023', detail = 'INVALID_DISPLAY_NAME'; end if;
+
+  begin
+    insert into public.business_memberships(business_id, user_id, role, display_name) values (business, p_user_id, 'admin', p_display_name)
+      on conflict (business_id, user_id) do nothing returning true into inserted;
+  exception when check_violation then
+    get stacked diagnostics failed_constraint = constraint_name;
+    if failed_constraint <> 'membership_display_name_valid' then raise; end if;
+    raise exception 'invalid name' using errcode = '22023', detail = 'INVALID_DISPLAY_NAME';
+  end;
+  if coalesce(inserted, false) then
+    last4 := owner_membership_private.phone_last4(p_user_id);
+    insert into public.owner_membership_events(business_id, action, actor_id, actor_name, target_id, target_name, target_phone_last4)
+      values (business, 'added', p_actor_id, actor_label, p_user_id, p_display_name, last4);
+  end if;
+  return jsonb_build_object('business_id', business, 'user_id', p_user_id, 'added', coalesce(inserted, false));
+end $$;
+create function public.complete_add_owner(p_business_slug text, p_actor_id uuid, p_user_id uuid, p_display_name text) returns jsonb
+language sql security invoker set search_path = '' as $$
+  select owner_membership_private.complete_add_owner(p_business_slug, p_actor_id, p_user_id, p_display_name) $$;
+
+-- 5. Account deletion redacts the audit too -------------------------------------------------------------------------------------
+-- Identical to the baseline function plus two statements; the return value still counts only order steps. Grants are kept by REPLACE.
+create or replace function public.redact_owner_history_names(p_user_id uuid) returns integer
+language plpgsql security definer set search_path = '' as $$
+declare redacted integer;
+begin
+  if p_user_id is null then raise exception 'account required' using errcode='22004'; end if;
+  -- Both data-modifying statements always run, even though only steps is counted.
+  with steps as (
+    update public.order_status_actors set actor_name='Former owner', actor_id=null where actor_id=p_user_id returning history_id
+  ), cleared as (
+    update public.order_status_history h set changed_by=null from steps where h.id=steps.history_id and h.changed_by=p_user_id returning h.id
+  )
+  select count(*) into redacted from steps;
+  update public.owner_membership_events set actor_name='Former owner', actor_id=null where actor_id=p_user_id;
+  update public.owner_membership_events set target_name='Former owner', target_id=null, target_phone_last4=null where target_id=p_user_id;
+  return redacted;
+end $$;
+
+-- 6. Grants -------------------------------------------------------------------------------------------------------------------
+revoke all on function
+  owner_membership_private.list_owners(text), public.list_owners(text),
+  owner_membership_private.list_owner_events(text, integer), public.list_owner_events(text, integer),
+  owner_membership_private.remove_owner(text, uuid), public.remove_owner(text, uuid),
+  owner_membership_private.prepare_add_owner(text, text), public.prepare_add_owner(text, text),
+  owner_membership_private.complete_add_owner(text, uuid, uuid, text), public.complete_add_owner(text, uuid, uuid, text)
+  from public, anon, authenticated, service_role;
+grant execute on function
+  owner_membership_private.list_owners(text), public.list_owners(text),
+  owner_membership_private.list_owner_events(text, integer), public.list_owner_events(text, integer),
+  owner_membership_private.remove_owner(text, uuid), public.remove_owner(text, uuid),
+  owner_membership_private.prepare_add_owner(text, text), public.prepare_add_owner(text, text)
+  to authenticated;
+grant execute on function
+  owner_membership_private.complete_add_owner(text, uuid, uuid, text), public.complete_add_owner(text, uuid, uuid, text)
+  to service_role;
+
+-- Folded from 20261201160000_purge_order_request_data.sql (#368)
+-- #51 final slice: the retention purge also clears the stored request data of an anonymised order.
+--
+-- orders.request_hash (a digest of the original checkout request: items, address, location) and orders.idempotency_key (the client's
+-- checkout key) were kept after the purge (slice 1 review note). Both are NOT NULL and neither is in a CHECK, so they cannot be set to null
+-- without weakening the table for every live order; a purged order gets values derived from its own id instead, which carry nothing from the
+-- request: idempotency_key = the order's id, request_hash = 'purged:' || id.
+--
+-- Replay cannot break. Every replay lookup in place_order (and the pricing-rejection lookup) is "customer_id = caller and business_id and
+-- idempotency_key", and a purged order has customer_id null, which equals nothing. The only unique index that holds the key is
+-- (customer_id, business_id, idempotency_key); with customer_id null its rows are all distinct (NULLS DISTINCT), so no value can collide.
+-- The customer is deleted and cannot replay in any case.
+--
+-- Same function as 20261126210000_account_deletion.sql with the two columns added: still service_role only, search_path '', final orders
+-- only (delivered or cancelled), and the retention clock is customer_deleted_at against the one retention setting.
+create or replace function public.purge_deleted_customer_order_snapshots() returns integer
+language plpgsql security definer set search_path = '' as $$
+declare purged integer;
+begin
+  update public.orders set
+    customer_name = null, customer_phone = null, delivery_address_line = null, latitude = null, longitude = null,
+    address_label = null, address_custom_label = null, address_house = null, address_street_area = null, address_landmark = null,
+    address_location_source = null, saved_address_id = null, saved_address_version = null, placed_from_distance_m = null, kitchen_distance_m = null,
+    idempotency_key = id, request_hash = 'purged:' || id::text,
+    customer_pii_purged_at = clock_timestamp()
+  where customer_id is null and customer_pii_purged_at is null and status in ('delivered', 'cancelled')
+    and customer_deleted_at < clock_timestamp() - customer_lifecycle_private.order_snapshot_retention();
+  get diagnostics purged = row_count;
+  return purged;
+end $$;
+revoke all on function public.purge_deleted_customer_order_snapshots() from public, anon, authenticated, service_role;
+grant execute on function public.purge_deleted_customer_order_snapshots() to service_role;
+
+-- Orders already purged by the earlier function keep their request data: clear it once, the same way.
+update public.orders set idempotency_key = id, request_hash = 'purged:' || id::text
+  where customer_pii_purged_at is not null and (idempotency_key <> id or request_hash <> 'purged:' || id::text);
+
+-- Folded from 20261203120000_owner_order_budget.sql (#368)
+-- Checkout budget: 50 orders an hour, and owner-visible diagnostics and recovery (#216, criterion 5).
+--
+-- Owner decisions (3 Dec): the budget is 50 new orders per customer per restaurant per rolling hour (was 20), kept in
+-- offers_private.order_budget_limit() as the single source of truth; an owner can check and reset a customer's budget for THEIR
+-- restaurant from the owners' app.
+--
+-- 1. order_budget_limit() returns 50. Enforcement (enforce_order_budget) and the support RPC (manage_order_budget) already read it.
+-- 2. owner_check_order_budget / owner_reset_order_budget (authenticated; public SECURITY INVOKER wrappers over one private SECURITY
+--    DEFINER function, search_path ''). Both reuse public.manage_order_budget for the count and the reset.
+-- 3. offers_private.owner_budget_attempts (rate limit, no phone) and offers_private.owner_budget_audit (one row per reset, last four
+--    digits only). RLS on, no grants; developers read them in the SQL editor.
+--
+-- Account-existence oracle: the customer is found by phone among customers LINKED to this restaurant (customer_businesses, state
+-- 'active', account not pending deletion) and nowhere else. Every other case (unknown number, a customer of another restaurant,
+-- a customer who left, an account being deleted) returns the same {"found": false}. The lookup is rate limited per owner (30 an hour,
+-- found or not; the attempt is recorded before the lookup and a not-found answer is a normal return, so it is counted).
+--
+-- Lock order (extends docs/RELEASE.md; never reverse it):
+--   users KEY SHARE -> sessions SHARE (require_active_session) -> advisory lock "owner-budget:actor" (per owner, rate limit)
+--   -> [reset only] accounts FOR UPDATE of the customer (lock_account, as checkout does) -> businesses FOR KEY SHARE
+--   -> the caller's admin membership FOR SHARE (re-checked under the locks BEFORE any answer, found or not) -> order_budget_resets
+--   row (inside manage_order_budget). The account lock cannot move after the membership lock: request_account_deletion of an owner
+--   who is also this customer takes accounts and then memberships, so that order would be a cycle.
+--   remove_owner takes businesses FOR NO KEY UPDATE and then memberships FOR UPDATE; it conflicts only with the membership FOR SHARE,
+--   and nothing that holds the membership lock waits for an accounts or advisory lock that the reset holds, so there is no cycle.
+--
+-- Errors (SQLSTATE / detail; no phone, name or id in any message):
+--   42501 OWNER_ACCESS_REQUIRED (not an active owner of that restaurant, an unknown slug, or no longer one under the lock)
+--   42501 INVALID_SESSION       from require_active_session
+--   22023 INVALID_PHONE         not a 10-digit Indian mobile (+91, 91 and a leading 0 are accepted)
+--   PT429 RATE_LIMITED          more than 30 lookups in the last hour (the refused call is not counted)
+
+-- 1. The limit ----------------------------------------------------------------------------------------------------------------
+create or replace function offers_private.order_budget_limit() returns integer
+language sql immutable set search_path = '' as $$
+  select 50
+$$;
+
+-- 2. Tables -------------------------------------------------------------------------------------------------------------------
+create table offers_private.owner_budget_attempts (
+  id bigint generated always as identity primary key,
+  actor_id uuid not null references auth.users(id) on delete cascade,
+  business_id uuid not null references public.businesses(id) on delete cascade,
+  created_at timestamptz not null default clock_timestamp()
+);
+create index owner_budget_attempts_actor on offers_private.owner_budget_attempts(actor_id, created_at desc);
+create index owner_budget_attempts_business on offers_private.owner_budget_attempts(business_id);
+alter table offers_private.owner_budget_attempts enable row level security;
+revoke all on table offers_private.owner_budget_attempts from public, anon, authenticated, service_role;
+
+-- Only the last four digits of the phone are stored. The row goes with the customer's account; the owner who reset it stays as long as theirs does.
+create table offers_private.owner_budget_audit (
+  id bigint generated always as identity primary key,
+  business_id uuid not null references public.businesses(id) on delete cascade,
+  actor_id uuid references auth.users(id) on delete set null,
+  customer_id uuid not null references auth.users(id) on delete cascade,
+  customer_phone_last4 char(4) not null check (customer_phone_last4 ~ '^[0-9]{4}$'),
+  used_before integer not null check (used_before >= 0),
+  created_at timestamptz not null default clock_timestamp()
+);
+create index owner_budget_audit_business on offers_private.owner_budget_audit(business_id, created_at desc);
+create index owner_budget_audit_actor on offers_private.owner_budget_audit(actor_id) where actor_id is not null;
+create index owner_budget_audit_customer on offers_private.owner_budget_audit(customer_id);
+alter table offers_private.owner_budget_audit enable row level security;
+revoke all on table offers_private.owner_budget_audit from public, anon, authenticated, service_role;
+
+-- 3. The owner RPC ------------------------------------------------------------------------------------------------------------
+create function offers_private.owner_order_budget(p_business_slug text, p_customer_phone text, p_reset boolean)
+returns jsonb language plpgsql security definer set search_path = '' as $$
+declare
+  caller uuid := auth.uid(); business uuid; digits text; dialed text; customer uuid;
+  before_state jsonb; after_state jsonb; window_end timestamptz;
+begin
+  -- users KEY SHARE, then sessions SHARE: INVALID_SESSION for a missing, expired or foreign session.
+  perform customer_lifecycle_private.require_active_session(caller);
+  -- Cheap unlocked screen. Every owner state that may not use this (not an owner, another restaurant, an unknown slug, an account pending
+  -- deletion) is refused here, identically and before any rate limit, lock or customer lookup.
+  select b.id into business from public.businesses b join public.business_memberships m
+    on m.business_id = b.id and m.user_id = caller and m.role = 'admin' where b.slug = p_business_slug;
+  if business is null or not owner_membership_private.is_usable_owner(business, caller) then
+    raise exception 'owner access required' using errcode = '42501', detail = 'OWNER_ACCESS_REQUIRED';
+  end if;
+  if p_reset is null or p_customer_phone is null or char_length(p_customer_phone) > 32 then
+    raise exception 'invalid phone' using errcode = '22023', detail = 'INVALID_PHONE';
+  end if;
+  digits := regexp_replace(p_customer_phone, '[ ()-]', '', 'g');
+  if digits !~ '^(\+?91|0)?[6-9][0-9]{9}$' then raise exception 'invalid phone' using errcode = '22023', detail = 'INVALID_PHONE'; end if;
+  dialed := '91' || right(digits, 10);
+
+  -- 30 lookups per owner per hour, found or not. Serialized per owner so parallel calls cannot all pass the limit.
+  perform pg_advisory_xact_lock(hashtextextended('owner-budget:actor:' || caller::text, 0));
+  delete from offers_private.owner_budget_attempts where actor_id = caller and created_at < clock_timestamp() - interval '1 day';
+  if (select count(*) from offers_private.owner_budget_attempts a
+      where a.actor_id = caller and a.created_at > clock_timestamp() - interval '1 hour') >= 30 then
+    raise exception 'too many lookups' using errcode = 'PT429', detail = 'RATE_LIMITED';
+  end if;
+  insert into offers_private.owner_budget_attempts(actor_id, business_id) values (caller, business);
+
+  -- Candidate: a linked customer of THIS restaurant (Auth stores the phone without the plus). Nothing from this read is returned
+  -- until the owner has been re-checked under the locks below.
+  select u.id into customer from auth.users u
+    join public.customer_businesses cb on cb.customer_id = u.id and cb.business_id = business and cb.state = 'active'
+    where u.phone in (dialed, '+' || dialed)
+      and not exists (select 1 from customer_lifecycle_private.accounts a where a.customer_id = u.id and a.state <> 'active');
+
+  -- Locks, in checkout's order: the customer's account first (reset only; the account lock cannot come after the membership lock,
+  -- because request_account_deletion of an owner who is also this customer takes accounts and then memberships), then the business,
+  -- then the caller's membership. An account that changed state meanwhile is simply "not found".
+  if p_reset and customer is not null then
+    begin perform customer_lifecycle_private.lock_account(customer);
+    exception when sqlstate 'PT409' or sqlstate '42501' then customer := null; end;
+  end if;
+  perform 1 from public.businesses where id = business for key share;
+  -- The owner is judged under the lock BEFORE any answer, found or not: an owner removed or pending deletion while we waited gets the
+  -- same refusal for every number, so the answer never depends on who is a customer.
+  perform 1 from public.business_memberships m where m.business_id = business and m.user_id = caller and m.role = 'admin' for share;
+  if not found or not owner_membership_private.is_usable_owner(business, caller) then
+    raise exception 'owner access required' using errcode = '42501', detail = 'OWNER_ACCESS_REQUIRED';
+  end if;
+  if customer is null then return jsonb_build_object('found', false); end if;
+  perform 1 from public.customer_businesses cb where cb.customer_id = customer and cb.business_id = business and cb.state = 'active';
+  if not found then return jsonb_build_object('found', false); end if;
+
+  before_state := public.manage_order_budget(p_business_slug, customer, false);
+  if p_reset then
+    after_state := public.manage_order_budget(p_business_slug, customer, true);
+    insert into offers_private.owner_budget_audit(business_id, actor_id, customer_id, customer_phone_last4, used_before)
+      values (business, caller, customer, right(dialed, 4), (before_state->>'used')::integer);
+  else
+    after_state := before_state;
+  end if;
+
+  -- When the oldest counted order leaves the one-hour window (null when nothing counts).
+  select min(o.created_at) + interval '1 hour' into window_end from public.orders o
+    where o.customer_id = customer and o.business_id = business
+      and o.created_at > greatest(clock_timestamp() - interval '1 hour', coalesce(
+        (select r.reset_at from offers_private.order_budget_resets r where r.customer_id = customer and r.business_id = business), '-infinity'::timestamptz));
+  return jsonb_build_object('found', true, 'reset', p_reset, 'used', (after_state->>'used')::integer, 'limit', (after_state->>'limit')::integer,
+    'window_resets_at', window_end, 'phone_last4', right(dialed, 4));
+end $$;
+
+create function public.owner_check_order_budget(p_business_slug text, p_customer_phone text) returns jsonb
+language sql security invoker set search_path = '' as $$ select offers_private.owner_order_budget(p_business_slug, p_customer_phone, false) $$;
+create function public.owner_reset_order_budget(p_business_slug text, p_customer_phone text) returns jsonb
+language sql security invoker set search_path = '' as $$ select offers_private.owner_order_budget(p_business_slug, p_customer_phone, true) $$;
+
+-- 4. Grants -------------------------------------------------------------------------------------------------------------------
+revoke all on function offers_private.owner_order_budget(text, text, boolean),
+  public.owner_check_order_budget(text, text), public.owner_reset_order_budget(text, text) from public, anon, authenticated, service_role;
+grant execute on function offers_private.owner_order_budget(text, text, boolean),
+  public.owner_check_order_budget(text, text), public.owner_reset_order_budget(text, text) to authenticated;
+
+-- Folded from 20261209150000_drop_customer_notification_feed.sql (#368)
+-- Drops the customer notification feed (#306). Customers see order status on the order details page and in "Your orders",
+-- so the separate list is gone from both customer apps. public.customer_notifications was written only by the
+-- record_customer_notification trigger and read only by the list/mark-read/count RPCs, so every object below belongs to the
+-- feed alone. Push notifications are untouched: queue_order_notification, notification_outbox, device_tokens and their
+-- functions stay. Nothing here uses CASCADE, so an unexpected dependent object makes the migration fail instead of vanishing.
+
+-- 1. Stop the two callers of the feed purge. Both are the latest definitions (leave_business: baseline; clear_account_active_data:
+-- 20261126210000_account_deletion) minus the purge_customer_notifications call. Lock order, grants and every other step are unchanged,
+-- and create or replace keeps the existing owner and grants.
+create or replace function customer_lifecycle_private.leave_business(p_business_slug text,p_request_id uuid,p_generation uuid)
+returns jsonb language plpgsql security definer set search_path='' as $$
+declare caller uuid:=auth.uid(); session uuid; business uuid; relationship public.customer_businesses%rowtype;
+  request customer_lifecycle_private.leave_requests%rowtype; cutoff timestamptz;
+begin
+  perform 1 from auth.users where id=caller for key share;
+  if not found then raise exception 'authentication required' using errcode='42501'; end if;
+  begin session:=(auth.jwt()->>'session_id')::uuid;
+  exception when invalid_text_representation then raise exception 'invalid session' using errcode='42501'; end;
+  if session is null then raise exception 'invalid session' using errcode='42501'; end if;
+  perform 1 from auth.sessions where id=session and user_id=caller and (not_after is null or not_after>clock_timestamp()) for share;
+  if not found then raise exception 'invalid session' using errcode='42501'; end if;
+  if p_request_id is null or p_generation is null then raise exception 'request and generation required' using errcode='22023',detail='INVALID_LEAVE_REQUEST'; end if;
+  perform customer_lifecycle_private.lock_account(caller);
+  select id into business from public.businesses where slug=p_business_slug for share;
+  if not found then raise exception 'business unavailable' using errcode='22023',detail='INVALID_BUSINESS'; end if;
+  select * into request from customer_lifecycle_private.leave_requests where customer_id=caller and request_id=p_request_id;
+  if found then
+    if request.business_id<>business or request.generation<>p_generation then
+      raise exception 'request identity conflict' using errcode='PT409',detail='LEAVE_REQUEST_CONFLICT';
+    end if;
+  else
+    select * into relationship from public.customer_businesses where customer_id=caller and business_id=business;
+    if not found or relationship.generation<>p_generation or relationship.state='left' then
+      raise exception 'relationship changed' using errcode='PT409',detail='STALE_RELATIONSHIP';
+    end if;
+    if relationship.state='leave_pending' then raise exception 'leave pending' using errcode='PT409',detail='BUSINESS_LIFECYCLE_PENDING'; end if;
+    if not exists(select 1 from public.customer_businesses where customer_id=caller and business_id<>business and state='active') then
+      raise exception 'last restaurant' using errcode='PT409',detail='LAST_BUSINESS';
+    end if;
+    if exists(select 1 from public.orders where customer_id=caller and business_id=business and status not in ('delivered','cancelled')) then
+      raise exception 'finish active orders' using errcode='PT409',detail='ACTIVE_ORDERS';
+    end if;
+    -- clock_timestamp after serialization is the cutoff for the tokens removed below.
+    cutoff:=clock_timestamp();
+    update public.customer_businesses set state='leave_pending' where customer_id=caller and business_id=business;
+    -- All token removers lock token rows before jobs (including dispatcher unregistered and
+    -- cross-user token rotation). Stable order avoids cycles when removing several tokens.
+    perform d.id from public.device_tokens d where d.user_id=caller and d.business_id=business
+      and d.audience='customer' and d.created_at<=cutoff order by d.id for update;
+    -- Preserve completed push audit, but invalidate every pending job/lease with the removed token.
+    update public.notification_outbox q set device_token_id=null from public.device_tokens d
+      where q.device_token_id=d.id and q.completed_at is not null and d.user_id=caller
+        and d.business_id=business and d.audience='customer' and d.created_at<=cutoff;
+    delete from public.notification_outbox q using public.device_tokens d
+      where q.device_token_id=d.id and q.completed_at is null and d.user_id=caller
+        and d.business_id=business and d.audience='customer' and d.created_at<=cutoff;
+    delete from public.device_tokens where user_id=caller and business_id=business and audience='customer' and created_at<=cutoff;
+    -- Never delete: absence means never linked to auto-enrollment. Keep the generation tombstone.
+    update public.customer_businesses set state='left' where customer_id=caller and business_id=business;
+    insert into customer_lifecycle_private.leave_requests(customer_id,request_id,business_id,generation,started_at,completed_at)
+      values(caller,p_request_id,business,p_generation,cutoff,clock_timestamp()) returning * into request;
+  end if;
+  return jsonb_build_object('customer_id',caller,'business_id',business,'request_id',request.request_id,
+    'generation',request.generation,'started_at',request.started_at,'completed_at',request.completed_at,'state','left');
+end $$;
+
+-- cutoff is no longer read here; the signature stays because request_account_deletion and the finisher pass it.
+create or replace function customer_lifecycle_private.clear_account_active_data(caller uuid, cutoff timestamptz) returns void
+language plpgsql security definer set search_path = '' as $$
+begin
+  -- Device tokens (every audience): lock in id order, keep completed push audit rows with the token reference removed, drop
+  -- pending jobs with their tokens (same order as leave_business).
+  perform d.id from public.device_tokens d where d.user_id = caller order by d.id for update;
+  update public.notification_outbox q set device_token_id = null from public.device_tokens d
+    where q.device_token_id = d.id and q.completed_at is not null and d.user_id = caller;
+  delete from public.notification_outbox q using public.device_tokens d where q.device_token_id = d.id and q.completed_at is null and d.user_id = caller;
+  delete from public.device_tokens where user_id = caller;
+
+  delete from public.customer_addresses where customer_id = caller;
+  delete from public.profiles where user_id = caller;
+  delete from public.customer_businesses where customer_id = caller;
+  delete from customer_lifecycle_private.leave_requests where customer_id = caller;
+  delete from offers_private.code_attempts where customer_id = caller;
+  delete from public.checkout_pricing_rejections where customer_id = caller;
+
+end $$;
+
+-- 2. Drop the feed. Order: the trigger on orders, the functions (list_customer_notifications returns the table's row type, so it
+-- must go before the table), then the table's own triggers and policies, then the table
+-- (its require_active_session trigger, grants, indexes and unique constraint go with it).
+drop trigger record_customer_notification on public.orders;
+drop function public.record_customer_notification();
+drop function public.list_customer_notifications(text, integer, timestamptz, uuid);
+drop function public.mark_customer_notification_read(text, uuid);
+drop function public.mark_all_customer_notifications_read(text);
+drop function public.customer_notification_unread_count(text);
+drop function public.purge_expired_customer_notifications();
+drop function public.purge_customer_notifications(uuid, uuid, timestamptz);
+drop trigger protect_customer_notification_read on public.customer_notifications;
+drop function public.protect_customer_notification_read();
+drop policy customer_notifications_own_select on public.customer_notifications;
+drop policy customer_notifications_own_read on public.customer_notifications;
+drop table public.customer_notifications;
+
+-- Folded from 20261209151000_customer_phone_change.sql (#368)
+-- #45. Auth is the canonical phone store. These rows admit and rate-limit a change;
+-- they never write auth.users, migrate an account ID, or store a verification code.
+create schema phone_change_private;
+revoke all on schema phone_change_private from public, anon, authenticated, service_role;
+
+create table phone_change_private.attempts (
+  id uuid primary key default gen_random_uuid(),
+  customer_id uuid not null references auth.users(id) on delete cascade,
+  session_id uuid not null,
+  ip_digest bytea,
+  destination_digest bytea,
+  created_at timestamptz not null default clock_timestamp(),
+  hook_at timestamptz,
+  sent_at timestamptz
+);
+alter table phone_change_private.attempts enable row level security;
+revoke all on phone_change_private.attempts from public, anon, authenticated, service_role;
+create index phone_change_attempts_customer on phone_change_private.attempts(customer_id, created_at desc);
+create index phone_change_attempts_ip on phone_change_private.attempts(ip_digest, created_at desc) where ip_digest is not null;
+create index phone_change_attempts_destination on phone_change_private.attempts(destination_digest, hook_at desc) where destination_digest is not null;
+create index phone_change_attempts_expiry on phone_change_private.attempts(created_at);
+
+-- The Edge Function supplies server-verified claims, never a user or session from the request body.
+-- Lock order: users, sessions, accounts, IP advisory lock, destination advisory lock, attempt rows.
+create function phone_change_private.require_customer_session(p_user uuid, p_session uuid, p_current text)
+returns void language plpgsql security definer set search_path = '' as $$
+begin
+  perform 1 from auth.users where id=p_user and phone=p_current for key share;
+  if not found then raise exception 'invalid session' using errcode='42501'; end if;
+  perform 1 from auth.sessions where id=p_session and user_id=p_user
+    and (not_after is null or not_after > clock_timestamp()) for share;
+  if not found then raise exception 'invalid session' using errcode='42501'; end if;
+  perform customer_lifecycle_private.lock_account(p_user);
+  if exists (select 1 from public.business_memberships where user_id=p_user and role='admin') then
+    raise exception 'customer account required' using errcode='42501';
+  end if;
+end $$;
+revoke all on function phone_change_private.require_customer_session(uuid,uuid,text) from public, anon, authenticated, service_role;
+
+create function public.claim_customer_phone_change(p_user uuid, p_session uuid, p_current text, p_destination text, p_ip inet)
+returns jsonb language plpgsql security definer set search_path = '' as $$
+declare
+  ip_key bytea := sha256(convert_to(host(p_ip), 'UTF8'));
+  destination_key bytea;
+  attempt_id uuid;
+  outcome text;
+  started timestamptz;
+begin
+  if p_destination is null or p_destination !~ '^91[6-9][0-9]{9}$' then
+    raise exception 'invalid phone' using errcode='22023';
+  end if;
+  perform phone_change_private.require_customer_session(p_user, p_session, p_current);
+  destination_key := sha256(convert_to(p_destination, 'UTF8'));
+  if ip_key is not null then
+    perform pg_advisory_xact_lock(hashtextextended('phone-change:ip:' || encode(ip_key, 'hex'), 0));
+  end if;
+  perform pg_advisory_xact_lock(hashtextextended('phone-change:destination:' || encode(destination_key, 'hex'), 0));
+  started := clock_timestamp();
+  if (select count(*) from phone_change_private.attempts where customer_id=p_user
+    and created_at > started - interval '15 minutes') >= 3
+    or (ip_key is not null and (select count(*) from phone_change_private.attempts
+      where ip_digest=ip_key and created_at > started - interval '15 minutes') >= 12)
+    or exists (select 1 from phone_change_private.attempts where customer_id=p_user
+      and destination_digest is not null and created_at > started - interval '30 seconds') then
+    return jsonb_build_object('outcome', 'rate_limited');
+  end if;
+  if p_destination=p_current then outcome := 'same_number';
+  elsif exists (select 1 from auth.users where phone=p_destination) then outcome := 'number_in_use';
+  -- Count admitted provider attempts, including failed or uncertain sends. The same
+  -- destination lock also serializes overlap checks while a request is still in flight.
+  elsif (select count(*) from phone_change_private.attempts where destination_digest=destination_key
+    and hook_at > started - interval '1 hour') >= 3 then outcome := 'rate_limited';
+  -- GoTrue resolves phone_change verification by destination. Keep two users from having
+  -- pending native challenges for the same destination, including an uncertain send.
+  elsif exists (select 1 from phone_change_private.attempts where customer_id<>p_user and destination_digest=destination_key
+    and (created_at > started - interval '30 seconds' or hook_at > started - interval '11 minutes')) then outcome := 'rate_limited';
+  else outcome := 'allowed';
+  end if;
+  -- Duplicate and unchanged numbers cost the same quota as admitted lookups.
+  insert into phone_change_private.attempts(customer_id,session_id,ip_digest,destination_digest,created_at)
+    values(p_user,p_session,ip_key,case when outcome='allowed' then destination_key end,started) returning id into attempt_id;
+  return jsonb_build_object('outcome',outcome,'attempt_id',case when outcome='allowed' then attempt_id end);
+end $$;
+
+-- Called only by the verified Send SMS hook, before provider delivery. No Auth row locks:
+-- GoTrue calls the hook from inside its own transaction, before recording the pending code.
+create function public.admit_customer_phone_change_sms(p_user uuid, p_current text, p_destination text)
+returns boolean language plpgsql security definer set search_path = '' as $$
+begin
+  update phone_change_private.attempts a set hook_at=clock_timestamp()
+    where a.customer_id=p_user and a.destination_digest=sha256(convert_to(p_destination, 'UTF8'))
+      and a.created_at > clock_timestamp() - interval '30 seconds' and a.hook_at is null
+      and exists (select 1 from auth.users where id=p_user and phone=p_current)
+      and exists (select 1 from auth.sessions where id=a.session_id and user_id=p_user
+        and (not_after is null or not_after > clock_timestamp()));
+  return found;
+end $$;
+
+-- A successful Auth request is usable only when the signed hook consumed its admission.
+-- Confirmation accepts only the most recent successful challenge, from the session that started it.
+create function public.customer_phone_change_ready(p_user uuid, p_session uuid, p_current text, p_destination text, p_attempt uuid)
+returns boolean language plpgsql security definer set search_path = '' as $$
+declare current_attempt phone_change_private.attempts%rowtype;
+begin
+  perform phone_change_private.require_customer_session(p_user, p_session, p_current);
+  if p_attempt is not null then
+    update phone_change_private.attempts set sent_at=clock_timestamp()
+      where id=p_attempt and customer_id=p_user and session_id=p_session and hook_at is not null and sent_at is null
+        and destination_digest=sha256(convert_to(p_destination, 'UTF8'));
+    return found;
+  end if;
+  select * into current_attempt from phone_change_private.attempts
+    where customer_id=p_user and sent_at is not null order by created_at desc limit 1;
+  return coalesce(current_attempt.session_id=p_session
+    and current_attempt.destination_digest=sha256(convert_to(p_destination, 'UTF8'))
+    and current_attempt.sent_at > clock_timestamp() - interval '10 minutes', false);
+end $$;
+
+-- Run hourly from a trusted scheduler. The two-hour cutoff leaves every quota
+-- and challenge window intact, even if nobody ever returns to this account.
+create function public.purge_expired_customer_phone_change_attempts()
+returns bigint language sql security definer set search_path = '' as $$
+  with removed as (
+    delete from phone_change_private.attempts where created_at < statement_timestamp() - interval '2 hours'
+    returning 1
+  )
+  select count(*) from removed;
+$$;
+revoke all on function public.purge_expired_customer_phone_change_attempts() from public, anon, authenticated, service_role;
+grant execute on function public.purge_expired_customer_phone_change_attempts() to service_role;
+
+revoke all on function public.claim_customer_phone_change(uuid,uuid,text,text,inet) from public, anon, authenticated, service_role;
+revoke all on function public.admit_customer_phone_change_sms(uuid,text,text) from public, anon, authenticated, service_role;
+revoke all on function public.customer_phone_change_ready(uuid,uuid,text,text,uuid) from public, anon, authenticated, service_role;
+grant execute on function public.claim_customer_phone_change(uuid,uuid,text,text,inet) to service_role;
+grant execute on function public.admit_customer_phone_change_sms(uuid,text,text) to service_role;
+grant execute on function public.customer_phone_change_ready(uuid,uuid,text,text,uuid) to service_role;

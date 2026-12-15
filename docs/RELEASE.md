@@ -273,7 +273,7 @@ The following purge functions are callable by `service_role` (and by `postgres` 
 
 The customer notification feed purge was dropped with the feed (#306, see [Dropped: customer notification feed](#dropped-customer-notification-feed-306)). If you scheduled a `purge-customer-notifications` pg_cron job on a project, remove it with `select cron.unschedule('purge-customer-notifications');` before applying that migration.
 
-Account deletion (#51) adds a separate trusted purge: `public.purge_deleted_customer_order_snapshots()` blanks customer details on orders of deleted accounts once the retention period (a setting, default 365 days) has passed. It also replaces the order's stored checkout request data (`idempotency_key` = the order id, `request_hash` = `purged:<order id>`; both columns are NOT NULL), per migration `20261201160000_purge_order_request_data.sql`. Its schedule and setting are in [Customer account deletion](#customer-account-deletion-51-slice-1-database-and-services).
+Account deletion (#51) adds a separate trusted purge: `public.purge_deleted_customer_order_snapshots()` blanks customer details on orders of deleted accounts once the retention period (a setting, default 365 days) has passed. It also replaces the order's stored checkout request data (`idempotency_key` = the order id, `request_hash` = `purged:<order id>`; both columns are NOT NULL), per migration `20261201160000_purge_order_request_data.sql` (now folded into the baseline, #368). Its schedule and setting are in [Customer account deletion](#customer-account-deletion-51-slice-1-database-and-services).
 
 To use pg_cron, enable it in Database → Extensions or Integrations and **confirm in dashboard** that jobs run as `postgres`:
 
@@ -432,7 +432,7 @@ Release-readiness gate after the push (runbook steps 1 and 9):
 
 ## Dropped: customer notification feed (#306)
 
-The customer apps no longer have a notifications list; order status is shown on the order details page and in Your orders. Migration `20261209150000_drop_customer_notification_feed.sql` drops everything the list alone used:
+The customer apps no longer have a notifications list; order status is shown on the order details page and in Your orders. Migration `20261209150000_drop_customer_notification_feed.sql` (now folded into the baseline, #368) drops everything the list alone used:
 
 - table `public.customer_notifications` (with its policies, grants, indexes and unique constraint), the trigger `record_customer_notification` on `orders` and the table triggers `protect_customer_notification_read` and `require_active_session`;
 - functions `record_customer_notification`, `protect_customer_notification_read`, `list_customer_notifications`, `mark_customer_notification_read`, `mark_all_customer_notifications_read`, `customer_notification_unread_count`, `purge_expired_customer_notifications` and `purge_customer_notifications`.
@@ -742,7 +742,7 @@ select public.manage_order_budget('ammu-sammu', '<customer-uuid>'::uuid, true);
 
 The 50-order rolling window counts cancelled orders. A reset starts a fresh budget for that customer and restaurant and preserves orders and replay keys. Resetting an account while deletion is pending returns SQLSTATE `PT409` with detail `ACCOUNT_LIFECYCLE_PENDING`. Create live orders through checkout so the order time is recorded under the same account lock as the reset. The budget uses the recorded order time for privileged imports. New checkout snapshots store the recipient phone as `+91` plus ten digits. Existing order snapshots keep their original format.
 
-**Limit (3 Dec decision):** 50 new orders per customer per restaurant per rolling hour, set only in `offers_private.order_budget_limit()` (migration `20261203120000_owner_order_budget.sql`, which replaced the 20 from #275). Enforcement, `manage_order_budget` and the owner screen all read that function; change the number there and in a new migration, nowhere else. No app copy states the number (the owners' screen shows the server's `limit`).
+**Limit (3 Dec decision):** 50 new orders per customer per restaurant per rolling hour, set only in `offers_private.order_budget_limit()` (migration `20261203120000_owner_order_budget.sql`, now folded into the baseline, #368, which replaced the 20 from #275). Enforcement, `manage_order_budget` and the owner screen all read that function; change the number there and in a new migration, nowhere else. No app copy states the number (the owners' screen shows the server's `limit`).
 
 **Owner check and reset (#216, criterion 5).** In the owners' app, Settings > Customer order limit. The owner types the number the customer signs in with, sees `ending 3210 · 12 of 50 orders in the last hour` and, if it helps, resets it behind a confirmation. Server: `public.owner_check_order_budget(slug, phone)` and `public.owner_reset_order_budget(slug, phone)` (authenticated only; invoker wrappers over one private SECURITY DEFINER function with `search_path=''`; anon and service_role have no grant). They reuse `manage_order_budget` for the count and the reset.
 
@@ -755,7 +755,7 @@ The 50-order rolling window counts cancelled orders. A reset starts a fresh budg
 
 ## Owner management (#59, slices C1 and C2)
 
-Slice C1 added the forward-only migration `20261201143000_owner_membership.sql`. Slice C2 adds the `add-owner` Edge Function and the services methods (`listOwners`, `listOwnerEvents`, `addOwner`, `removeOwner`). The screen is slice C3.
+Slice C1 added the migration `20261201143000_owner_membership.sql`, now folded into the baseline (#368). Slice C2 adds the `add-owner` Edge Function and the services methods (`listOwners`, `listOwnerEvents`, `addOwner`, `removeOwner`). The screen is slice C3.
 
 - **Names:** `business_memberships.display_name` and `order_status_actors.actor_name` now allow 1-120 characters (the snapshot must match, because status changes copy the owner's name). The owners' name field and the services check enforce 120 from slice C2.
 - **Audit:** `owner_membership_events` (RLS on, no grants) records each add or remove with actor, target name and only the last four digits of the target's phone. Owners read it through `list_owner_events(slug, limit)`. Account deletion (`redact_owner_history_names`) replaces the deleted account's names with "Former owner", clears its ids and last four digits.
