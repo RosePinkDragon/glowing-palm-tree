@@ -9,6 +9,8 @@ import { DietMark } from './DietMark';
 import { restorePanelFocus } from './AccessiblePanel';
 import { billLabel, statusCopy, terminalTime, trackingTimeline } from './order-history';
 import { discountLabel, minus } from './offer-model';
+import { OrderBillLine, OrderLineOffer, SpecialOrderLine } from './DishPrice';
+import { itemTotalLabel, orderBill, orderLineLabel, orderLineSpecial, savedText, specialPricesLabel } from './order-pricing-model';
 import { useMarketFonts, useMarketTheme } from './theme';
 
 /**
@@ -114,22 +116,34 @@ function Timeline({ order }: { order: Order }) {
 }
 
 function Lines({ order }: { order: Order }) {
-  const { colors, receiptRule } = useMarketTheme();
+  const { colors, receiptRule, voice } = useMarketTheme();
   const cancelled = order.status === 'cancelled';
+  // #182 D3b: the bill as it was charged. An order with no dish special price (or a snapshot that does not add up) is drawn exactly as before.
+  const bill = orderBill(order);
   return <MarketSection>
-    <View style={{ gap: 14 }}>{order.lines.map((line, i) => <View key={`${line.menuItemId}-${i}`} role="group" accessibilityLabel={`${line.quantity} × ${line.name}`} style={{ gap: 2 }}><MarketLine left={`${line.quantity} × ${line.name}`} right={formatINRFromPaise(line.lineTotalPaise)} /><DietMark diet={line.diet} compact /></View>)}</View>
+    <View style={{ gap: 14 }}>{order.lines.map((line, i) => {
+      const special = orderLineSpecial(line);
+      if (special) return <SpecialOrderLine key={`${line.menuItemId}-${i}`} line={line} special={special}><DietMark diet={line.diet} compact /></SpecialOrderLine>;
+      return <View key={`${line.menuItemId}-${i}`} role="group" accessibilityLabel={`${line.quantity} × ${line.name}`} style={{ gap: 2 }}><MarketLine left={`${line.quantity} × ${line.name}`} right={formatINRFromPaise(line.lineTotalPaise)} /><DietMark diet={line.diet} compact /></View>;
+    })}</View>
+    {bill.hasSpecial ? <>
+      <OrderBillLine label={itemTotalLabel(voice)} value={formatINRFromPaise(bill.itemTotalPaise)} />
+      <OrderBillLine label={specialPricesLabel} value={minus(bill.specialPaise)} />
+    </> : null}
     <MarketLine left={<Text style={{ color: colors.muted }}>Delivery</Text>} right={<Text style={{ color: colors.muted, fontSize: 15 }}>{formatINRFromPaise(order.deliveryFeePaise)}</Text>} />
-    {order.discountPaise ? <MarketLine left={<Text style={{ color: colors.primary }}>{discountLabel(order.offer)}</Text>} right={<Text style={{ color: colors.primary, fontSize: 15 }}>{minus(order.discountPaise)}</Text>} /> : null}
+    {order.discountPaise ? bill.hasSpecial ? <OrderBillLine label={discountLabel(order.offer)} value={minus(order.discountPaise)} color={colors.primary} /> // a long offer name wraps instead of pushing the amount out
+      : <MarketLine left={<Text style={{ color: colors.primary }}>{discountLabel(order.offer)}</Text>} right={<Text style={{ color: colors.primary, fontSize: 15 }}>{minus(order.discountPaise)}</Text>} /> : null}
     <View style={{ borderTopWidth: 1, borderTopColor: colors.border, borderStyle: receiptRule, paddingTop: 10 }}>
       <MarketLine bold left={billLabel(order.status)} right={<Text style={{ color: cancelled ? colors.muted : colors.ink, fontSize: 17, fontWeight: '700', textDecorationLine: cancelled ? 'line-through' : 'none' }}>{formatINRFromPaise(order.totalPaise)}</Text>} />
     </View>
+    {bill.hasSpecial ? <Text style={{ color: colors.primary, fontSize: 14, lineHeight: 20, fontWeight: '700' }}>{savedText(bill.savedPaise)}</Text> : null}
   </MarketSection>;
 }
 
-function DetailRow({ label, children, first = false }: { label: string; children: ReactNode; first?: boolean }) {
+function DetailRow({ label, children, first = false, wrap = false }: { label: string; children: ReactNode; first?: boolean; /** The label may be a long offer name: let it wrap. */ wrap?: boolean }) {
   const { colors } = useMarketTheme();
   return <View style={{ flexDirection: 'row', justifyContent: 'space-between', gap: 16, paddingTop: first ? 0 : 10, borderTopWidth: first ? 0 : 1, borderTopColor: colors.border }}>
-    <Text style={{ color: colors.muted, fontSize: 15, lineHeight: 22 }}>{label}</Text>
+    <Text style={{ color: colors.muted, fontSize: 15, lineHeight: 22, ...(wrap ? { flexShrink: 1, minWidth: 0 } : {}) }}>{label}</Text>
     {typeof children === 'string' ? <Text style={{ color: colors.ink, fontSize: 15, lineHeight: 22, flex: 1, textAlign: 'right' }}>{children}</Text> : <View style={{ flex: 1, alignItems: 'flex-end' }}>{children}</View>}
   </View>;
 }
@@ -169,6 +183,7 @@ export function OrderStatusView({ order, restaurant, phone, updates, onReorder }
   }, [offer, on]);
   const message = asked ? updates.message : '';
   const showCard = active && offer;
+  const bill = orderBill(order);
   const copy = statusCopy(order, restaurant, statusHeader, indiaParts, formatINRFromPaise(order.totalPaise), voice);
   const dial = useDialMode(phone ?? null);
   const call = (label: string, icon: boolean) => phone === undefined ? null : phone ? dial === 'text' ? <PhoneText href={phone} restaurant={restaurant} /> : <MarketLinkButton tone={icon ? 'brand' : 'secondary'} icon={icon ? 'phone' : undefined} compact={!icon} label={label} name={label === 'Call us' ? `Call us, ${restaurant}` : `Call ${restaurant}`} href={phone} />
@@ -203,15 +218,21 @@ export function OrderStatusView({ order, restaurant, phone, updates, onReorder }
     {active ? <MarketSection title="Order details">
       <DetailRow first label={voice === 'we' ? 'Dishes' : 'Items'}>
         <View style={{ gap: 12, alignItems: 'flex-end' }}>
-          {order.lines.map((line, i) => <View key={`${line.menuItemId}-${i}`} role="group" accessibilityLabel={`${line.quantity} × ${line.name}`} style={{ gap: 2, alignItems: 'flex-end' }}>
-            <Text style={{ flexShrink: 1, color: colors.ink, fontSize: 15, lineHeight: 22, textAlign: 'right' }}>{`${line.quantity} × ${line.name}`}</Text>
-            <DietMark diet={line.diet} compact />
-          </View>)}
+          {order.lines.map((line, i) => {
+            const special = orderLineSpecial(line);
+            return <View key={`${line.menuItemId}-${i}`} role="group" accessibilityLabel={special ? orderLineLabel(line, special) : `${line.quantity} × ${line.name}`} style={{ gap: 2, alignItems: 'flex-end', ...(special ? { maxWidth: '100%' } : {}) }}>
+              <Text style={{ flexShrink: 1, ...(special ? { minWidth: 0 } : {}), color: colors.ink, fontSize: 15, lineHeight: 22, textAlign: 'right' }}>{`${line.quantity} × ${line.name}`}</Text>
+              {special ? <OrderLineOffer special={special} end /> : null}
+              <DietMark diet={line.diet} compact />
+            </View>;
+          })}
         </View>
       </DetailRow>
       <DetailRow label="Deliver to">{addressTitle ? `${addressTitle} · ${address}` : address}</DetailRow>
-      {order.discountPaise ? <DetailRow label={discountLabel(order.offer)}>{minus(order.discountPaise)}</DetailRow> : null}
+      {bill.hasSpecial ? <DetailRow label={specialPricesLabel}>{minus(bill.specialPaise)}</DetailRow> : null}
+      {order.discountPaise ? <DetailRow wrap={bill.hasSpecial} label={discountLabel(order.offer)}>{minus(order.discountPaise)}</DetailRow> : null}
       <DetailRow label="Payment">{`${formatINRFromPaise(order.totalPaise)} cash on delivery`}</DetailRow>
+      {bill.hasSpecial ? <DetailRow label="You saved">{formatINRFromPaise(bill.savedPaise)}</DetailRow> : null}
     </MarketSection> : <Lines order={order} />}
     {order.status === 'delivered' ? <MarketSection><View style={{ flexDirection: 'row', gap: 10, alignItems: 'flex-start' }}>
       <MarketIcon name="pin" color={colors.primary} nudge={2} />
