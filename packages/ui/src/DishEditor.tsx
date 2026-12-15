@@ -103,7 +103,7 @@ export function DishEditor({ item, items, categories, services, onClose, onSaved
     if (!latest || busy) return;
     const next = { ...draft, isAvailable: false };
     if (Object.values(errors).some(Boolean)) { setConfirmDelete(false); setBlocked(null); void save(next); return; } // the form shows what to fix and focuses it
-    if (!await save(next, markedUnavailableNote(latest.name))) closeDelete();
+    if (!await save(next, markedUnavailableNote(next.name.trim() || latest.name))) closeDelete();
   };
   const guard = useDiscardGuard(dishIsDirty(baseline, draft), onClose, !!busy);
   const closeDelete = () => { setConfirmDelete(false); setBlocked(null); setDeleteError(''); restorePanelFocus(trigger.current); };

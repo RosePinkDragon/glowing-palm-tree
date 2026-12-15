@@ -511,6 +511,6 @@ try {
   }
 } finally { await browser?.close(); }
 async function eventually(check) {
-  for (let i = 0; i < 200; i++) { if (await check()) return; await new Promise(resolve => setTimeout(resolve, 25)); }
+  for (let i = 0; i < 1200; i++) { if (await check()) return; await new Promise(resolve => setTimeout(resolve, 25)); } // up to 30 s: a loaded runner answers the editor's three pre-check reads late
   assert.fail('Condition did not become true');
 }

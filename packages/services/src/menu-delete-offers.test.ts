@@ -55,6 +55,7 @@ test('deleting a dish that sits in offers fails with DISH_IN_OFFER carrying the 
     const [del, read] = db.calls;
     assert.equal(del.searchParams.get('id'), `eq.${dishId}`); assert.equal(del.searchParams.get('business_id'), `eq.${businessId}`);
     assert.equal(read.searchParams.get('menu_item_id'), `eq.${dishId}`); assert.equal(read.searchParams.get('business_id'), `eq.${businessId}`);
+    assert.equal(read.searchParams.get('select'), 'menu_item_id,offers(id,name)', 'the read embeds each offer\'s id and name');
   });
 });
 
