@@ -28,14 +28,16 @@ export function orderLineSpecial(line: OrderLine): OrderLineSpecial | null {
   return { offerName: offer.name, menuUnitPaise: unit, specialUnitPaise: offer.pricePaise, menuTotalPaise: menuTotal, totalPaise: total, savingsPaise: discount };
 }
 
+/** A cancelled order saved nothing (the offer use is given back), so it never says "You saved". */
+export const showsSaved = (order: Pick<Order, 'status'>) => order.status !== 'cancelled';
 /** "You saved ₹102". */
 export const savedText = (paise: number) => `You saved ${money(paise)}`;
 /** The owner's wording for the same amount: "Dish discount −₹102". */
 export const dishDiscountText = (paise: number) => `Dish discount −${money(paise)}`;
 
 /** Spoken by a screen reader for a customer's special line: "Butter chicken: Was 250 rupees, now 199 rupees each × 2 = ₹398. You saved ₹102". */
-export function orderLineLabel(line: OrderLine, special: OrderLineSpecial): string {
-  return `${line.name}: ${wasNowLabel(special.menuUnitPaise, special.specialUnitPaise)} each × ${line.quantity} = ${money(special.totalPaise)}. ${savedText(special.savingsPaise)}`;
+export function orderLineLabel(line: OrderLine, special: OrderLineSpecial, saved = true): string {
+  return `${line.name}: ${wasNowLabel(special.menuUnitPaise, special.specialUnitPaise)} each × ${line.quantity} = ${money(special.totalPaise)}${saved ? `. ${savedText(special.savingsPaise)}` : ''}`;
 }
 /** The same for the owner, who also needs the offer's name: "2 × Butter chicken: menu ₹250 each, special ₹199 each, offer Happy hour. Dish discount ₹102. Line total ₹398". */
 export function ownerLineLabel(line: OrderLine, special: OrderLineSpecial): string {

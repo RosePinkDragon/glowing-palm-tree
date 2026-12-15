@@ -123,7 +123,7 @@ function Lines({ order }: { order: Order }) {
   return <MarketSection>
     <View style={{ gap: 14 }}>{order.lines.map((line, i) => {
       const special = orderLineSpecial(line);
-      if (special) return <SpecialOrderLine key={`${line.menuItemId}-${i}`} line={line} special={special}><DietMark diet={line.diet} compact /></SpecialOrderLine>;
+      if (special) return <SpecialOrderLine key={`${line.menuItemId}-${i}`} line={line} special={special} saved={!cancelled}><DietMark diet={line.diet} compact /></SpecialOrderLine>;
       return <View key={`${line.menuItemId}-${i}`} role="group" accessibilityLabel={`${line.quantity} × ${line.name}`} style={{ gap: 2 }}><MarketLine left={`${line.quantity} × ${line.name}`} right={formatINRFromPaise(line.lineTotalPaise)} /><DietMark diet={line.diet} compact /></View>;
     })}</View>
     {bill.hasSpecial ? <>
@@ -136,7 +136,7 @@ function Lines({ order }: { order: Order }) {
     <View style={{ borderTopWidth: 1, borderTopColor: colors.border, borderStyle: receiptRule, paddingTop: 10 }}>
       <MarketLine bold left={billLabel(order.status)} right={<Text style={{ color: cancelled ? colors.muted : colors.ink, fontSize: 17, fontWeight: '700', textDecorationLine: cancelled ? 'line-through' : 'none' }}>{formatINRFromPaise(order.totalPaise)}</Text>} />
     </View>
-    {bill.hasSpecial ? <Text style={{ color: colors.primary, fontSize: 14, lineHeight: 20, fontWeight: '700' }}>{savedText(bill.savedPaise)}</Text> : null}
+    {bill.hasSpecial && !cancelled ? <Text style={{ color: colors.primary, fontSize: 14, lineHeight: 20, fontWeight: '700' }}>{savedText(bill.savedPaise)}</Text> : null}
   </MarketSection>;
 }
 
@@ -144,7 +144,7 @@ function DetailRow({ label, children, first = false, wrap = false }: { label: st
   const { colors } = useMarketTheme();
   return <View style={{ flexDirection: 'row', justifyContent: 'space-between', gap: 16, paddingTop: first ? 0 : 10, borderTopWidth: first ? 0 : 1, borderTopColor: colors.border }}>
     <Text style={{ color: colors.muted, fontSize: 15, lineHeight: 22, ...(wrap ? { flexShrink: 1, minWidth: 0 } : {}) }}>{label}</Text>
-    {typeof children === 'string' ? <Text style={{ color: colors.ink, fontSize: 15, lineHeight: 22, flex: 1, textAlign: 'right' }}>{children}</Text> : <View style={{ flex: 1, alignItems: 'flex-end' }}>{children}</View>}
+    {typeof children === 'string' ? <Text style={{ color: colors.ink, fontSize: 15, lineHeight: 22, textAlign: 'right', ...(wrap ? { flexShrink: 0 } : { flex: 1 }) }}>{children}</Text> : <View style={{ flex: 1, alignItems: 'flex-end' }}>{children}</View>}
   </View>;
 }
 

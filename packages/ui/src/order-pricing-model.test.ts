@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { Order, OrderLine } from '@market/core';
-import { dishDiscountText, itemTotalLabel, orderBill, orderLineLabel, orderLineSpecial, ownerBillLabels, ownerLineLabel, ownerPriceLine, savedText, specialPricesLabel } from './order-pricing-model.ts';
+import { dishDiscountText, itemTotalLabel, orderBill, orderLineLabel, orderLineSpecial, showsSaved, ownerBillLabels, ownerLineLabel, ownerPriceLine, savedText, specialPricesLabel } from './order-pricing-model.ts';
 
 // Money is in paise. Butter chicken: menu Rs 250, special Rs 199 (Happy hour), two portions; Dal tadka Rs 300 with no special.
 const happy = { id: 'happy', name: 'Happy hour', kind: 'dish_price' as const, pricePaise: 19900 };
@@ -89,4 +89,14 @@ test('labels: Ammu Sammu says Item total, Kokani Dine Inn says Dishes; the owner
   assert.equal(itemTotalLabel('we'), 'Dishes');
   assert.equal(specialPricesLabel, 'Special prices');
   assert.deepEqual(ownerBillLabels, { itemTotal: 'Item total (menu prices)', special: 'Special prices', subtotal: 'Subtotal', plain: 'Items' });
+});
+
+test('a cancelled order saved nothing: showsSaved is false for it only, and the spoken label can leave the saving out', () => {
+  assert.equal(showsSaved({ status: 'cancelled' }), false);
+  for (const status of ['placed', 'accepted', 'preparing', 'out_for_delivery', 'delivered'] as const) assert.equal(showsSaved({ status }), true);
+  const line = chicken;
+  const special = orderLineSpecial(line)!;
+  assert.match(orderLineLabel(line, special), /You saved/);
+  assert.doesNotMatch(orderLineLabel(line, special, false), /You saved/);
+  assert.match(orderLineLabel(line, special, false), /= ₹/);
 });

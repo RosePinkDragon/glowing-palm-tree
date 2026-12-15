@@ -94,7 +94,9 @@ try {
     const C = orderRow({ ...common, n: 3, status: 'accepted', lines: [{ item: CHICKEN, qty: 1, unit: 25000, special: happy }, { item: DAL, qty: 1, unit: 30000 }], offer: longOffer, discount: 1500 });
     // D: delivered, no dish special at all, with an order discount.
     const D = orderRow({ ...common, n: 4, lines: [{ item: DAL, qty: 1, unit: 30000 }], offer: launch, discount: 3000 });
-    const all = [D, C, B, A];
+    // E: cancelled, one special line and nothing charged: the offer use is given back, so no screen may say "You saved".
+    const E = orderRow({ ...common, n: 5, status: 'cancelled', lines: [{ item: CHICKEN, qty: 1, unit: 25000, special: happy }], offer: null, discount: 0 });
+    const all = [E, D, C, B, A];
     const fx = { orders: all, special: {}, listing: [], menuPrices: { [CHICKEN]: 26000, [DAL]: 30000, [RAITA]: 10000 }, quotes: [], unexpected: [] };
     const dish = (itemId, n) => ({ id: itemId, name: names[itemId], description: 'Synthetic fixture', category_id: category.id, menu_categories: { name: category.name, sort_order: 0 }, price_paise: fx.menuPrices[itemId], available: true, is_demo: false, is_featured: false, sort_order: n, image_url: null });
     const business = () => ({ id: businessId, slug, name: brandName, delivery_fee_paise: fee, min_order_paise: 0, is_demo: false, ordering_enabled: true, accepting_orders: true, contact_phone: '+919876543210' });
@@ -210,6 +212,15 @@ try {
       await text('Total: ₹504').waitFor();
       await noOverflow(page, `${slug} ${width} support`); await targetsBigEnough(page, `${slug} ${width} support`);
       await shot(page, 'support', width);
+
+      // 5b) E, cancelled: the special line keeps its price and chip but claims no saving, on the order page and in history (help lists lines only for the order in progress).
+      await page.goto(`${customer.url}/orders/${E.id}`, { waitUntil: 'networkidle' });
+      await group('Butter chicken: Was 250 rupees, now 199 rupees each × 1 = ₹199').waitFor();
+      await visible(page.getByText('Happy hour', { exact: true })).first().waitFor();
+      await visible(page.getByText(/cancelled/i)).first().waitFor();
+      assert.equal(await visible(page.getByText(/^You saved/)).count(), 0, 'a cancelled order saved nothing (order page)');
+      assert.equal(await page.getByRole('group', { name: /You saved/ }).count(), 0, 'nor in the spoken labels');
+      await noOverflow(page, `${slug} ${width} cancelled`);
 
       // 6) D has no dish special: no new row, label or chip anywhere on its page.
       await page.goto(`${customer.url}/orders/${D.id}`, { waitUntil: 'networkidle' });

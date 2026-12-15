@@ -8,7 +8,7 @@ import { callLink } from './admin-model';
 import { OrderStatusView, orderName, shortTime, type ReorderAction } from './CustomerOrderStatus';
 import { DietMark } from './DietMark';
 import { SpecialOrderLine } from './DishPrice';
-import { orderBill, orderLineSpecial, savedText } from './order-pricing-model';
+import { orderBill, orderLineSpecial, savedText, showsSaved } from './order-pricing-model';
 import { useMarketFonts, useMarketTheme } from './theme';
 import { MarketIcon } from './MarketIcons';
 import { restorePanelFocus } from './AccessiblePanel';
@@ -31,9 +31,9 @@ export function OrderCard({ order, onTrack, onReorder, compact = false }: { orde
     <View style={{ flexDirection: 'row', justifyContent: 'space-between', gap: 8, alignItems: 'center' }}><View style={{ paddingHorizontal: 10, paddingVertical: 4, borderRadius: 999, backgroundColor: activeOrder(order) ? colors.warningTint : order.status === 'cancelled' ? colors.neutralTint : colors.positiveTint, flexShrink: 1 }}><Text style={{ color: activeOrder(order) ? colors.warning : order.status === 'cancelled' ? colors.ink : colors.positive, fontWeight: '700' }}>{label(order)}</Text></View><Text style={{ color: colors.ink, fontWeight: '700' }}>{formatINRFromPaise(order.totalPaise)}</Text></View>
     <Text style={{ color: colors.ink, fontWeight: '700' }}>{`Order ${orderName(order)}`}</Text>
     <MarketText variant="muted">{shortTime(order.createdAtISO)}</MarketText>
-    {order.lines.map((line, i) => { const special = orderLineSpecial(line); return special ? <SpecialOrderLine key={`${line.menuItemId}-${i}`} line={line} special={special}><DietMark diet={line.diet} /></SpecialOrderLine> : <View key={`${line.menuItemId}-${i}`} style={{ gap: 2 }}><MarketText>{line.quantity} × {line.name} · {formatINRFromPaise(line.lineTotalPaise)}</MarketText><DietMark diet={line.diet} /></View>; })}
+    {order.lines.map((line, i) => { const special = orderLineSpecial(line); return special ? <SpecialOrderLine key={`${line.menuItemId}-${i}`} line={line} special={special} saved={showsSaved(order)}><DietMark diet={line.diet} /></SpecialOrderLine> : <View key={`${line.menuItemId}-${i}`} style={{ gap: 2 }}><MarketText>{line.quantity} × {line.name} · {formatINRFromPaise(line.lineTotalPaise)}</MarketText><DietMark diet={line.diet} /></View>; })}
     <MarketText>Delivery: {formatINRFromPaise(order.deliveryFeePaise)}</MarketText>
-    {orderBill(order).hasSpecial ? <MarketText>{savedText(orderBill(order).savedPaise)}</MarketText> : null}
+    {orderBill(order).hasSpecial && showsSaved(order) ? <MarketText>{savedText(orderBill(order).savedPaise)}</MarketText> : null}
     {onTrack ? <MarketButton label={`${activeOrder(order) ? 'Track order' : 'View order'} ${orderName(order)}`} variant={activeOrder(order) ? 'primary' : 'secondary'} onPress={onTrack} /> : null}
     {!activeOrder(order) && onReorder ? <Pressable ref={trigger} accessibilityRole="button" accessibilityLabel={`Reorder order ${orderName(order)}`} onPress={() => onReorder(order, restoreFocus)} style={{ minHeight: 48, alignItems: 'center', justifyContent: 'center', borderRadius: 12, borderWidth: 1, borderColor: colors.primary, backgroundColor: colors.surface }}><Text style={{ color: colors.primary, fontWeight: '700' }}>Reorder</Text></Pressable> : null}
   </View>;
@@ -41,9 +41,9 @@ export function OrderCard({ order, onTrack, onReorder, compact = false }: { orde
     <MarketText variant="heading">{`Order ${orderName(order)}`}</MarketText>
     <MarketText>Status: {label(order)}</MarketText>
     <MarketText variant="muted">{shortTime(order.createdAtISO)}</MarketText>
-    {order.lines.map((line, i) => { const special = orderLineSpecial(line); return special ? <SpecialOrderLine key={`${line.menuItemId}-${i}`} line={line} special={special}><DietMark diet={line.diet} /></SpecialOrderLine> : <View key={`${line.menuItemId}-${i}`} style={{ gap: 4 }}><MarketText>{line.quantity} × {line.name} · {formatINRFromPaise(line.lineTotalPaise)}</MarketText><DietMark diet={line.diet} /></View>; })}
+    {order.lines.map((line, i) => { const special = orderLineSpecial(line); return special ? <SpecialOrderLine key={`${line.menuItemId}-${i}`} line={line} special={special} saved={showsSaved(order)}><DietMark diet={line.diet} /></SpecialOrderLine> : <View key={`${line.menuItemId}-${i}`} style={{ gap: 4 }}><MarketText>{line.quantity} × {line.name} · {formatINRFromPaise(line.lineTotalPaise)}</MarketText><DietMark diet={line.diet} /></View>; })}
     <MarketText>Delivery: {formatINRFromPaise(order.deliveryFeePaise)} · Total: {formatINRFromPaise(order.totalPaise)}</MarketText>
-    {orderBill(order).hasSpecial ? <MarketText>{savedText(orderBill(order).savedPaise)}</MarketText> : null}
+    {orderBill(order).hasSpecial && showsSaved(order) ? <MarketText>{savedText(orderBill(order).savedPaise)}</MarketText> : null}
     {onTrack ? <MarketButton label={`${activeOrder(order) ? 'Track order' : 'View order'} ${orderName(order)}`} variant={activeOrder(order) ? 'primary' : 'secondary'} onPress={onTrack} /> : null}
     {!activeOrder(order) && onReorder ? <Pressable ref={trigger} accessibilityRole="button" accessibilityLabel={`Reorder order ${orderName(order)}`} onPress={() => onReorder(order, restoreFocus)} style={{ minHeight: 48, paddingHorizontal: 22, paddingVertical: 12, alignItems: 'center', justifyContent: 'center', borderRadius: 999, backgroundColor: colors.primary }}>
       <Text style={{ color: colors.onPrimary, fontSize: 15, lineHeight: 22, fontWeight: '700' }}>Reorder</Text>
