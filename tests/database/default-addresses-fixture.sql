@@ -1,3 +1,7 @@
+-- Customers and saved addresses for default-addresses.sql and default-addresses-races.sh (#188). run.sh applies this after the migrations,
+-- the seed and helpers.sql. The migration history is folded into the baseline (#368), so there is no moment "before the migration" to
+-- write legacy rows at; the suite checks the default-address behaviour (preference, oldest address with the lowest ID as tie-breaker,
+-- promotion on delete) on these rows. Synthetic data only.
 insert into auth.users(id) values
   ('18800000-0000-4000-8000-000000000001'), ('18800000-0000-4000-8000-000000000002'),
   ('18800000-0000-4000-8000-000000000003');

@@ -105,7 +105,7 @@ The tables above describe the original audit. This follow-up keeps every other c
 
 ### Reproduction and results
 
-Use `git show 54b13db:<test-path>` for the baseline. Copy the focused tests and their imports into temporary directories preserving relative paths. Run the full files below with the original source, then with each independent substitution. For SQL, use a fresh local database per entry. Load `tests/database/fixture.sql` and a copy of `supabase/migrations/20261210180000_performance_collector.sql` before running the SQL test. The SQL count excludes loop iterations and exception handlers.
+Use `git show 54b13db:<test-path>` for the baseline. Copy the focused tests and their imports into temporary directories preserving relative paths. Run the full files below with the original source, then with each independent substitution. For SQL, use a fresh local database per entry. Load `tests/database/fixture.sql` and `supabase/migrations/20261117000000_baseline.sql` (it holds the performance collector, folded in from `20261210180000_performance_collector.sql` by #368) before running the SQL test. The SQL count excludes loop iterations and exception handlers.
 
 ```sh
 time node --test --test-isolation=none packages/notifications/test/performance.test.ts

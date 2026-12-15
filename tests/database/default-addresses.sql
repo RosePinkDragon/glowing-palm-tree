@@ -1,11 +1,5 @@
 begin;
 
-select public.test_assert((select count(*)=2 and bool_and(
-  address_id = case customer_id
-    when '18800000-0000-4000-8000-000000000001' then '18810000-0000-4000-8000-000000000002'::uuid
-    when '18800000-0000-4000-8000-000000000002' then '18810000-0000-4000-8000-000000000004'::uuid end)
-  from customer_lifecycle_private.address_default_preferences where customer_id::text like '18800000-%'),
-  'backfill chooses the earliest address, breaks ties by ID and skips empty books');
 select public.test_assert(not has_function_privilege('anon','public.set_default_address(uuid)','execute')
   and not has_function_privilege('service_role','public.set_default_address(uuid)','execute')
   and has_function_privilege('authenticated','public.set_default_address(uuid)','execute')

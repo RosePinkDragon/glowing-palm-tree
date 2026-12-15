@@ -33,19 +33,11 @@ for db in all_fresh all_existing; do
     sql_cmd 'create extension if not exists postgis with schema public'
   fi
   # Apply the baseline before seed, proving sample data can be bootstrapped safely.
-  for migration in supabase/migrations/*.sql; do
-    if [[ "$migration" == supabase/migrations/20261210120000_default_delivery_address.sql ]]; then
-      sql_file tests/database/default-addresses-before-migration.sql
-    fi
-    if [[ "$migration" == supabase/migrations/20261215120000_dish_offers.sql ]]; then
-      sql_file tests/database/offers-dish-before-migration.sql
-    fi
-    sql_file "$migration"
-  done
+  for migration in supabase/migrations/*.sql; do sql_file "$migration"; done
   sql_file supabase/seed.sql
   sql_file tests/database/helpers.sql
-  # The legacy offers written before the dish-offers migration (removes them again).
-  sql_file tests/database/offers-dish-upgrade.sql
+  # Customers and saved addresses for default-addresses.sql and default-addresses-races.sh (committed, like the old pre-migration rows).
+  sql_file tests/database/default-addresses-fixture.sql
   for suite in "${self_contained[@]}"; do sql_file "tests/database/$suite.sql"; done
   sql_file tests/database/final-fixture.sql
   for suite in "${shared_fixture[@]}"; do sql_file "tests/database/$suite.sql"; done
