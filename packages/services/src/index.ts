@@ -392,6 +392,22 @@ export class OfferDishesError extends ServiceError {
     this.name = 'OfferDishesError'; this.offer = offer; this.dishesSaved = dishesSaved;
   }
 }
+/** One offer that lists a dish. */
+export interface DishOfferRef { menuItemId: string; offerId: string; name: string }
+/**
+ * A dish that sits in an offer cannot be deleted (the offer_dishes foreign key is RESTRICT, whatever the offer's state). `code` is DISH_IN_OFFER.
+ * `offerNames` are the offers that hold it, or empty when they could not be read.
+ */
+export class DishInOfferError extends ServiceError {
+  readonly offerNames: readonly string[];
+  constructor(offerNames: readonly string[] = [], cause?: unknown) {
+    super('INVALID_MENU_ITEM', "This dish is part of an offer, so it can't be deleted. You can mark it unavailable instead.", cause, 'DISH_IN_OFFER');
+    this.name = 'DishInOfferError'; this.offerNames = offerNames;
+  }
+}
+/** Is this the database refusing to delete a dish because an offer lists it (foreign key violation on offer_dishes)? Other foreign keys are not this. */
+export const isDishInOfferViolation = (error: { code?: string; message?: string; details?: string | null } | null | undefined): boolean =>
+  !!error && error.code === '23503' && /offer_dishes/.test(`${error.message ?? ''} ${error.details ?? ''}`);
 const offerKinds: ReadonlySet<string> = new Set(['percent', 'flat', 'free_delivery', 'dish_price']);
 const clockPattern = /^(?:[01][0-9]|2[0-3]):[0-5][0-9]$/;
 const instant = (v: unknown): number | null => typeof v === 'string' && v.trim() !== '' && Number.isFinite(Date.parse(v)) ? Date.parse(v) : null;
@@ -1643,8 +1659,10 @@ export function createMarketServices(options: ServiceOptions) {
     const db = requireClient(); const business = await requireAdminBusiness();
     const { data, error } = await db.from('menu_items').delete().eq('id', id).eq('business_id', business.id).select('id').maybeSingle();
     inactiveSessionError(error);
-    if (error?.code === '23503' && /offer_dishes_menu_fk/.test(`${error.message} ${error.details ?? ''}`)) {
-      throw new ServiceError('INVALID_MENU_ITEM', 'This dish belongs to an offer. Mark it unavailable instead.', error, 'DISH_IN_OFFER');
+    if (isDishInOfferViolation(error)) {
+      // Name the offers when they can be read; the dish is blocked either way.
+      const names = await listDishOffers(id).then(refs => refs.map(ref => ref.name), () => []);
+      throw new DishInOfferError(names, error);
     }
     fail(error, 'Could not delete menu item');
     if (!data) throw new ServiceError('NOT_FOUND', 'Menu item was not found in this business.');
@@ -1815,6 +1833,22 @@ export function createMarketServices(options: ServiceOptions) {
     if (disposed || generation !== started) throw new ServiceError('SESSION_CHANGED', 'Your session changed. Reload your offers.');
     const now = new Date();
     return data.map(row => mapOwnerOffer(row, stats === 'unknown' ? stats : stats.get((row as { id: string }).id), now));
+  };
+  /** The offers that list one dish, by name. Owners read their own offers and offer_dishes; the caller treats a failure as "not known". */
+  const listDishOffers = async (menuItemId: string): Promise<DishOfferRef[]> => {
+    if (typeof menuItemId !== 'string' || !orderIdPattern.test(menuItemId)) throw new ServiceError('INVALID_MENU_ITEM', 'Choose a dish.');
+    const db = requireClient(), started = generation;
+    const business = await requireAdminBusiness();
+    const { data, error } = await db.from('offer_dishes').select('menu_item_id, offers(id, name)').eq('business_id', business.id).eq('menu_item_id', menuItemId);
+    fail(error, 'Could not load the dish\'s offers');
+    if (disposed || generation !== started) throw new ServiceError('SESSION_CHANGED', 'Your session changed. Reload the menu.');
+    if (!Array.isArray(data)) throw new ServiceError('INVALID_RESPONSE', 'The server returned invalid offers.');
+    const refs = data.map((row: { menu_item_id?: unknown; offers?: unknown }) => {
+      const offer = (Array.isArray(row?.offers) ? row.offers[0] : row?.offers) as { id?: unknown; name?: unknown } | null | undefined;
+      if (typeof row?.menu_item_id !== 'string' || typeof offer?.id !== 'string' || typeof offer.name !== 'string' || !offer.name.trim()) throw new ServiceError('INVALID_RESPONSE', 'The server returned invalid offers.');
+      return { menuItemId: row.menu_item_id, offerId: offer.id, name: offer.name.trim() };
+    });
+    return refs.sort((a, b) => a.name.localeCompare(b.name) || a.offerId.localeCompare(b.offerId));
   };
   /** Offers applied on one India-time day, from non-cancelled orders' own snapshots (no migration, no live offers table), plus, for today, the active offers not used yet. */
   const getDayOffers = async (dateISO: string): Promise<DayOffers> => {
@@ -2175,7 +2209,7 @@ export function createMarketServices(options: ServiceOptions) {
   const registerDeviceToken = (token: string, sessionAccessToken: string) => deviceTokenRpc('register_device_token', token, sessionAccessToken);
   const unregisterDeviceToken = (token: string, sessionAccessToken: string) => deviceTokenRpc('unregister_device_token', token, sessionAccessToken);
   const dispose = () => { if (disposed) return; disposed = true; clearSubscriptions(); for (const unsubscribe of [...publicSubscriptions]) unsubscribe(); authListener?.unsubscribe(); };
-  return { mode: client ? 'backend' as const : 'demo' as const, audience, persistenceAvailable: persistence.isAvailable, dispose, auth, joinBusiness, leaveBusiness, getMyRestaurants, getBusiness, getMenu, getOrders, getOrderHistory, getActiveOrders, getCustomerOrder, findOrderByAttempt, getProfile, saveProfile, isAdmin, getOwnerDisplayName, getOwnerProfile, setOwnerDisplayName, listOwners, listOwnerEvents, addOwner, removeOwner, checkOrderBudget, resetOrderBudget, getRestaurantSettings, saveRestaurantSettings, saveOpeningHours, getCategories, saveCategory, deleteCategory, saveMenuItem, deleteMenuItem, setMenuItemAvailability, reorderMenuItems, reorderCategories, getDailySummary, uploadMenuPhoto, removeMenuPhoto, retryMenuPhotoCleanup, placeOrder, listActiveOffers, listActiveDishOffers, checkOfferCode, quoteOrder, listOffers, getDayOffers, createOffer, updateOffer, pauseOffer, resumeOffer, endOffer, listAddresses, saveAddress, deleteAddress, setDefaultAddress, transitionOrder, subscribeOrders, setAcceptingOrders, subscribeBusinessState, registerDeviceToken, unregisterDeviceToken, requestAccountDeletion };
+  return { mode: client ? 'backend' as const : 'demo' as const, audience, persistenceAvailable: persistence.isAvailable, dispose, auth, joinBusiness, leaveBusiness, getMyRestaurants, getBusiness, getMenu, getOrders, getOrderHistory, getActiveOrders, getCustomerOrder, findOrderByAttempt, getProfile, saveProfile, isAdmin, getOwnerDisplayName, getOwnerProfile, setOwnerDisplayName, listOwners, listOwnerEvents, addOwner, removeOwner, checkOrderBudget, resetOrderBudget, getRestaurantSettings, saveRestaurantSettings, saveOpeningHours, getCategories, saveCategory, deleteCategory, saveMenuItem, deleteMenuItem, listDishOffers, setMenuItemAvailability, reorderMenuItems, reorderCategories, getDailySummary, uploadMenuPhoto, removeMenuPhoto, retryMenuPhotoCleanup, placeOrder, listActiveOffers, listActiveDishOffers, checkOfferCode, quoteOrder, listOffers, getDayOffers, createOffer, updateOffer, pauseOffer, resumeOffer, endOffer, listAddresses, saveAddress, deleteAddress, setDefaultAddress, transitionOrder, subscribeOrders, setAcceptingOrders, subscribeBusinessState, registerDeviceToken, unregisterDeviceToken, requestAccountDeletion };
 }
 
 export type MarketServices = ReturnType<typeof createMarketServices>;

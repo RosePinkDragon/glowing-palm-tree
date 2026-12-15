@@ -57,6 +57,7 @@ try {
         if (url.origin === admin.url) return route.fallback();
         assert.equal(url.origin, api, 'no third-party requests');
         const json = (value, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(value) });
+        if (url.pathname === '/rest/v1/offer_dishes') return json([]); // the dish editor asks which offers hold the dish (#182 D4b)
         if (url.pathname === '/auth/v1/token') return json(session);
         if (url.pathname === '/auth/v1/user') return json(user);
         if (url.pathname.startsWith('/storage/v1/object/public/')) return route.fulfill({ status: 200, contentType: 'image/png', body: png });

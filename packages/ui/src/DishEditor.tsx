@@ -14,6 +14,7 @@ import { dishDraftErrors, dishSortOrder, featuredLabel, makeRealDish, sampleDish
 import { parseRupees, rupeesInput } from './admin-model';
 import { AccessiblePanel, capturePanelFocus, restorePanelFocus } from './AccessiblePanel';
 import { dishIsDirty } from './discard-model';
+import { cleanOfferNames, dishDeleteCopy, dishInOfferFromError, dishInOfferMessage, inOfferNote, markedUnavailableNote } from './dish-delete-model';
 import { useDiscardGuard } from './DiscardGuard';
 import { preparePhotoForUpload } from './photo-compress';
 import { PHOTO_INPUT_BYTES, PHOTO_INPUT_SIZE_ERROR, prepareNativePhoto, type validateNativePhoto } from './native-photo-compress';
@@ -44,40 +45,65 @@ export function DishEditor({ item, items, categories, services, onClose, onSaved
   const [conflict, setConflict] = useState(false);
   const [deleteError, setDeleteError] = useState('');
   const [confirmDelete, setConfirmDelete] = useState(false);
+  // The offers that hold this dish, as last read (empty: none, or not known). `blocked` is set while the delete panel explains why the dish cannot be deleted.
+  const [inOffers, setInOffers] = useState<string[]>([]);
+  const [blocked, setBlocked] = useState<string[] | null>(null);
   const [photoOpen, setPhotoOpen] = useState(false);
   const [pickerOpen, setPickerOpen] = useState(false);
   const [note, setNote] = useState('');
   const [failedPhoto, setFailedPhoto] = useState<string | null>(null);
   const trigger = useRef<HTMLElement | null>(null);
   const [openedItem] = useState(item);
+  // Best effort: when the offers cannot be read the note is simply absent, and deleting still explains itself from the server's refusal.
+  const openedId = openedItem?.id;
+  useEffect(() => {
+    if (!openedId || demo) return;
+    let live = true;
+    services.listDishOffers(openedId).then(refs => { if (live) setInOffers(cleanOfferNames(refs.map(ref => ref.name))); }, () => {});
+    return () => { live = false; };
+  }, [openedId, demo, services]);
   // The photo and delete controls use the latest list copy. Dish saves compare against the opened snapshot.
   const latest = item ? items.find(entry => entry.id === item.id) ?? item : undefined;
   const errors = dishDraftErrors(draft, categories.map(category => category.id), parseRupees(draft.price));
   const shown: DishDraftErrors = validation ? errors : {};
   const set = (changes: Partial<DishDraft>) => setDraft(current => ({ ...current, ...changes }));
   const category = categories.find(entry => entry.id === draft.categoryId);
-  const save = async (next: DishDraft = draft) => {
-    if (busy || conflict) return;
+  const save = async (next: DishDraft = draft, savedNote?: string): Promise<boolean> => {
+    if (busy || conflict) return false;
     const invalid = (Object.keys(fieldIds) as (keyof DishDraftErrors)[]).find(key => errors[key]);
-    if (invalid) { setValidation(true); focusById(fieldIds[invalid]); return; }
+    if (invalid) { setValidation(true); focusById(fieldIds[invalid]); return false; }
     setBusy('save'); setError(''); setNote('');
     try {
       await services.saveMenuItem({ id: draft.id, name: draft.name.trim(), description: draft.description.trim(), categoryId: draft.categoryId, pricePaise: parseRupees(draft.price)!, diet: next.diet, isAvailable: next.isAvailable, isFeatured: next.isFeatured, isDemo: next.isDemo, sortOrder: dishSortOrder(items, draft.categoryId, openedItem) }, openedItem);
       setBaseline(next); setDraft(next);
-      await onSaved(next.id ? 'Dish saved.' : 'Dish added. Open it again to add a photo.');
+      await onSaved(savedNote ?? (next.id ? 'Dish saved.' : 'Dish added. Open it again to add a photo.'));
+      return true;
     } catch (e) {
       setConflict(e instanceof ServiceError && e.code === 'MENU_CHANGED');
       setError(message(e));
+      return false;
     } finally { setBusy(null); }
   };
   const remove = async () => {
     if (!latest || busy) return;
     setBusy('delete'); setDeleteError('');
     try { await services.deleteMenuItem(latest.id); await onDeleted(latest.name); }
-    catch (e) { setDeleteError(message(e)); } finally { setBusy(null); }
+    catch (e) {
+      // A dish that joined an offer after this editor opened is refused by the server; that alone is enough to explain it.
+      const names = dishInOfferFromError(e);
+      if (names) { const known = names.length ? names : inOffers; setInOffers(known); setBlocked(known); }
+      else setDeleteError(message(e));
+    } finally { setBusy(null); }
+  };
+  /** Switch the dish off through the normal save (same version check). The panel closes either way: on success the editor closes, on failure the error shows beside Save. */
+  const markUnavailable = async () => {
+    if (!latest || busy) return;
+    const next = { ...draft, isAvailable: false };
+    if (Object.values(errors).some(Boolean)) { setConfirmDelete(false); setBlocked(null); void save(next); return; } // the form shows what to fix and focuses it
+    if (!await save(next, markedUnavailableNote(latest.name))) closeDelete();
   };
   const guard = useDiscardGuard(dishIsDirty(baseline, draft), onClose, !!busy);
-  const closeDelete = () => { setConfirmDelete(false); restorePanelFocus(trigger.current); };
+  const closeDelete = () => { setConfirmDelete(false); setBlocked(null); setDeleteError(''); restorePanelFocus(trigger.current); };
   const closePhoto = () => { setPhotoOpen(false); restorePanelFocus(trigger.current); };
   const photo = latest?.imageUrl?.replace(/\/card\.webp$/, '/detail.webp');
   // Owners' Edit dish (#114): brand body face and lighter (still 3:1) field outlines.
@@ -168,7 +194,9 @@ export function DishEditor({ item, items, categories, services, onClose, onSaved
       <MarketButton label={sampleDishCopy.action} variant="secondary" disabled={!!busy || demo || conflict} onPress={() => void save(makeRealDish(draft))} />
     </View> : null}
 
-    {item ? <Pressable accessibilityRole="button" disabled={demo || !!busy} accessibilityState={{ disabled: demo || !!busy }} onPress={() => { trigger.current = capturePanelFocus(); setDeleteError(''); setConfirmDelete(true); }}
+    {item && inOfferNote(inOffers) ? <Text nativeID="dish-in-offer" style={{ color: colors.muted, fontSize: 15, lineHeight: 22, ...body}}>{inOfferNote(inOffers)}</Text> : null}
+
+    {item ? <Pressable accessibilityRole="button" disabled={demo || !!busy} accessibilityState={{ disabled: demo || !!busy }} onPress={() => { trigger.current = capturePanelFocus(); setDeleteError(''); setBlocked(inOffers.length ? inOffers : null); setConfirmDelete(true); }}
       style={({ pressed }) => ({ alignSelf: 'flex-start', minHeight: 48, flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 4, opacity: demo || busy ? 0.5 : pressed ? 0.7 : 1 })}>
       <MarketIcon name="trash" color={colors.danger} size={18} />
       <Text style={{ color: colors.danger, fontSize: 16, ...bold }}>Delete this dish</Text>
@@ -176,7 +204,16 @@ export function DishEditor({ item, items, categories, services, onClose, onSaved
     </View>
 
     {photoOpen && latest ? <MenuPhotoEditor item={latest} services={services} onClose={closePhoto} onSaved={async text => { if (!await reload()) throw new Error('Could not reload the menu. Retry loading before changing the photo.'); setNote(text); }} /> : null}
-    {confirmDelete && latest ? <AccessiblePanel title={`Delete ${latest.name}?`} onClose={() => { if (!busy) closeDelete(); }}>
+    {confirmDelete && latest && blocked ? <AccessiblePanel title={dishDeleteCopy.title} onClose={() => { if (!busy) closeDelete(); }}>
+      <Text style={{ color: colors.ink, fontSize: 16, lineHeight: 25, ...bold}}>{latest.name}</Text>
+      <Text nativeID="dish-in-offer-reason" style={{ color: colors.ink, fontSize: 16, lineHeight: 25, ...body}}>{dishInOfferMessage(blocked, !latest.isAvailable)}</Text>
+      {latest.isAvailable ? <>
+        {dishIsDirty(baseline, draft) ? <MarketText variant="muted">Your other changes on this form are saved too.</MarketText> : null}
+        <MarketButton label={busy === 'save' ? dishDeleteCopy.markingUnavailable : dishDeleteCopy.markUnavailable} disabled={!!busy || demo || conflict} onPress={() => void markUnavailable()} />
+      </> : null}
+      <MarketButton label={dishDeleteCopy.keep} variant="secondary" disabled={!!busy} onPress={closeDelete} />
+    </AccessiblePanel> : null}
+    {confirmDelete && latest && !blocked ? <AccessiblePanel title={`Delete ${latest.name}?`} onClose={() => { if (!busy) closeDelete(); }}>
       <MarketText>This removes the dish from the menu. Customers will no longer see it.</MarketText>
       {deleteError ? <MarketStatus kind="error" title="Could not delete dish" message={deleteError} /> : null}
       <MarketButton label={busy === 'delete' ? 'Deleting…' : 'Delete dish'} disabled={!!busy} onPress={() => void remove()} />
