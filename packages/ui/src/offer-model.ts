@@ -13,27 +13,29 @@ export function bannerText(offers: readonly ActiveOffer[]): string | null {
   if (!offers.length) return null;
   return offerDescription(offers[0]) + (offers.length > 1 ? ` (+${offers.length - 1} more)` : '');
 }
-/** "Add Rs 50 more to get 20% off". */
-export function nudgeText(n: OfferNudge): string {
+/** What the cart holds of dish special prices, for coupon wording: a special-price dish is left out of every order-level offer and coupon (#182). */
+export type SpecialsContext = { hasSpecial: boolean; allSpecial: boolean };
+/** "Add Rs 50 more to get 20% off". With special-price dishes in the cart the server counts only the others: "Add Rs 50 more of regular-price dishes to get 20% off". */
+export function nudgeText(n: OfferNudge, specials?: SpecialsContext): string {
   const prize = n.kind === 'percent' ? `${n.value}% off` : n.kind === 'flat' ? `${money(n.value ?? 0)} off` : 'free delivery';
-  return `Add ${money(n.shortfallPaise)} more to get ${prize}`;
+  return `Add ${money(n.shortfallPaise)} more${specials?.hasSpecial ? ' of regular-price dishes' : ''} to get ${prize}`;
 }
 export const retryMinutes = (seconds: number | undefined) => Math.max(1, Math.ceil((seconds ?? 60) / 60));
 
 type Rejection = { reason: OfferReason; shortfallPaise?: number; retryAfterSeconds?: number };
 /** Friendly text for a code the server refused (entered, re-quoted or at place time). Server wording is never shown. */
-export function offerErrorMessage(e: Rejection): string {
+export function offerErrorMessage(e: Rejection, specials?: SpecialsContext): string {
   switch (e.reason) {
     case 'not_found': case 'ended': return 'This code isn\'t valid';
     case 'used_up': return 'This offer has run out';
     case 'rate_limited': return `Too many tries. Try again in ${retryMinutes(e.retryAfterSeconds)} min`;
-    case 'min_order': return e.shortfallPaise ? `Add ${money(e.shortfallPaise)} more to use this code` : 'Your order is below the minimum for this code';
+    case 'min_order': return e.shortfallPaise ? `Add ${money(e.shortfallPaise)} more${specials?.hasSpecial ? ' of regular-price dishes' : ''} to use this code` : 'Your order is below the minimum for this code';
     case 'first_order_only': return 'This code is only for your first order here';
     case 'per_customer_limit': return 'You\'ve already used this code';
     case 'paused': return 'This code isn\'t active right now';
     case 'not_started': return 'This code hasn\'t started yet';
     case 'outside_window': return 'This code isn\'t available at this time of day';
-    case 'no_benefit': return 'This code wouldn\'t save anything on this order';
+    case 'no_benefit': return specials?.allSpecial ? 'Special-price dishes aren\'t included in coupons, so this code wouldn\'t save anything here.' : 'This code wouldn\'t save anything on this order';
     default: return 'This code can\'t be used on this order';
   }
 }
@@ -49,8 +51,11 @@ export function offerChangedMessage(e: Rejection, totalPaise: number | null): st
 }
 
 /** Everything that decides whether a quote is still about this cart (prices and fee included, so a menu refresh re-quotes). */
-export function quoteSignature(lines: readonly CartLine[], feePaise: number, minPaise: number): string {
-  return JSON.stringify([feePaise, minPaise, lines.map(l => [l.item.id, l.quantity, l.item.pricePaise])]);
+export function quoteSignature(lines: readonly CartLine[], feePaise: number, minPaise: number, specials?: ReadonlyMap<string, { offerId: string; specialPricePaise: number }>): string {
+  const rows = lines.map(l => [l.item.id, l.quantity, l.item.pricePaise]);
+  // The special prices on these lines too (dish, offer, price): a special that starts or ends re-quotes the cart. No special: exactly the old signature.
+  const active = lines.flatMap(({ item }) => { const special = specials?.get(item.id); return special ? [[item.id, special.offerId, special.specialPricePaise]] : []; });
+  return JSON.stringify(active.length ? [feePaise, minPaise, rows, active] : [feePaise, minPaise, rows]);
 }
 /** Dish discounts are bound to the exact quoted lines, so retain the full validated quote. */
 export type QuotedOffer = PricingTerms | Pick<PricingTerms, 'discount_paise' | 'offer'>;
@@ -58,11 +63,14 @@ export function quotedOffer(pricing: PricingTerms | null | undefined): QuotedOff
   if (pricing?.dish_discount_paise) return pricing;
   return pricing?.offer && pricing.discount_paise ? { discount_paise: pricing.discount_paise, offer: pricing.offer } : null;
 }
-/** What the bill shows: the discount, the amount to pay and what the customer saved (the discount; free delivery saves the fee). */
-export function billTotals(subtotalPaise: number, feePaise: number, offer: QuotedOffer | null) {
+/**
+ * What the bill shows: the order discount, the amount to pay and what the customer saved (the discount; free delivery saves the fee).
+ * `subtotalPaise` is the EFFECTIVE subtotal (special prices applied). With dish special prices the quote's amounts are used and `dishSavingsPaise` is the
+ * special-price saving, kept apart from the order discount: total = subtotal + delivery - discount. Without them the result has no such key, as before.
+ */
+export function billTotals(subtotalPaise: number, feePaise: number, offer: QuotedOffer | null): { discountPaise: number; totalPaise: number; dishSavingsPaise?: number } {
   if (offer && 'lines' in offer && offer.dish_discount_paise) {
-    // The bill starts at menu prices and has one savings row. Both amounts come from the quote.
-    return { discountPaise: offer.dish_discount_paise + (offer.discount_paise ?? 0), totalPaise: offer.total_paise };
+    return { discountPaise: offer.discount_paise ?? 0, dishSavingsPaise: offer.dish_discount_paise, totalPaise: offer.total_paise };
   }
   const discountPaise = Math.min(offer?.discount_paise ?? 0, subtotalPaise + feePaise);
   return { discountPaise, totalPaise: subtotalPaise + feePaise - discountPaise };

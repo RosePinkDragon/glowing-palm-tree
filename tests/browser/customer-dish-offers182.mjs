@@ -6,7 +6,7 @@ import { profilesUnavailable, cartReady } from './otp-login.mjs';
 
 // #182 slice D3a-1b: dish special prices on the customer menu. Real built exports of both brands, synthetic HTTP only.
 // a) the menu row (struck price, special, chip, spoken label, "Free", nothing for an equal price, an 80-character name, a long offer name, no overflow, no motion);
-// b) the dish sheet ("You save", the Add total) while the cart keeps menu prices; c) the fake clock moving a window edge with no new request;
+// b) the dish sheet ("You save", the Add total) while the cart STORES menu prices and shows the special as an estimate (D3a-2); c) the fake clock moving a window edge with no new request;
 // d) a failing or empty listing; e) demo mode; f) first-order-only specials for a customer who has ordered; g) featured dishes (the Ammu special card, the Kokani
 // signature carousel); h) the refresh lifecycle on a fake clock: one request per burst of events, the 30 s gap, a hidden tab, the 5-minute timer, a stale answer.
 const api = 'https://market-fixture.supabase.co';
@@ -165,7 +165,7 @@ try {
       await noOverflow(page, `${slug} ${width} menu`);
       if (width === 390) await page.screenshot({ path: `${shots}/${slug}-dish-specials-menu-390.png`, fullPage: true });
 
-      // b) The dish sheet: savings and the Add total follow the quantity, and the cart keeps menu prices.
+      // b) The dish sheet: savings and the Add total follow the quantity, and the cart stores menu prices (it shows the special as an estimate, D3a-2).
       await row(longName).click();
       const dialog = page.getByRole('dialog'); await dialog.waitFor();
       await dialog.getByText('You save ₹51', { exact: true }).waitFor();
@@ -178,12 +178,12 @@ try {
       if (width === 390) await page.screenshot({ path: `${shots}/${slug}-dish-specials-sheet-390.png` });
       await add.click(); await dialog.waitFor({ state: 'hidden' });
       await visible(page.getByRole('button', { name: /^Cart \(2\)/ })).click(); await cartReady(page);
-      await visible(page.getByText('₹500', { exact: true })).first().waitFor();
-      assert.equal(await visible(page.getByText('₹398')).count(), 0, 'the cart does not use the special price');
-      assert.equal(await visible(page.getByText('₹199')).count(), 0, 'no special price in the cart');
+      // D3a-2: the cart shows what the server will charge (here the quote fixture answers nothing, so the estimate from the special on screen): Rs 398, the menu total struck.
+      await visible(page.getByText('₹398', { exact: true })).first().waitFor();
+      assert.equal(await visible(page.getByText('₹500', { exact: true })).count(), 1, 'the menu total is shown struck, once');
       const stored = await page.evaluate(() => Object.entries({ ...localStorage }).concat(Object.entries({ ...sessionStorage })).map(([key, value]) => `${key}=${value}`).join('\n'));
       assert.doesNotMatch(stored, /19900|specialPrice|special_price|Happy|Free dessert|dish_offer/, 'specials are never stored');
-      assert.match(stored, /25000/, 'the cart stored the menu price');
+      assert.match(stored, /25000/, 'the cart stored the menu price (the cart shows the special as an estimate)');
       await context.close();
     }
 
