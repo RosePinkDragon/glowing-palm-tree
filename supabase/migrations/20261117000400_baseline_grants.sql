@@ -421,3 +421,48 @@ GRANT SELECT (created_at, id, order_id, status)
 GRANT INSERT (full_name),
       UPDATE (full_name)
     ON TABLE public.profiles TO authenticated;
+
+-- Private-schema functions: also revoke from the API roles that hold no privilege on them ---------------
+-- A no-op where no default privileges exist; closes them where default privileges grant EXECUTE on new functions.
+REVOKE ALL ON FUNCTION customer_lifecycle_private.clear_account_active_data(uuid,timestamp with time zone) FROM anon, authenticated, service_role;
+REVOKE ALL ON FUNCTION customer_lifecycle_private.join_business(text) FROM anon, service_role;
+REVOKE ALL ON FUNCTION customer_lifecycle_private.leave_business(text,uuid,uuid) FROM anon, service_role;
+REVOKE ALL ON FUNCTION customer_lifecycle_private.lock_account(uuid) FROM anon, authenticated, service_role;
+REVOKE ALL ON FUNCTION customer_lifecycle_private.order_snapshot_retention() FROM anon, authenticated, service_role;
+REVOKE ALL ON FUNCTION customer_lifecycle_private.request_account_deletion() FROM anon, service_role;
+REVOKE ALL ON FUNCTION customer_lifecycle_private.require_active_session(uuid) FROM anon, authenticated, service_role;
+REVOKE ALL ON FUNCTION customer_lifecycle_private.stamp_customer_deleted() FROM anon, authenticated, service_role;
+REVOKE ALL ON FUNCTION menu_photo_private.track_photo() FROM anon, authenticated;
+REVOKE ALL ON FUNCTION offers_private.apply_dish_offers(uuid,uuid,jsonb,timestamp with time zone,uuid[]) FROM anon, authenticated, service_role;
+REVOKE ALL ON FUNCTION offers_private.build_quote(integer,integer,bigint,jsonb,jsonb) FROM anon, authenticated, service_role;
+REVOKE ALL ON FUNCTION offers_private.check_offer_code(text,text) FROM anon, service_role;
+REVOKE ALL ON FUNCTION offers_private.enforce_order_budget() FROM anon, authenticated, service_role;
+REVOKE ALL ON FUNCTION offers_private.evaluate(offers,uuid,bigint,bigint,timestamp with time zone) FROM anon, authenticated, service_role;
+REVOKE ALL ON FUNCTION offers_private.guard_offer() FROM anon, authenticated, service_role;
+REVOKE ALL ON FUNCTION offers_private.list_active_dish_offers(text) FROM service_role;
+REVOKE ALL ON FUNCTION offers_private.list_active_offers(text) FROM service_role;
+REVOKE ALL ON FUNCTION offers_private.lock_offers(uuid,uuid,text) FROM anon, authenticated, service_role;
+REVOKE ALL ON FUNCTION offers_private.order_budget_count(uuid,uuid,timestamp with time zone) FROM anon, authenticated, service_role;
+REVOKE ALL ON FUNCTION offers_private.order_budget_limit() FROM anon, authenticated, service_role;
+REVOKE ALL ON FUNCTION offers_private.owner_order_budget(text,text,boolean) FROM anon, service_role;
+REVOKE ALL ON FUNCTION offers_private.place_order(text,jsonb,jsonb,jsonb,uuid,jsonb,text) FROM anon, service_role;
+REVOKE ALL ON FUNCTION offers_private.price_items(uuid,jsonb,boolean) FROM anon, authenticated, service_role;
+REVOKE ALL ON FUNCTION offers_private.quote_order(text,jsonb,text) FROM anon, service_role;
+REVOKE ALL ON FUNCTION offers_private.resolve(uuid,uuid,text,bigint,bigint,uuid[]) FROM anon, authenticated, service_role;
+REVOKE ALL ON FUNCTION offers_private.save_offer_dishes(uuid,integer,jsonb) FROM anon, service_role;
+REVOKE ALL ON FUNCTION offers_private.window_open(offers,timestamp with time zone) FROM anon, authenticated, service_role;
+REVOKE ALL ON FUNCTION owner_membership_private.complete_add_owner(text,uuid,uuid,text) FROM anon, authenticated;
+REVOKE ALL ON FUNCTION owner_membership_private.has_other_usable_owner(uuid,uuid) FROM anon, authenticated, service_role;
+REVOKE ALL ON FUNCTION owner_membership_private.is_usable_owner(uuid,uuid) FROM anon, authenticated, service_role;
+REVOKE ALL ON FUNCTION owner_membership_private.list_owner_events(text,integer) FROM anon, service_role;
+REVOKE ALL ON FUNCTION owner_membership_private.list_owners(text) FROM anon, service_role;
+REVOKE ALL ON FUNCTION owner_membership_private.phone_last4(uuid) FROM anon, authenticated, service_role;
+REVOKE ALL ON FUNCTION owner_membership_private.prepare_add_owner(text,text) FROM anon, service_role;
+REVOKE ALL ON FUNCTION owner_membership_private.remove_owner(text,uuid) FROM anon, service_role;
+REVOKE ALL ON FUNCTION owner_settings_private.set_display_name(text,text) FROM anon, service_role;
+REVOKE ALL ON FUNCTION phone_change_private.require_customer_session(uuid,uuid,text) FROM anon, authenticated, service_role;
+REVOKE ALL ON FUNCTION restaurant_settings_private.bump_version() FROM anon, authenticated;
+REVOKE ALL ON FUNCTION restaurant_settings_private.save_opening_hours(text,time without time zone,time without time zone,integer) FROM anon;
+REVOKE ALL ON FUNCTION restaurant_settings_private.save_settings(text,text,text,numeric,numeric,integer) FROM anon;
+REVOKE ALL ON FUNCTION session_rls_private.guard_direct_write() FROM anon, authenticated, service_role;
+REVOKE ALL ON FUNCTION session_rls_private.require_active_session() FROM anon, service_role;
