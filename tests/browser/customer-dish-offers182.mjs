@@ -296,11 +296,8 @@ try {
       // Each trigger asks once the 30 s gap has passed, and only once.
       for (const [event, total] of [['online', 2], ['visibilitychange', 3], ['focus', 4]]) {
         await page.waitForLoadState('networkidle');
-        // Playwright's clock calls are applied asynchronously: if the page did not see the later time in time, jump again and repeat the event (a request that never comes still fails below).
-        for (let attempt = 0; attempt < 3 && fx.calls < total; attempt++) {
-          await jump(page, 31_000); await send(page, event);
-          for (let w = 0; w < 40 && fx.calls < total; w++) await new Promise(resolve => setTimeout(resolve, 50));
-        }
+        // `jump` only returns once the page reads the later time, so ask exactly once: repeating the event after a slow answer on a busy CI runner would add a second, legitimate request.
+        await jump(page, 31_000); await send(page, event);
         await until(() => fx.calls >= total, `${event} asks again after 31 s`); await until(() => fx.answered >= total, 'answered');
         await send(page, 'focus'); await burst(page); await settle(page);
         assert.equal(fx.calls, total, `${event}: exactly one request, the burst after it is inside the gap`);

@@ -75,6 +75,7 @@ async function world(slug, brand) {
       await pass(id ? 'read' : 'history'); return json(id ? rows[0] ?? null : rows);
     }
     if (path === '/rest/v1/rpc/list_active_offers') return json([]);
+    if (path === '/rest/v1/rpc/list_active_dish_offers') return json([]);
     if (path === '/rest/v1/rpc/quote_order') {
       const body = request.postDataJSON(); fx.quotes.push({ who, body }); const q = quote(body.p_items);
       const answer = { outcome: 'quoted', pricing: q.pricing, offer_error: null, nudge: q.nudge }; await pass('quote'); return json(answer);
