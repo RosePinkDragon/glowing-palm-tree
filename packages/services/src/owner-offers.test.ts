@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { deriveOfferStatus, offerWindowOpen, OfferValidationError, OwnerOfferError, ServiceError, validateOffer, validateOfferPatch, type OfferInput } from './index.ts';
+import { deriveOfferStatus, offerWindowOpen, OfferDishesError, OfferValidationError, OwnerOfferError, ServiceError, validateOffer, validateOfferPatch, type OfferInput } from './index.ts';
 import { createTestMarketServices, signInFixture } from './test-auth.ts';
 
 const offerId = '18200000-0000-4000-b000-0000000000b1';
@@ -250,6 +250,30 @@ test('dish save refusals, stale and malformed replies never activate the draft',
     assert.ok(writes().every(r => r.method === 'POST' && (r.body as { paused: boolean }).paused));
     state.writes.push(dbError(409, '23503', 'violates foreign key constraint "offer_dishes_menu_fk"'));
     await rejects(service.deleteMenuItem(otherId), 'DISH_IN_OFFER');
+  } finally { cleanup(); }
+});
+
+test('a failed step after the offer was written says so and carries the paused offer', async () => {
+  for (const mode of ['create', 'active', 'dishes saved']) {
+    const { service, state, cleanup } = await fixture();
+    try {
+      const create = mode === 'create', saved = mode === 'dishes saved';
+      state.offers = [dishRow(4, false)];
+      state.writes.push(() => Response.json(create ? dishRow(1, true, []) : [dishRow(5, true)]),
+        saved ? () => Response.json({ offer_id: offerId, version: 6, dishes: wire }) : dbError(500, 'XX000', 'database unavailable'));
+      if (saved) state.writes.push(dbError(500, 'XX000', 'database unavailable'));
+      const failure = await (create ? service.createOffer(dishInput) : service.updateOffer(offerId, 4, dishInput)).then(() => null, (e: unknown) => e);
+      assert.ok(failure instanceof OfferDishesError, String(failure));
+      assert.equal(failure.offer.id, offerId); assert.equal(failure.offer.paused, true, 'the offer that was written is paused');
+      assert.equal(failure.dishesSaved, saved); assert.equal(failure.offer.version, saved ? 6 : create ? 1 : 5);
+    } finally { cleanup(); }
+  }
+  // A refusal for a used offer is the lock, not a paused offer.
+  const { service, state, cleanup } = await fixture();
+  try {
+    state.offers = [dishRow(4, false)];
+    state.writes.push(() => Response.json([dishRow(5, true)]), dbError(409, 'PT409', 'locked', 'OFFER_LOCKED'), () => Response.json([dishRow(6, false)]));
+    await assert.rejects(service.updateOffer(offerId, 4, dishInput), (e: unknown) => e instanceof OwnerOfferError && e.code === 'OFFER_LOCKED');
   } finally { cleanup(); }
 });
 

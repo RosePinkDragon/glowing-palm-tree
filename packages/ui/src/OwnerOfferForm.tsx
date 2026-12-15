@@ -1,14 +1,14 @@
 import { createElement, useRef, useState } from 'react';
 import { Platform, Pressable, Text, TextInput, View } from 'react-native';
 import { formatINRFromPaise } from '@market/core';
-import { OfferValidationError, OwnerOfferError, ServiceError, type MarketServices, type OfferField, type OwnerOffer, type OwnerOfferKind } from '@market/services';
+import { OfferDishesError, OfferValidationError, OwnerOfferError, type MarketServices, type OfferField, type OwnerOffer, type OwnerOfferKind } from '@market/services';
 import { MarketButton } from './components';
 import { AccessiblePanel, capturePanelFocus, restorePanelFocus } from './AccessiblePanel';
 import { MarketChip, MarketPill } from './MarketChips';
 import { MarketLine, MarketSection } from './MarketList';
 import { MarketSwitch } from './MarketSwitch';
 import { OfferDishPicker, type MenuState } from './OfferDishPicker';
-import { checkDishRows, dishOfferLockedMessage, dishPartialMessage, dishPreview, dishServerMessages, dishStatusLabel, overlapNotes, type DishChoice } from './dish-offer-form-model.ts';
+import { checkDishRows, dishFailureReason, dishLabel, dishOfferLockedMessage, dishPartialCreate, dishPartialEdit, dishResumeFailed, dishStatusLabel, dishStatusTone, overlapNotes, type DishChoice } from './dish-offer-form-model.ts';
 import { useMarketFonts, useMarketTheme } from './theme';
 import { emptyOfferForm, firstOfferError, formFromOffer, istInput, formatIst, formatWindow, kindLabels, offerActions, offerApplied, offerEndedMessage, offerLockedMessage, offerSummary, offerUsage, serverOfferErrors, statusLabels, statusTones, validateLockedForm, validateOfferForm, weekdayLong, weekdayShort, type DishErrors, type OfferForm, type OfferFormErrors } from './offers-model';
 
@@ -42,6 +42,8 @@ export function OwnerOfferForm({ services, offer, offers = [], menu = null, menu
   const bold = fonts.bodyBold ? { fontFamily: fonts.bodyBold } : { fontWeight: '700' as const };
   const muted = { ...body(13), color: colors.muted };
   const dishKind = form.kind === 'dish_price';
+  /** The menu only counts as known once it has loaded: until then nothing is claimed about a dish. */
+  const known = menuState === 'ready' ? menu : null;
   const actions = offer ? offerActions(offer) : null;
   const blocked = ended || problem?.kind === 'stale' || problem?.kind === 'locked' || problem?.kind === 'missing';
 
@@ -60,16 +62,16 @@ export function OwnerOfferForm({ services, offer, offers = [], menu = null, menu
   /** One place for every failed write: field errors stay on their field, everything else is a banner. */
   const failed = (error: unknown) => {
     setConfirmEnd(false);
+    if (error instanceof OfferDishesError) {
+      // The offer's own terms were already written, so it exists and is paused. A new one is closed (saving again would make a second one); an edited one asks to be reloaded.
+      const note = error.dishesSaved ? dishResumeFailed : offer ? dishPartialEdit(dishFailureReason(error.code)) : dishPartialCreate(dishFailureReason(error.code));
+      if (!offer && onPartial) onPartial(note); else setProblem({ kind: 'stale', message: note });
+      return;
+    }
     if (error instanceof OfferValidationError) {
       const next = serverOfferErrors(error.fields, form.kind), ids = (form.dishes ?? []).map(d => d.menuItemId);
       const perDish = Object.fromEntries(Object.entries(error.dishErrors).flatMap(([index, message]) => ids[Number(index)] ? [[ids[Number(index)]!, message]] : []));
       setErrors(next); setDishErrors(perDish); focus(next, perDish); return;
-    }
-    if (error instanceof ServiceError && Object.hasOwn(dishServerMessages, error.code)) {
-      // The offer's own terms were already written (a new dish offer is saved paused, an edited one is paused while its dishes change): say so.
-      const note = dishPartialMessage(dishServerMessages[error.code]!);
-      if (!offer && onPartial) onPartial(note); else setProblem({ kind: 'stale', message: note });
-      return;
     }
     if (error instanceof OwnerOfferError && error.code === 'OFFER_CODE_TAKEN') { const next = { code: error.message }; setErrors(next); focus(next); return; }
     if (error instanceof OwnerOfferError) { setProblem({ kind: error.code === 'OFFER_STALE' ? 'stale' : error.code === 'OFFER_LOCKED' ? 'locked' : 'missing', message: error.code === 'OFFER_LOCKED' && dishKind ? dishOfferLockedMessage : error.message }); return; }
@@ -88,7 +90,7 @@ export function OwnerOfferForm({ services, offer, offers = [], menu = null, menu
       if (!checked.ok) { setErrors(checked.errors); focus(checked.errors); return; }
       setErrors({}); void run('save', () => services.updateOffer(offer.id, offer.version, checked.patch), 'Offer saved.'); return;
     }
-    const checked = validateOfferForm(form, { menu });
+    const checked = validateOfferForm(form, { menu: known });
     if (!checked.ok) { setErrors(checked.errors); setDishErrors(checked.dishErrors ?? {}); focus(checked.errors, checked.dishErrors); return; }
     setErrors({}); setDishErrors({});
     void run('save', () => offer ? services.updateOffer(offer.id, offer.version, checked.input) : services.createOffer(checked.input), offer ? 'Offer saved.' : 'Offer created.');
@@ -132,14 +134,15 @@ export function OwnerOfferForm({ services, offer, offers = [], menu = null, menu
     <MarketSwitch label={title} hint={detail} value={value} disabled={!!busy} onValueChange={onChange} />
   </View>;
   const inr = (paise: number) => formatINRFromPaise(paise);
-  const row = (label: string, value: string) => <MarketLine key={label} left={<Text style={muted}>{label}</Text>} right={<Text style={{ ...body(14), ...bold, flexShrink: 1, textAlign: 'right' }}>{value}</Text>} />;
+  const row = (label: string, value: string, key = label) => <MarketLine key={key} left={<Text style={muted}>{label}</Text>} right={<Text style={{ ...body(14), ...bold, flexShrink: 1, textAlign: 'right' }}>{value}</Text>} />;
 
   const percent = form.kind === 'percent';
   // A dish offer can't be turned into another kind, nor another kind into a dish offer: their terms are stored differently.
   const kindOptions = (Object.keys(kindLabels) as OwnerOfferKind[]).filter(value => offer ? (value === 'dish_price') === (offer.kind === 'dish_price') : true).map(value => ({ value, label: kindLabels[value] }));
   const chosenIds = (form.dishes ?? []).map(d => d.menuItemId);
   const typedPrices = dishKind ? new Map(checkDishRows(form.dishes ?? [], form.dishPrices, menu).dishes.map(d => [d.menuItemId, d.specialPricePaise] as const)) : new Map<string, number>();
-  const overlap = dishKind ? overlapNotes(chosenIds, typedPrices, offers, offer ?? null, new Date()) : new Map<string, string>();
+  const ownWindow = form.windowOn && /^\d\d:\d\d$/.test(form.windowFrom.trim()) && /^\d\d:\d\d$/.test(form.windowTo.trim()) && form.windowDays.length ? { from: form.windowFrom.trim(), to: form.windowTo.trim(), days: form.windowDays } : null;
+  const overlap = dishKind ? overlapNotes(chosenIds, typedPrices, offers, offer ?? null, new Date(), known, ownWindow) : new Map<string, string>();
   const changeDishes = (change: (rows: NonNullable<OfferForm['dishes']>, prices: Record<string, string>) => [NonNullable<OfferForm['dishes']>, Record<string, string>], clear?: string) => {
     setForm(current => { const [dishes, dishPrices] = change(current.dishes ?? [], current.dishPrices); return { ...current, dishes, dishPrices }; });
     setErrors(current => { const next = { ...current }; delete next.dishes; return next; });
@@ -160,7 +163,7 @@ export function OwnerOfferForm({ services, offer, offers = [], menu = null, menu
       <MarketButton label={busy === 'save' ? 'Saving…' : offer ? 'Save changes' : 'Create offer'} disabled={!!busy || blocked} onPress={save} />
     </>}>
     {offer ? <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
-      <MarketPill label={dishStatusLabel(offer, new Date()) ?? statusLabels[offer.status]} tone={dishStatusLabel(offer, new Date()) === 'Live now' ? 'positive' : dishStatusLabel(offer, new Date()) ? 'info' : statusTones[offer.status]} dot />
+      {(() => { const live = dishStatusLabel(offer, new Date(), known); return <MarketPill label={live ?? statusLabels[offer.status]} tone={live ? dishStatusTone(live) : statusTones[offer.status]} dot />; })()}
       <Text style={muted}>{offerSummary(offer)} · {offerApplied(offer)} · {offerUsage(offer)}</Text>
     </View> : null}
 
@@ -170,17 +173,17 @@ export function OwnerOfferForm({ services, offer, offers = [], menu = null, menu
       <Text style={body(14)}>{ended ? offerEndedMessage : offer!.kind === 'dish_price' ? dishOfferLockedMessage : offerLockedMessage}</Text>
       {ended ? <>{row('Name', offer!.name)}{row('Ended', formatIst(offer!.endsAt))}</> : null}
       {row('Offer', offerSummary(offer!))}
-      {offer!.kind === 'dish_price' ? (offer!.dishes ?? []).map(d => row(dishPreview(d, menu).split(' → ')[0]!, d.specialPricePaise === 0 ? 'Free' : inr(d.specialPricePaise))) : <>{row('Minimum order', offer!.minOrderPaise ? inr(offer!.minOrderPaise) : 'None')}{row('How applied', offerApplied(offer!))}</>}
+      {offer!.kind === 'dish_price' ? (offer!.dishes ?? []).map(d => row(dishLabel(d, known), d.specialPricePaise === 0 ? 'Free' : inr(d.specialPricePaise), `dish:${d.menuItemId}`)) : <>{row('Minimum order', offer!.minOrderPaise ? inr(offer!.minOrderPaise) : 'None')}{row('How applied', offerApplied(offer!))}</>}
       {row('First order only', offer!.firstOrderOnly ? 'Yes' : 'No')}{row('Uses per customer', offer!.perCustomerLimit === null ? 'No limit' : String(offer!.perCustomerLimit))}{row('Total uses', offer!.totalLimit === null ? 'No limit' : String(offer!.totalLimit))}
       {row('Starts', offer!.startsAt ? formatIst(offer!.startsAt) : 'Right away')}{row('Daily window', offer!.window ? formatWindow(offer!.window) : 'All day')}
     </MarketSection> : <>
       <View style={{ gap: 18 }}>
         {heading(dishKind ? 'Special prices' : 'Discount')}
         {offer && dishKind ? <Text style={muted}>Offer type: Special dish prices</Text> : choice('offer-type-label', 'Offer type', form.kind, kindOptions, kind => set({ kind }, 'value', 'maxDiscount', 'dishes'))}
-        {dishKind ? <OfferDishPicker menu={menu} menuState={menuState} onRetryMenu={onRetryMenu} chosen={form.dishes ?? []} prices={form.dishPrices} errors={dishErrors} fieldError={errors.dishes} notes={overlap} disabled={!!busy} onSubmit={save}
+        {dishKind ? <OfferDishPicker menu={known} menuState={menuState} onRetryMenu={onRetryMenu} chosen={form.dishes ?? []} prices={form.dishPrices} errors={dishErrors} fieldError={errors.dishes} notes={overlap} disabled={!!busy} onSubmit={save}
           registerFocus={(key, node) => { refs.current[key] = node; }}
           onAdd={dish => changeDishes((rows, prices) => [[...rows, { menuItemId: dish.id, specialPricePaise: 0 }], { ...prices, [dish.id]: '' }])}
-          onRemove={id => { changeDishes((rows, prices) => { const { [id]: _removed, ...rest } = prices; return [rows.filter(d => d.menuItemId !== id), rest]; }, id); if (Platform.OS === 'web') setTimeout(() => refs.current.dishes?.focus(), 0); }}
+          onRemove={id => changeDishes((rows, prices) => { const { [id]: _removed, ...rest } = prices; return [rows.filter(d => d.menuItemId !== id), rest]; }, id)}
           onPrice={(id, text) => { setForm(current => ({ ...current, dishPrices: { ...current.dishPrices, [id]: text } })); setDishErrors(current => { const next = { ...current }; delete next[id]; return next; }); setErrors(current => { const next = { ...current }; if (!Object.keys(dishErrors).filter(k => k !== id).length) delete next.dishes; return next; }); }} /> : null}
         {dishKind ? null : form.kind === 'free_delivery' ? <Text style={muted}>The delivery fee is taken off the order.</Text> : field('value', percent ? 'Discount percent' : 'Discount amount', form.value, value => set({ value }, 'value'), percent ? { suffix: '%', numeric: true, hint: 'A whole percent from 1 to 90.' } : { prefix: '₹', numeric: true, hint: 'From ₹1 to ₹1,000.' })}
         {dishKind ? null : percent ? field('maxDiscount', 'Maximum discount', form.maxDiscount, maxDiscount => set({ maxDiscount }, 'maxDiscount'), { optional: true, prefix: '₹', numeric: true, hint: 'Caps what one order can save, up to ₹1,000.' }) : null}

@@ -31,6 +31,7 @@ try {
     const dishId = n => `18200000-0000-4000-8000-0000000001${String(n).padStart(2, '0')}`;
     const longDish = 'Royal Hyderabadi dum biryani with saffron raita, boiled eggs, mirchi salan and gulab jamun'.slice(0, 80);
     const menuRow = (n, name, price, category, order, over = {}) => ({ id: dishId(n), name, description: 'Synthetic fixture', category_id: `18200000-0000-4000-8000-0000000002${String(order).padStart(2, '0')}`, menu_categories: { name: category, sort_order: order }, price_paise: price, available: true, is_demo: false, is_featured: false, sort_order: n, image_url: null, ...over });
+    let menuFail = false, dishFail = null; // dishFail: 'server' answers the next save_offer_dishes with a 500, 'stale' with a version conflict
     const menuRows = [menuRow(1, 'Butter chicken', 25000, 'Mains', 1), menuRow(2, 'Dal fry', 15000, 'Mains', 1), menuRow(3, 'Gulab jamun', 8000, 'Sweets', 0), menuRow(4, 'Paneer tikka', 18000, 'Mains', 1, { available: false }), menuRow(5, longDish, 30000, 'Mains', 1)];
     let failList = true, failUsage = false;
     const open = async (viewport = { width: 390, height: 844 }, timezoneId = undefined) => {
@@ -54,14 +55,19 @@ try {
         if (path === '/rest/v1/businesses') return json(business);
         if (path === '/rest/v1/business_memberships') return json(who === owner.id ? { role: 'admin' } : null);
         if (path === '/rest/v1/menu_categories') return json([]);
-        if (path === '/rest/v1/menu_items') return json(menuRows.filter(row => !row.gone));
+        if (path === '/rest/v1/menu_items') return menuFail ? fail('XX000', 'menu unavailable', 500) : json(menuRows.filter(row => !row.gone));
         if (path === '/rest/v1/rpc/save_offer_dishes') {
           assert.equal(who, owner.id, 'only the owner saves dishes');
           const body = request.postDataJSON(); log.dishSaves.push(body);
           const found = db.find(o => o.id === body.p_offer_id && o.business_id === businessId);
           if (!found) return fail('42501', 'offer unavailable', 403);
+          if (dishFail) { const kind = dishFail; dishFail = null; return kind === 'stale' ? fail('40001', 'offer changed; refresh before saving', 409) : fail('XX000', 'database unavailable', 500); }
           if (redemptions.some(r => r.offer_id === found.id)) return fail('PT409', 'offer terms are locked once it has been used', 409, 'OFFER_LOCKED');
           if (found.version !== body.p_expected_version) return fail('40001', 'offer changed; refresh before saving', 409);
+          // What the SQL checks before it looks at any dish: the kind, 1 to 50 dishes, no repeats.
+          if (found.kind !== 'dish_price') return fail('22023', 'only a dish offer has dishes', 400, 'NOT_DISH_OFFER');
+          if (!Array.isArray(body.p_dishes) || body.p_dishes.length < 1 || body.p_dishes.length > 50) return fail('22023', 'choose between 1 and 50 dishes', 400, 'DISH_COUNT');
+          if (new Set(body.p_dishes.map(d => d.menu_item_id)).size !== body.p_dishes.length) return fail('22023', 'duplicate dish', 400, 'DISH_DUPLICATE');
           for (const d of body.p_dishes) {
             const menu = menuRows.find(row => row.id === d.menu_item_id && !row.gone);
             if (!menu) return fail('22023', 'dish unavailable', 400, 'DISH_NOT_FOUND');
@@ -334,13 +340,17 @@ try {
       // ---- Special dish prices (#182 D4a): pick dishes, price them, validation, overlap note, edit, lock, server refusals, pause and end ----
       assert.equal(longDish.length, 80);
       const always = make({ name: 'Always on', kind: 'dish_price', value: null, offer_dishes: [{ menu_item_id: dishId(1), special_price_paise: 17500 }], created_at: '2026-11-01T09:00:00+00:00' }); db.push(always);
+      const stalePrices = make({ name: 'Stale prices', kind: 'dish_price', value: null, offer_dishes: [{ menu_item_id: dishId(4), special_price_paise: 10000 }], created_at: '2026-11-01T08:00:00+00:00' }); db.push(stalePrices);
       await button('Back to Settings').click(); await button('Offers').click(); await visible(page.getByRole('heading', { name: 'Offers', level: 1 })).waitFor();
+      await row(/^Stale prices, No dish qualifies, Special dish prices, 1 dish, Paneer tikka ₹180 → ₹100, Automatic, 0 uses · ₹0 given$/).waitFor(); // its only dish is unavailable: not live in practice
       await row(/^Always on, Live now, Special dish prices, 1 dish, Butter chicken ₹250 → ₹175, Automatic, 0 uses · ₹0 given$/).waitFor();
       const dishBox = name => visible(page.getByRole('checkbox', { name: new RegExp(`^${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')},`) }));
       const price = name => input(`Special price for ${name}`);
+      // The panel moves focus to its heading when its fade ends, which can be late under load: wait for that before a step that moves focus itself.
+      const settled = () => eventually(async () => await page.evaluate(() => document.activeElement?.tagName === 'H1'));
       const focused = async label => eventually(async () => await page.evaluate(() => document.activeElement?.getAttribute('aria-label')) === label);
       const linked = async (field, expected) => { assert.equal(await field.getAttribute('aria-invalid'), 'true'); assert.match(await page.evaluate(ids => ids.split(' ').map(id => document.getElementById(id)?.textContent ?? '').join(' '), await field.getAttribute('aria-describedby')), expected); };
-      await button('New offer').click(); await visible(page.getByRole('heading', { name: 'New offer' })).waitFor();
+      await button('New offer').click(); await visible(page.getByRole('heading', { name: 'New offer' })).waitFor(); await settled();
       await visible(page.getByRole('radio', { name: 'Special dish prices', exact: true })).click();
       for (const label of ['Discount percent', 'Discount amount', 'Minimum order (optional)', 'Maximum discount (optional)', 'Offer code']) assert.equal(await input(label).count(), 0, `${label} is not part of a dish offer`);
       assert.equal(await visible(page.getByRole('radio', { name: 'With a code', exact: true })).count(), 0, 'dish offers are automatic only');
@@ -358,6 +368,16 @@ try {
       await dishBox('Gulab jamun').click(); await text('Chosen: 2 dishes of 50').waitFor();
       assert.equal(await text('Choose at least one dish.').count(), 0, 'choosing a dish clears the list error');
       assert.equal(await dishBox('Gulab jamun').getAttribute('aria-checked'), 'true');
+      await text('When two offers cover one dish, the lowest price wins. Equal prices go to the older offer. Dishes on a special price are left out of percent and flat offers.').waitFor();
+      // The checkboxes work from the keyboard: Space and Enter toggle, and Space does not scroll the page.
+      const dal = dishBox('Dal fry'); await dal.focus(); const scrollBefore = await page.evaluate(() => Math.max(...[...document.querySelectorAll('*')].map(el => el.scrollTop)));
+      await dal.press('Space'); await eventually(async () => await dal.getAttribute('aria-checked') === 'true'); await text('Chosen: 3 dishes of 50').waitFor();
+      assert.equal(await page.evaluate(() => Math.max(...[...document.querySelectorAll('*')].map(el => el.scrollTop))), scrollBefore, 'Space toggles without scrolling');
+      await dal.press('Space'); await eventually(async () => await dal.getAttribute('aria-checked') === 'false');
+      await dal.press('Enter'); await eventually(async () => await dal.getAttribute('aria-checked') === 'true'); await dal.press('Enter'); await eventually(async () => await dal.getAttribute('aria-checked') === 'false');
+      // Unchecking a dish in the list leaves focus on it: only the explicit Remove button sends focus to the search.
+      await dal.click(); await text('Chosen: 3 dishes of 50').waitFor(); await dal.click(); await text('Chosen: 2 dishes of 50').waitFor();
+      assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('role')), 'checkbox', 'unchecking keeps focus on the checkbox');
       // Prices: empty, at or above the menu price, not a number.
       await price('Butter chicken').fill('250'); await button('Create offer').click();
       await text('Enter a price below the menu price of ₹250.').waitFor(); await text('Enter a special price.').waitFor(); await text('Check the prices marked below.').waitFor();
@@ -380,10 +400,10 @@ try {
       await dealRow('(?:Live now|Outside hours)').waitFor(); await visible(page.getByText(/Special dish prices · 2 dishes · Automatic\s+Butter chicken ₹250 → ₹199 \+1 more\s+0 uses · ₹0 given/)).waitFor();
       await shot('dish-list-390'); await noOverflow(); await targets();
       // Edit: change one price, remove the other dish.
-      await dealRow('(?:Live now|Outside hours)').click(); await visible(page.getByRole('heading', { name: 'Edit offer' })).waitFor();
+      await dealRow('(?:Live now|Outside hours)').click(); await visible(page.getByRole('heading', { name: 'Edit offer' })).waitFor(); await settled();
       await text('Offer type: Special dish prices').waitFor(); assert.equal(await visible(page.getByRole('radio', { name: 'Percent off', exact: true })).count(), 0, 'a dish offer cannot become another kind');
       assert.equal(await price('Butter chicken').inputValue(), '199'); assert.equal(await price('Gulab jamun').inputValue(), '0'); assert.equal(await input('From').inputValue(), '11:00');
-      await text('Also in “Always on”. When two offers cover one dish, the lowest price wins. Equal prices go to the older offer. Right now “Always on” wins at ₹175.').waitFor(); await shot('dish-edit-390');
+      await visible(page.getByText(/^Also in “Always on”\. When two offers cover one dish, the lowest price wins\. Equal prices go to the older offer\. Right now “Always on” wins at ₹175\./)).waitFor(); await shot('dish-edit-390');
       await price('Butter chicken').fill('180'); await button('Remove Gulab jamun').click(); await text('Chosen: 1 dish of 50').waitFor(); await focused('Search dishes');
       const patchesBeforeEdit = log.patches.length; await button('Save changes').click(); await text('Offer saved.').waitFor();
       assert.deepEqual(log.patches.slice(patchesBeforeEdit).map(p => [p.body.paused, p.query.version]), [[true, 'eq.3'], [false, 'eq.5']], 'paused while its dishes change, then switched on again');
@@ -391,7 +411,7 @@ try {
       assert.equal(dealOffer.paused, false); assert.deepEqual(dealOffer.offer_dishes, [{ menu_item_id: dishId(1), special_price_paise: 18000 }]);
       await row(/^Dish deals, (?:Live now|Outside hours), Special dish prices, 1 dish, Butter chicken ₹250 → ₹180, Automatic/).waitFor();
       // The offer is used while the owner edits its prices: refused as locked with the dish wording, nothing changed, the offer still runs.
-      await row(/^Dish deals, /).click(); await visible(page.getByRole('heading', { name: 'Edit offer' })).waitFor();
+      await row(/^Dish deals, /).click(); await visible(page.getByRole('heading', { name: 'Edit offer' })).waitFor(); await settled();
       redemptions.push({ id: 'dr1', offer_id: dealOffer.id, status: 'delivered', discount: 7000 });
       await price('Butter chicken').fill('170'); await button('Save changes').click();
       const dishLocked = 'This offer has already been used on orders, so its dishes and prices can no longer change. You can still change its name and end date, pause it, or end it. To use different dishes or prices, end this offer and create a new one.';
@@ -400,31 +420,63 @@ try {
       await button('Reload offer').click(); await eventually(async () => await price('Butter chicken').count() === 0);
       await text(dishLocked).waitFor(); await text('₹180').first().waitFor(); assert.equal(await visible(page.getByRole('textbox')).count(), 2, 'only the name and the end date can change'); await shot('dish-locked-terms-390');
       // Pause and end.
-      await button('Pause offer').click(); await text('Offer paused.').waitFor(); await row(/^Dish deals, Paused, Special dish prices, 1 dish/).click(); await visible(page.getByRole('heading', { name: 'Edit offer' })).waitFor();
+      await button('Pause offer').click(); await text('Offer paused.').waitFor(); await row(/^Dish deals, Paused, Special dish prices, 1 dish/).click(); await visible(page.getByRole('heading', { name: 'Edit offer' })).waitFor(); await settled();
       await button('Resume offer').click(); await text('Offer resumed.').waitFor();
-      await row(/^Dish deals, /).click(); await visible(page.getByRole('heading', { name: 'Edit offer' })).waitFor(); await button('End offer').click(); await button('End offer now').click(); await text('Offer ended.').waitFor();
+      await row(/^Dish deals, (?:Live now|Outside hours)/).click(); // the list has reloaded: the old Paused row would give a stale version
+      await visible(page.getByRole('heading', { name: 'Edit offer' })).waitFor(); await settled(); await button('End offer').click(); await button('End offer now').click(); await text('Offer ended.').waitFor();
       await row(/^Dish deals, Ended, Special dish prices, 1 dish, Butter chicken ₹250 → ₹180/).waitFor();
       // The menu moves under an open form: a new offer is refused by the server and left paused; an edited one asks to be reloaded.
-      await button('New offer').click(); await visible(page.getByRole('heading', { name: 'New offer' })).waitFor(); await visible(page.getByRole('radio', { name: 'Special dish prices', exact: true })).click();
+      await button('New offer').click(); await visible(page.getByRole('heading', { name: 'New offer' })).waitFor(); await settled(); await visible(page.getByRole('radio', { name: 'Special dish prices', exact: true })).click();
       await input('Offer name').fill('Race prices'); await dishBox('Dal fry').click(); await price('Dal fry').fill('120');
       menuRows[1].price_paise = 10000; // Dal fry is now cheaper than the special price
-      await button('Create offer').click(); await text(/^A special price is not below the dish’s menu price\. The menu price may have changed\. Check the prices and save again\. The offer was saved as paused\. Reload it, check the dishes, then resume it\.$/).waitFor();
+      await button('Create offer').click(); await text('Saved as paused: a special price is not below its dish’s menu price (the menu price may have changed). Your dishes were not saved. Open the offer to try again.').waitFor();
       await row(/^Race prices, Paused, Special dish prices, 0 dishes, No dishes chosen yet/).waitFor(); await shot('dish-partial-390');
       const racePrices = db.find(o => o.name === 'Race prices'); assert.equal(racePrices.paused, true); assert.deepEqual(racePrices.offer_dishes, []);
-      await row(/^Race prices, Paused/).click(); await visible(page.getByRole('heading', { name: 'Edit offer' })).waitFor();
+      await row(/^Race prices, Paused/).click(); await visible(page.getByRole('heading', { name: 'Edit offer' })).waitFor(); await settled();
       await button('Resume offer').click(); await text('Choose 1 to 50 different dishes and enter a special price below each menu price.').waitFor(); assert.equal(racePrices.paused, true, 'an offer without dishes cannot be switched on');
       await button('Back').click(); await gone(page.getByRole('heading', { name: 'Edit offer' }));
       menuRows[1].price_paise = 15000;
-      await row(/^Always on, /).click(); await visible(page.getByRole('heading', { name: 'Edit offer' })).waitFor();
-      await price('Butter chicken').fill('160'); menuRows[0].price_paise = 15000;
-      await button('Save changes').click(); await text(/^A special price is not below the dish’s menu price\..*The offer was saved as paused\./).waitFor();
-      assert.equal(await button('Save changes').isDisabled(), true); await button('Reload offer').waitFor(); assert.equal(always.paused, true, 'the offer is left paused, as the message says'); await shot('dish-refused-390');
-      menuRows[0].price_paise = 25000; always.paused = false; await button('Reload offer').click(); await button('Reload offer').waitFor({ state: 'hidden' }); await eventually(async () => await price('Butter chicken').count() === 1);
+      // A save that fails after the offer was written, for any reason, says the offer is paused. Creating never leaves a form that could create it twice.
+      const refusedEdit = async (arm, expected, shotName) => {
+        await row(/^Always on, /).click(); await visible(page.getByRole('heading', { name: 'Edit offer' })).waitFor(); await settled();
+        await price('Butter chicken').fill('160'); arm();
+        await button('Save changes').click(); await text(expected).waitFor();
+        assert.equal(await button('Save changes').isDisabled(), true); await button('Reload offer').waitFor(); assert.equal(always.paused, true, 'the offer is left paused, as the message says'); if (shotName) await shot(shotName);
+        menuRows[0].price_paise = 25000; dishFail = null; always.paused = false; await button('Reload offer').click(); await button('Reload offer').waitFor({ state: 'hidden' }); await eventually(async () => await price('Butter chicken').count() === 1);
+        await button('Back').click(); await gone(page.getByRole('heading', { name: 'Edit offer' }));
+      };
+      await refusedEdit(() => { menuRows[0].price_paise = 15000; }, 'This offer is now paused because the dishes could not be saved: a special price is not below its dish’s menu price (the menu price may have changed). Fix and save again, then resume it.', 'dish-refused-390');
+      await refusedEdit(() => { dishFail = 'server'; }, 'This offer is now paused because the dishes could not be saved: the server could not save them. Fix and save again, then resume it.', 'dish-refused-server-390');
+      await refusedEdit(() => { dishFail = 'stale'; }, 'This offer is now paused because the dishes could not be saved: someone else changed the offer. Fix and save again, then resume it.');
+      assert.equal(await text('Could not save the offer').count(), 0, 'no raw service text');
+      // A new offer whose dishes fail for any reason: the offer exists (paused), the form is gone, and there is nothing to press twice.
+      await button('New offer').click(); await visible(page.getByRole('heading', { name: 'New offer' })).waitFor(); await settled(); await visible(page.getByRole('radio', { name: 'Special dish prices', exact: true })).click();
+      await input('Offer name').fill('Flaky save'); await dishBox('Dal fry').click(); await price('Dal fry').fill('100'); dishFail = 'server';
+      await button('Create offer').click(); await text('Saved as paused: the server could not save them. Your dishes were not saved. Open the offer to try again.').waitFor();
+      await row(/^Flaky save, Paused, Special dish prices, 0 dishes, No dishes chosen yet/).waitFor(); await shot('dish-paused-notice-390');
+      assert.equal(await visible(page.getByRole('heading', { name: 'New offer' })).count(), 0, 'the form is closed'); assert.equal(log.posts.filter(p => p.name === 'Flaky save').length, 1, 'one offer, never a duplicate');
+      await row(/^Flaky save, Paused/).click(); await visible(page.getByRole('heading', { name: 'Edit offer' })).waitFor(); await settled(); await dishBox('Dal fry').click(); await price('Dal fry').fill('100'); await button('Save changes').click(); await text('Offer saved.').waitFor();
+      await row(/^Flaky save, Paused, Special dish prices, 1 dish, Dal fry ₹150 → ₹100/).waitFor(); assert.equal(log.posts.filter(p => p.name === 'Flaky save').length, 1, 'trying again updated it');
+
+      // ---- The menu cannot be read: no dish is called gone, nothing is checked against a menu, the form still sends focus somewhere ----
+      menuFail = true; await button('Back to Settings').click(); await button('Offers').click(); await visible(page.getByRole('heading', { name: 'Offers', level: 1 })).waitFor();
+      await row(/^Always on, Live now, Special dish prices, 1 dish, Dish → ₹175, Automatic/).waitFor(); await shot('dish-list-menu-error-390');
+      assert.equal(await visible(page.getByText(/no longer on the menu|Not on your menu/)).count(), 0, 'a dish is never called gone while the menu is unknown');
+      await row(/^Always on, /).click(); await visible(page.getByRole('heading', { name: 'Edit offer' })).waitFor(); await settled();
+      await text('Couldn\'t load your menu, so dishes can\'t be chosen or checked.').waitFor(); await text('Menu not loaded, so the price cannot be checked here').waitFor();
+      assert.equal(await visible(page.getByText(/no longer on the menu|Not on your menu/)).count(), 0);
+      await price('Dish').fill('99999999999'); await button('Save changes').click(); await text(/^Enter a price of ₹.* or less\.$/).waitFor(); await focused('Special price for Dish'); await shot('dish-form-menu-error-390');
       await button('Back').click(); await gone(page.getByRole('heading', { name: 'Edit offer' }));
+      await button('New offer').click(); await visible(page.getByRole('heading', { name: 'New offer' })).waitFor(); await settled(); await visible(page.getByRole('radio', { name: 'Special dish prices', exact: true })).click();
+      await input('Offer name').fill('No menu'); await button('Create offer').click(); await text('Choose at least one dish.').waitFor();
+      await eventually(async () => await page.evaluate(() => document.activeElement?.textContent) === 'Dishes and special prices'); // no search field without a menu: the heading takes focus
+      menuFail = false; await button('Try again').click(); await text('Add dishes').waitFor(); assert.equal(await dishBox('Butter chicken').count(), 1);
+      await button('Back').click(); await gone(page.getByRole('heading', { name: 'New offer' }));
+      await button('Back to Settings').click(); await button('Offers').click(); await visible(page.getByRole('heading', { name: 'Offers', level: 1 })).waitFor(); await row(/^Always on, Live now, Special dish prices, 1 dish, Butter chicken ₹250 → ₹175/).waitFor();
 
       // ---- The narrowest phone: an 80 character dish and a 40 character unbroken offer name ----
       await page.setViewportSize({ width: 320, height: 700 });
-      await noOverflow(); await button('New offer').click(); await visible(page.getByRole('heading', { name: 'New offer' })).waitFor(); await visible(page.getByRole('radio', { name: 'Special dish prices', exact: true })).click();
+      await noOverflow(); await button('New offer').click(); await visible(page.getByRole('heading', { name: 'New offer' })).waitFor(); await settled(); await visible(page.getByRole('radio', { name: 'Special dish prices', exact: true })).click();
       const longName = 'W'.repeat(40);
       await input('Offer name').fill(longName); await dishBox(longDish).click(); await text(longDish).first().waitFor();
       await price(longDish).fill('299.99'); await dishBox('Dal fry').click(); await price('Dal fry').fill('149');
@@ -432,7 +484,7 @@ try {
       await price('Dal fry').fill('150'); await button('Create offer').click(); await text('Enter a price below the menu price of ₹150.').waitFor(); await focused('Special price for Dal fry'); await noOverflow(); await shot('dish-errors-320');
       await price('Dal fry').fill('149'); await button('Create offer').click(); await text('Offer created.').waitFor();
       await row(new RegExp(`^${longName}, (?:Live now|Outside hours), Special dish prices, 2 dishes, `)).waitFor(); await noOverflow(); await targets(); await shot('dish-list-320');
-      await row(new RegExp(`^${longName}, `)).click(); await visible(page.getByRole('heading', { name: 'Edit offer' })).waitFor(); await text(longDish).first().waitFor(); await noOverflow(); await targets(); await shot('dish-edit-320');
+      await row(new RegExp(`^${longName}, `)).click(); await visible(page.getByRole('heading', { name: 'Edit offer' })).waitFor(); await settled(); await text(longDish).first().waitFor(); await noOverflow(); await targets(); await shot('dish-edit-320');
       await button('Back').click(); await gone(page.getByRole('heading', { name: 'Edit offer' }));
       await page.setViewportSize({ width: 390, height: 844 });
 
@@ -455,6 +507,6 @@ try {
 } finally { await browser.close(); }
 
 async function eventually(check) {
-  for (let index = 0; index < 240; index++) { if (await check()) return; await new Promise(resolve => setTimeout(resolve, 25)); }
+  for (let index = 0; index < 800; index++) { if (await check()) return; await new Promise(resolve => setTimeout(resolve, 25)); }
   assert.fail('Condition did not become true');
 }

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, type ComponentRef } from 'react';
 import { Pressable, ScrollView, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import type { MarketServices, OwnerOffer } from '@market/services';
@@ -8,7 +8,7 @@ import { MarketPill } from './MarketChips';
 import { MarketGroup, MarketRow } from './MarketList';
 import { OwnerOfferForm } from './OwnerOfferForm';
 import type { MenuState } from './OfferDishPicker';
-import { dishChoices, dishCountLabel, dishStatusLabel, offerDishesLine, type DishChoice } from './dish-offer-form-model.ts';
+import { dishChoices, dishCountLabel, dishStatusLabel, dishStatusTone, offerDishesLine, type DishChoice } from './dish-offer-form-model.ts';
 import { offerApplied, offerGroups, offerSummary, offerUsage, statusLabels, statusTones } from './offers-model';
 import { useMarketFonts, useMarketTheme } from './theme';
 
@@ -31,6 +31,7 @@ export function OwnerOffers({ services, onBack, backLabel = 'Back to Settings' }
   const [menu, setMenu] = useState<DishChoice[] | null>(null);
   const [menuState, setMenuState] = useState<MenuState>('loading');
   const menuRequest = useRef(0);
+  const scroll = useRef<ComponentRef<typeof ScrollView>>(null);
   const requestId = useRef(0);
   const opened = useRef(0);
 
@@ -56,6 +57,8 @@ export function OwnerOffers({ services, onBack, backLabel = 'Back to Settings' }
   }, [services]);
   useEffect(() => { void loadMenu(); return () => { menuRequest.current++; }; }, [loadMenu]);
 
+  // A note sits at the top of the list: bring it into view, or a long list would hide it behind the scroll position.
+  useEffect(() => { if (notice) scroll.current?.scrollTo({ y: 0, animated: false }); }, [notice]);
   const saved = (_offer: OwnerOffer, note: string) => { setEditing(null); setNotice(note); setWarned(false); void reload(true); };
   /** A new dish offer was created but its dishes were refused: it is in the list, paused and empty. */
   const partial = (note: string) => { setEditing(null); setNotice(note); setWarned(true); void reload(true); };
@@ -83,7 +86,7 @@ export function OwnerOffers({ services, onBack, backLabel = 'Back to Settings' }
         </Pressable> : null}
       </View>
     </View>
-    <ScrollView style={{ flex: 1 }} keyboardShouldPersistTaps="handled" contentContainerStyle={{ width: '100%', maxWidth: 600, alignSelf: 'center', paddingHorizontal: 20, paddingVertical: 24, gap: 24 }}>
+    <ScrollView ref={scroll} style={{ flex: 1 }} keyboardShouldPersistTaps="handled" contentContainerStyle={{ width: '100%', maxWidth: 600, alignSelf: 'center', paddingHorizontal: 20, paddingVertical: 24, gap: 24 }}>
       {notice ? <Text role="status" accessibilityRole="text" accessibilityLiveRegion="polite" style={{ ...body(15), color: warned ? colors.warning : colors.positive, ...bold }}>{notice}</Text> : null}
       {load.kind === 'loading' ? <MarketStatus kind="loading" title="Loading offers" /> : null}
       {load.kind === 'error' ? <MarketStatus kind="error" title="Couldn't load offers" message="Check your connection and try again." action={<MarketButton label="Try again" onPress={() => void reload()} />} /> : null}
@@ -94,7 +97,7 @@ export function OwnerOffers({ services, onBack, backLabel = 'Back to Settings' }
       </View> : null}
       {load.kind === 'ready' ? offerGroups(load.offers).map(group => <MarketGroup key={group.key} inset title={group.title}>
         {group.offers.map(offer => {
-          const dish = offer.kind === 'dish_price', live = dishStatusLabel(offer, now), label = live ?? statusLabels[offer.status], tone = live ? (live === 'Live now' ? 'positive' as const : 'info' as const) : statusTones[offer.status];
+          const dish = offer.kind === 'dish_price', live = dishStatusLabel(offer, now, menuState === 'ready' ? menu : null), label = live ?? statusLabels[offer.status], tone = live ? dishStatusTone(live) : statusTones[offer.status];
           const count = dishCountLabel(offer.dishes?.length ?? 0), preview = dish ? offerDishesLine(offer, menuState === 'ready' ? menu : null) : '';
           return <Pressable key={offer.id} accessibilityRole="button" accessibilityLabel={dish ? `${offer.name}, ${label}, ${offerSummary(offer)}, ${count}, ${preview}, ${offerApplied(offer)}, ${offerUsage(offer)}` : `${offer.name}, ${label}, ${offerSummary(offer)}, ${offerApplied(offer)}, ${offerUsage(offer)}`} accessibilityHint="Opens the offer" onPress={() => open(offer)}
             style={({ pressed }) => ({ backgroundColor: pressed ? colors.tint : 'transparent' })}>
