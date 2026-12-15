@@ -1,12 +1,13 @@
 import { useEffect, useRef, useState, type RefObject } from 'react';
 import { Pressable, Text, View, type StyleProp, type TextStyle, type ViewStyle } from 'react-native';
 import { MAX_QUANTITY, type CartLine, type MenuItem } from '@market/core';
+import { specialForItem, type DishSpecial, type DishSpecials } from './dish-special-display';
 import { MarketIcon } from './MarketIcons';
 import { useMarketFonts, useMarketTheme } from './theme';
 
 export const chipTarget = 44;
 const maxCart = MAX_QUANTITY;
-export type Controls = { orderingAllowed: boolean; demo: boolean; locked: boolean; quantity: (item: MenuItem) => number; onAdd: (item: MenuItem) => void; onRemove: (item: MenuItem) => void; onOpen: (item: MenuItem) => void; viewportRevision: number };
+export type Controls = { orderingAllowed: boolean; demo: boolean; locked: boolean; quantity: (item: MenuItem) => number; onAdd: (item: MenuItem) => void; onRemove: (item: MenuItem) => void; onOpen: (item: MenuItem) => void; viewportRevision: number; /** Special prices by dish id (display only); absent until the menu is given them. */ specials?: DishSpecials };
 type Focusable = { focus?: () => void } | null;
 
 export function useFamilies() {
@@ -56,9 +57,14 @@ export function DishAction({ item, controls, wide = false, onDark = false }: { i
 
 
 /** Cart lines by dish id, and the controls bundle every dish action reads. */
-export function menuControls(cart: readonly CartLine[], rest: Omit<Controls, 'quantity'>): Controls {
+export function menuControls(cart: readonly CartLine[], rest: Omit<Controls, 'quantity' | 'specials'>, specials?: DishSpecials): Controls {
   const quantities = new Map(cart.map(line => [line.item.id, line.quantity]));
-  return { ...rest, quantity: item => quantities.get(item.id) ?? 0 };
+  return { ...rest, ...(specials ? { specials } : {}), quantity: item => quantities.get(item.id) ?? 0 };
+}
+
+/** The special price to show for this dish, if any. Example (demo) dishes carry example prices only, so they never show one. */
+export function dishSpecial(controls: Controls, item: MenuItem): DishSpecial | null {
+  return specialForItem(controls.specials, item, controls.demo);
 }
 
 /**
