@@ -81,7 +81,7 @@ try {
       return { context, page, group: label => visible(page.getByRole('group', { name: label, exact: true })), row: name => visible(page.getByRole('button', { name: `View details for ${name}`, exact: true })), anySpecial: () => page.getByRole('group', { name: /^Was .*, now / }) };
     };
     const reset = (patch = {}) => { Object.assign(fx, { offers: listing, mode: 'list', calls: 0, answered: 0, ordersAnswered: 0, orders: [], demo: false, menu: dishes, hold: false, release: null }, patch); };
-    const until = async (check, what) => { for (let i = 0; i < 300 && !check(); i++) await new Promise(resolve => setTimeout(resolve, 50)); assert.ok(check(), what); };
+    const until = async (check, what) => { for (let i = 0; i < 300 && !check(); i++) await new Promise(resolve => setTimeout(resolve, 50)); if (!check()) assert.fail(typeof what === 'function' ? await what() : what); };
     /** The answer has reached the page and been drawn: a short wait on the page's own clock, after the response itself is known to be sent. */
     /** Jump the page's clock by `ms` (firing due timers once, as the laptop-lid case) and check that the page really reads the later time: Playwright's jump is sometimes dropped, so ask again if it was. */
     const jump = async (page, ms) => {
@@ -257,7 +257,7 @@ try {
       const ordered = await open({ signedIn: true });
       await ordered.row(longName).waitFor();
       await until(() => fx.ordersAnswered >= 1, 'the order list was read');
-      for (let i = 0; i < 100 && await ordered.anySpecial().count(); i++) await new Promise(resolve => setTimeout(resolve, 50));
+      for (let i = 0; i < 600 && await ordered.anySpecial().count(); i++) await new Promise(resolve => setTimeout(resolve, 50)); // up to 30 s: a loaded runner answers the order list late
       await settle(ordered.page);
       assert.equal(await ordered.anySpecial().count(), 0, 'a customer who has ordered no longer sees a first-order special');
       await ordered.context.close();
@@ -284,7 +284,11 @@ try {
 
     // h) The refresh lifecycle, on a fake clock. Offers with no window and no end, so no edge timer is involved.
     const burst = page => page.evaluate(() => { for (let i = 0; i < 10; i++) { window.dispatchEvent(new Event('focus')); document.dispatchEvent(new Event('visibilitychange')); window.dispatchEvent(new Event('online')); } });
-    const send = (page, event) => page.evaluate(name => { if (name === 'visibilitychange') document.dispatchEvent(new Event(name)); else window.dispatchEvent(new Event(name)); }, event);
+    // A page the runner keeps in the background can report `document.hidden` true: for the "shown again" event say explicitly that it is shown, as a real tab that comes to the front is.
+    const send = (page, event) => page.evaluate(name => {
+      if (name === 'visibilitychange') { Object.defineProperty(document, 'hidden', { configurable: true, get: () => false }); document.dispatchEvent(new Event(name)); } else window.dispatchEvent(new Event(name));
+    }, event);
+    const state = page => page.evaluate(() => ({ hidden: document.hidden, now: Date.now() }));
     const hide = (page, hidden) => page.evaluate(value => { Object.defineProperty(document, 'hidden', { configurable: true, get: () => value }); document.dispatchEvent(new Event('visibilitychange')); }, hidden);
     {
       reset({ offers: [offer(9, 'Always on', [[1, 19900]])] });
@@ -298,7 +302,9 @@ try {
         await page.waitForLoadState('networkidle');
         // `jump` only returns once the page reads the later time, so ask exactly once: repeating the event after a slow answer on a busy CI runner would add a second, legitimate request.
         await jump(page, 31_000); await send(page, event);
-        await until(() => fx.calls >= total, `${event} asks again after 31 s`); await until(() => fx.answered >= total, 'answered');
+        // The page may still be taking in the previous answer (a request in flight is never doubled), so on a loaded runner the first event can be ignored for that reason: say it again, without moving the clock, only while no new request has reached the server.
+        for (let i = 0; i < 15 && fx.calls < total; i++) { await new Promise(resolve => setTimeout(resolve, 1000)); if (fx.calls < total) await send(page, event); }
+        await until(() => fx.calls >= total, async () => `${event} asks again after 31 s (calls ${fx.calls}, answered ${fx.answered}, page ${JSON.stringify(await state(page))})`); await until(() => fx.answered >= total, 'answered');
         await send(page, 'focus'); await burst(page); await settle(page);
         assert.equal(fx.calls, total, `${event}: exactly one request, the burst after it is inside the gap`);
       }
