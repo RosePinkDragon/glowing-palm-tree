@@ -8,6 +8,9 @@ import { CheckoutRecipient } from './CheckoutRecipient';
 import { CheckoutAddressSummary, type CheckoutAddresses } from './CheckoutAddress';
 import type { RecipientMode } from './recipient-model';
 import { DietMark } from './DietMark';
+import { OfferChip } from './DishPrice';
+import { savingsText, wasNowLabel } from './dish-special-display';
+import { specialUnavailableText, type LinePricing } from './cart-pricing-model';
 import { MarketIcon } from './MarketIcons';
 import { ReorderNotice } from './ReorderPanel';
 import { useMarketFonts, useMarketTheme } from './theme';
@@ -22,7 +25,14 @@ const money = formatINRFromPaise;
 export type CartPageProps = {
   demo: boolean; cartMessage: string; ready: boolean; cartError: string; cart: CartLine[];
   locked: boolean; orderingAllowed: boolean; hasUnavailable: boolean;
+  /** The effective subtotal: dish special prices applied (#182). The bill's "Item total" adds `dishSavingsPaise` back, and the total is subtotal + delivery - discount. */
   subtotalPaise: number; deliveryFeePaise: number; minOrderPaise: number;
+  /** #182 D3a-2: what the special prices take off, and each dish's line as it will be charged (by dish id). Absent means menu prices, drawn exactly as before. */
+  dishSavingsPaise?: number; linePricing?: ReadonlyMap<string, LinePricing>;
+  /** "Discount" by default; the offer's name when special prices share the bill, so the two savings rows are told apart. */
+  discountLabel?: string;
+  /** What a suggested dish costs in the cart (its special price), when that is not the menu price. */
+  suggestionPaise?: (item: MenuItem) => number;
   /** #57: items against the restaurant's minimum, and a couple of dishes that would close the gap. */
   minimum: MinimumOrder; suggestions: MenuItem[];
   /** #182: what the server's offer takes off, and the offer row (CartOffer) shown above the bill. */
@@ -53,21 +63,27 @@ function StepButton({ kind, label, disabled, onPress }: { kind: 'plus' | 'minus'
   </Pressable>;
 }
 
-function CartLineRow({ line, locked, orderingAllowed, demo, change }: { line: CartLine; locked: boolean; orderingAllowed: boolean; demo: boolean } & Pick<CartPageProps, 'change'>) {
+function CartLineRow({ line, pricing, locked, orderingAllowed, demo, change }: { line: CartLine; pricing?: LinePricing; locked: boolean; orderingAllowed: boolean; demo: boolean } & Pick<CartPageProps, 'change'>) {
   const { colors, statusHeader } = useMarketTheme();
   const fonts = useMarketFonts();
   const { item, quantity } = line;
   const gone = !item.isAvailable && !item.isDemo;
-  const total = money(item.pricePaise * quantity);
+  // A dish with a special price shows the price charged, the struck menu total, the offer and what it saves (#182); every other dish is drawn as before.
+  const special = pricing && pricing.offerName !== null ? pricing : null;
+  const total = money(special ? special.totalPaise : item.pricePaise * quantity);
+  const each = special ? (special.unitPaise === 0 ? 'Free' : money(special.unitPaise)) : money(item.pricePaise);
   const bold = fonts.bodyBold ? { fontFamily: fonts.bodyBold } : { fontWeight: '700' as const };
-  return <View role="group" accessibilityLabel={`${item.name}: ${money(item.pricePaise)} × ${quantity} = ${total}`} style={{ gap: 2 }}>
+  return <View role="group" accessibilityLabel={special ? `${item.name}: ${wasNowLabel(item.pricePaise, special.unitPaise)} each × ${quantity} = ${total}. ${savingsText(special.savingsPaise)}` : `${item.name}: ${money(item.pricePaise)} × ${quantity} = ${total}`} style={{ gap: 2 }}>
     <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
       <DietMark diet={item.diet} compact />
       <Text style={{ flex: 1, color: colors.ink, fontSize: statusHeader === 'band' ? 19 : 16, lineHeight: 24, ...(statusHeader === 'band' && fonts.heading ? { fontFamily: fonts.heading } : bold) }}>{item.name}</Text>
-      <Text style={{ color: colors.ink, fontSize: 16, lineHeight: 24, ...bold }}>{total}</Text>
+      {special ? <View style={{ alignItems: 'flex-end' }}>
+        <Text aria-hidden style={{ color: colors.muted, fontSize: 13, lineHeight: 18, textDecorationLine: 'line-through' }}>{money(special.menuTotalPaise)}</Text>
+        <Text style={{ color: colors.ink, fontSize: 16, lineHeight: 24, ...bold }}>{total}</Text>
+      </View> : <Text style={{ color: colors.ink, fontSize: 16, lineHeight: 24, ...bold }}>{total}</Text>}
     </View>
     <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
-      <Text style={{ flex: 1, color: colors.muted, fontSize: 14, lineHeight: 20 }}>{gone ? 'Last shown price: ' : ''}{money(item.pricePaise)} each</Text>
+      <Text style={{ flex: 1, color: colors.muted, fontSize: 14, lineHeight: 20 }}>{gone ? 'Last shown price: ' : ''}{each} each</Text>
       <View style={{ flexDirection: 'row', alignItems: 'center', borderWidth: 1, borderColor: colors.inputBorder, borderRadius: 14, backgroundColor: colors.surface }}>
         <StepButton kind="minus" label={`Remove one ${item.name}`} disabled={locked}
           onPress={() => change(lines => { const current = lines.find(value => value.item.id === item.id); return current && current.quantity > 1 ? setCartItemQuantity(lines, item.id, current.quantity - 1) : removeCartItem(lines, item.id); })} />
@@ -76,6 +92,10 @@ function CartLineRow({ line, locked, orderingAllowed, demo, change }: { line: Ca
           onPress={() => change(lines => { const current = lines.find(value => value.item.id === item.id); return current ? setCartItemQuantity(lines, item.id, current.quantity + 1) : lines; }, true)} /> : <View style={{ width: 8 }} />}
       </View>
     </View>
+    {special ? <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', columnGap: 8, rowGap: 2 }}>
+      <OfferChip offerName={special.offerName!} />
+      <Text style={{ color: colors.primary, fontSize: 14, lineHeight: 20, ...bold }}>{savingsText(special.savingsPaise)}</Text>
+    </View> : pricing?.unavailable ? <Text style={{ color: colors.muted, fontSize: 14, lineHeight: 20 }}>{specialUnavailableText(item.name)}</Text> : null}
     {gone ? <>
       <Text style={{ color: colors.danger, fontSize: 14, lineHeight: 20 }}>This dish is unavailable. Remove it before checkout.</Text>
       <MarketButton label={`Remove unavailable ${item.name}`} variant="secondary" disabled={locked} onPress={() => change(lines => removeCartItem(lines, item.id))} />
@@ -98,6 +118,7 @@ export function CartPage(p: CartPageProps) {
   const count = p.cart.reduce((n, line) => n + line.quantity, 0);
   const noun = voice === 'we' ? (count === 1 ? 'dish' : 'dishes') : (count === 1 ? 'item' : 'items');
   const discount = p.discountPaise ?? 0;
+  const dishSavings = p.dishSavingsPaise ?? 0, saved = discount + dishSavings;
   const total = p.subtotalPaise + p.deliveryFeePaise - discount;
   const band = statusHeader === 'band';
   const empty = p.cart.length === 0;
@@ -135,7 +156,7 @@ export function CartPage(p: CartPageProps) {
           {p.demo ? null : <Text style={{ flexShrink: 1, color: colors.muted, fontSize: 13, lineHeight: 18 }}>{`${name} · ${count} ${noun}`}</Text>}
         </View>
         {p.cart.map((line, index) => <View key={line.item.id} style={{ borderTopWidth: index ? 1 : 0, borderTopColor: colors.border, paddingTop: index ? 10 : 0 }}>
-          <CartLineRow line={line} locked={p.locked} orderingAllowed={p.orderingAllowed} demo={p.demo} change={change} />
+          <CartLineRow line={line} pricing={p.linePricing?.get(line.item.id)} locked={p.locked} orderingAllowed={p.orderingAllowed} demo={p.demo} change={change} />
         </View>)}
         <Pressable accessibilityRole="button" accessibilityLabel={voice === 'we' ? 'Add more dishes' : 'Add more items'} onPress={p.onBrowse} style={{ minHeight: 48, flexDirection: 'row', alignItems: 'center', gap: 10, borderTopWidth: 1, borderTopColor: colors.border }}>
           <MarketIcon name="plus" color={colors.primary} size={16} />
@@ -145,7 +166,7 @@ export function CartPage(p: CartPageProps) {
       {p.minimum.applies && p.suggestions.length ? <Card gap={10}>
         <Eyebrow>{minimumCopy(p.minimum, businessId).suggestionsTitle}</Eyebrow>
         {p.suggestions.map(dish => <View key={dish.id} style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
-          <Text style={{ flex: 1, color: colors.ink, fontSize: 16, lineHeight: 24, ...(fonts.body ? { fontFamily: fonts.body } : {}) }}>{dish.name} · {money(dish.pricePaise)}</Text>
+          <Text style={{ flex: 1, color: colors.ink, fontSize: 16, lineHeight: 24, ...(fonts.body ? { fontFamily: fonts.body } : {}) }}>{dish.name} · {money(p.suggestionPaise?.(dish) ?? dish.pricePaise)}</Text>
           <Pressable accessibilityRole="button" accessibilityLabel={`Add ${dish.name}`} accessibilityState={{ disabled: p.locked || !p.orderingAllowed }} disabled={p.locked || !p.orderingAllowed} onPress={() => p.change(lines => addCartItem(lines, dish), true)}
             style={({ pressed }) => ({ minHeight: 48, minWidth: 72, paddingHorizontal: 18, alignItems: 'center', justifyContent: 'center', borderRadius: 14, borderWidth: 1, borderColor: colors.primary, backgroundColor: colors.surface, opacity: p.locked || !p.orderingAllowed ? 0.5 : pressed ? 0.8 : 1 })}>
             <Text accessible={false} style={{ color: colors.primary, fontSize: 15, ...bold }}>Add</Text>
@@ -162,14 +183,15 @@ export function CartPage(p: CartPageProps) {
               <Text style={{ color: colors.ink, fontSize: 16, ...bold }}>To pay</Text>
               <MarketIcon name={billOpen ? 'chevronUp' : 'chevronDown'} color={colors.muted} size={16} />
             </View>
-            {discount > 0 ? <Text style={{ color: colors.primary, fontSize: 14, lineHeight: 20, ...bold }}>{`You saved ${money(discount)}`}</Text> : null}
+            {saved > 0 ? <Text style={{ color: colors.primary, fontSize: 14, lineHeight: 20, ...bold }}>{`You saved ${money(saved)}`}</Text> : null}
           </View>
           <Text style={{ color: colors.ink, fontSize: band ? 24 : 20, lineHeight: 30, ...(band && fonts.heading ? { fontFamily: fonts.heading } : bold) }}>{money(total)}</Text>
         </Pressable>
         {billOpen ? <>
-          <BillRow label={p.hasUnavailable ? (voice === 'we' ? 'Dishes (available only)' : 'Item total (available only)') : voice === 'we' ? 'Dishes' : 'Item total'} value={money(p.subtotalPaise)} />
+          <BillRow label={p.hasUnavailable ? (voice === 'we' ? 'Dishes (available only)' : 'Item total (available only)') : voice === 'we' ? 'Dishes' : 'Item total'} value={money(p.subtotalPaise + dishSavings)} />
+          {dishSavings > 0 ? <BillRow label="Special prices" value={`\u2212${money(dishSavings)}`} /> : null}
           <BillRow label="Delivery fee" value={money(p.deliveryFeePaise)} />
-          {discount > 0 ? <BillRow label="Discount" value={`\u2212${money(discount)}`} /> : null}
+          {discount > 0 ? <BillRow label={p.discountLabel ?? 'Discount'} value={`\u2212${money(discount)}`} /> : null}
           {p.minOrderPaise > 0 ? <BillRow muted label="Minimum order" value={money(p.minOrderPaise)} /> : null}
           <View style={{ borderTopWidth: 1, borderTopColor: colors.border, borderStyle: receiptRule, paddingTop: 8 }}>
             <Text style={{ color: colors.muted, fontSize: 13, lineHeight: 19 }}>This is the final amount. You pay it in cash when the food arrives. Any price changes need your OK before you order.</Text>

@@ -89,12 +89,15 @@ export function minimumCopy(m: MinimumOrder, slug: BusinessSlug) {
     button: `Add ${more} more to order`, subtotalLabel: slug === 'ammu-sammu' ? 'Items' : 'Dishes', suggestionsTitle: slug === 'ammu-sammu' ? 'Goes well with your order' : 'To round it off' };
 }
 
-/** A couple of dishes to close the gap: available, real (not sample), not already in the cart. Dishes that reach the minimum come first (cheapest first), then the rest by price, highest first. */
-export function suggestDishes(menu: readonly MenuItem[], cart: readonly CartLine[], shortfallPaise: number, limit = 2): MenuItem[] {
+/**
+ * A couple of dishes to close the gap: available, real (not sample), not already in the cart. Dishes that reach the minimum come first (cheapest first),
+ * then the rest by price, highest first. `priceOf` is what the dish would cost in the cart (a dish special price counts, #182); it defaults to the menu price.
+ */
+export function suggestDishes(menu: readonly MenuItem[], cart: readonly CartLine[], shortfallPaise: number, limit = 2, priceOf: (item: MenuItem) => number = item => item.pricePaise): MenuItem[] {
   const inCart = new Set(cart.map(line => line.item.id));
-  const pool = menu.filter(item => item.isAvailable && !item.isDemo && !inCart.has(item.id) && item.pricePaise > 0);
-  const closes = pool.filter(item => item.pricePaise >= shortfallPaise).sort((a, b) => a.pricePaise - b.pricePaise || a.name.localeCompare(b.name));
-  const rest = pool.filter(item => item.pricePaise < shortfallPaise).sort((a, b) => b.pricePaise - a.pricePaise || a.name.localeCompare(b.name));
+  const pool = menu.filter(item => item.isAvailable && !item.isDemo && !inCart.has(item.id) && priceOf(item) > 0);
+  const closes = pool.filter(item => priceOf(item) >= shortfallPaise).sort((a, b) => priceOf(a) - priceOf(b) || a.name.localeCompare(b.name));
+  const rest = pool.filter(item => priceOf(item) < shortfallPaise).sort((a, b) => priceOf(b) - priceOf(a) || a.name.localeCompare(b.name));
   return [...closes, ...rest].slice(0, limit);
 }
 

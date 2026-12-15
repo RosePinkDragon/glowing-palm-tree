@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type ComponentRef } from 'react';
 import { Platform, Pressable, ScrollView, Text, View, useWindowDimensions } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as Crypto from 'expo-crypto';
-import { addCartItem, cartSubtotalPaise, formatINRFromPaise, removeCartItem, setCartItemQuantity, type BusinessSlug, type CartLine, type LocationFix, type MenuItem, type Order, type SavedAddress } from '@market/core';
+import { addCartItem, formatINRFromPaise, removeCartItem, setCartItemQuantity, type BusinessSlug, type CartLine, type LocationFix, type MenuItem, type Order, type SavedAddress } from '@market/core';
 import { MarketButton, MarketCard, MarketStatus, MarketText } from './components';
 import { CheckoutAddressDialogs, focusAddressStep, OrderConfirmationSheet, useCheckoutAddresses } from './CheckoutAddress';
 import { addressChangedMessage, confirmationCopy, confirmationFor, outsideAreaMessage, phoneFixTimeoutMs, validateContact, withTimeout, type OrderConfirmation } from './checkout-model';
@@ -48,7 +48,10 @@ import { failureCopy, friendlyErrorText, isNetworkFailure, minimumCopy, minimumO
 import { restoreLine, soleRemoval, type Removal } from './removal-model';
 import { RemovalAnnouncer, RemovalUndoBar, focusRestored, useRemovalUndo } from './RemovalUndo';
 import { CartOffer, OfferBanner, useOfferQuote } from './CartOffer';
-import { billTotals, quoteSignature, quotedOffer } from './offer-model';
+import { billTotals, discountLabel, quoteSignature, quotedOffer } from './offer-model';
+import { cartPricing } from './cart-pricing-model';
+import { estimateDishPricing } from './dish-offer-model';
+import { specialForItem } from './dish-special-display';
 
 const money = formatINRFromPaise;
 /** Sends one analytics event when it mounts (consent permitting). Effects re-run under StrictMode, so the once-guard lives in fireOnce, not here. */
@@ -125,18 +128,22 @@ export function CustomerArea({ businessId }: { businessId: BusinessSlug }) {
   const requireOrdering = () => { if (!ordering.current.allowed) throw new Error(ordering.current.message); };
   const locked = !!quote || !!market.attempt || !market.attemptReady || !!market.storageError || !draft.ready || draft.saving || !!draft.cartError;
   const unavailable = cart.some(line => !line.item.isAvailable && !line.item.isDemo);
-  const subtotal = cartSubtotalPaise(cart.filter(line => line.item.isAvailable || line.item.isDemo));
   // #182: signed in, the server prices the cart (discount, offer, nudge); signed out, only the public automatic offers are listed.
   const signedIn = !!market.session && market.authReady, fee = market.business?.deliveryFeePaise ?? 0, minOrder = market.business?.minOrderPaise ?? 0;
   const priced = cart.filter(line => line.item.isAvailable || line.item.isDemo);
-  // #182 D3a-1b: dish special prices are shown on the menu for signed-in and signed-out customers (never in demo); the cart, quote and bill keep menu prices until slice D3a-2.
+  // #182 D3a-1b: dish special prices are shown on the menu for signed-in and signed-out customers (never in demo). D3a-2: the cart lines still hold menu prices (the server reprices);
+  // the cart and bill show what the server will charge: its current quote when there is one, otherwise the estimate from the specials on screen. Never a mix of the two.
   const dishSpecials = useDishOffers({ services: market.services, businessId, menu: draft.menu, enabled: !demo && !!market.business && !market.loading, hasOrdered: signedIn && market.ordersReady && hasNonCancelledOrder(market.orders) });
+  const estimate = estimateDishPricing(priced, dishSpecials);
   const offers = useOfferQuote({ services: market.services, quoting: !demo && signedIn && draft.ready && !!market.business && hours.open && priced.length > 0, onOutsideHours: e => hours.refuse(e.opensAtLabel ? `Opens at ${e.opensAtLabel}` : null), listing: !demo && market.authReady && !market.session && !!market.business,
-    lines: priced, signature: quoteSignature(priced, fee, minOrder), identityKey: `${businessId}:${market.session?.user.id ?? ''}:${market.identityVersion}` });
+    lines: priced, signature: quoteSignature(priced, fee, minOrder, estimate.applied), identityKey: `${businessId}:${market.session?.user.id ?? ''}:${market.identityVersion}` });
+  const view = cartPricing(priced, offers.quote?.pricing ?? null, estimate);
+  const subtotal = view.effectiveSubtotalPaise; // every dish at the price charged: the restaurant's minimum counts all of it
   // #57: items only, against the same minimum the server enforces in place_order.
   const minimum = demo ? minimumOrder(0, 0) : minimumOrder(subtotal, minOrder);
-  const suggestions = minimum.applies ? suggestDishes(draft.menu, cart, minimum.shortfallPaise) : [];
-  const offerTerms = quotedOffer(offers.quote?.pricing), billing = billTotals(subtotal, fee, offerTerms);
+  const suggestionPaise = (item: MenuItem) => specialForItem(dishSpecials, item, demo)?.specialPricePaise ?? item.pricePaise;
+  const suggestions = minimum.applies ? suggestDishes(draft.menu, cart, minimum.shortfallPaise, 2, suggestionPaise) : [];
+  const offerTerms = view.source === 'quote' ? quotedOffer(offers.quote?.pricing) : null, billing = billTotals(subtotal, fee, offerTerms);
   const offerKey = JSON.stringify([offers.code, offers.quote?.pricing.total_paise ?? null]);
   useEffect(() => { setConfirming(null); }, [offerKey]); // a sheet shows the total it was opened with
   // #204: taking a dish's last unit offers Undo, only for this restaurant, account and (not yet ordered) cart.
@@ -190,7 +197,7 @@ export function CustomerArea({ businessId }: { businessId: BusinessSlug }) {
         try {
           await AsyncStorage.removeItem(attemptKey(businessId)); market.setAttempt(null);
           if (!sameIdentity(started, market.identity.current)) return;
-          offers.rejected(e); navigation.current?.go('/cart');
+          offers.rejected(e, { lines: saved.lines, pricing: saved.pricing }); navigation.current?.go('/cart');
         } catch { setLocalError('The offer changed, but the saved attempt could not be cleared. Retry recovery before placing another order.'); }
       } else if (e instanceof ServiceError && (e.code === 'BUSINESS_JOIN_REQUIRED' || e.code === 'BUSINESS_LIFECYCLE_PENDING')) {
         // The relationship gate runs before the idempotency lookup, so on a replay this does not prove nothing was written: keep the saved attempt and recover the same order.
@@ -232,7 +239,7 @@ export function CustomerArea({ businessId }: { businessId: BusinessSlug }) {
     if (!market.business || demo || !market.business.orderingEnabled) throw new Error('Ordering is currently unavailable.');
     if (!cart.length) throw new Error('Add an item to your cart first.');
     if (cart.some(line => line.item.isDemo || !line.item.isAvailable)) throw new Error('Remove sample or unavailable items before ordering.');
-    if (cartSubtotalPaise(cart) < market.business.minOrderPaise) throw new Error(`The minimum order is ${money(market.business.minOrderPaise)}.`);
+    if (subtotal < market.business.minOrderPaise) throw new Error(`The minimum order is ${money(market.business.minOrderPaise)}.`);
     const userId = market.session?.user.id;
     if (!userId || market.identity.current.userId !== userId) throw new Error('Sign in before placing your order.');
     // The accepted pricing carries the server's discount and offer (capturePricing), or place_order would refuse any cart an offer applies to.
@@ -354,10 +361,11 @@ export function CustomerArea({ businessId }: { businessId: BusinessSlug }) {
     {page === 'Menu' ? (market.loading ? <MarketStatus kind="loading" title="Loading menu" /> : menuFailure ? failureScreen : <MenuBody variant={menuLayout} facts={facts} businessId={businessId} contact={market.business?.slug === businessId ? market.business : null} {...menuProps} bleed={edge} scrollRef={scrollRef} viewportListener={viewportListener} message={localError} onDismissMessage={() => setLocalError('')} undoSlot={undoBar} />) : null}
     {page === 'Cart' && menuFailure ? failureScreen : null}
     {page === 'Cart' && !menuFailure ? <CartPage demo={demo} cartMessage={cartMessage} ready={draft.ready} cartError={draft.cartError} cart={cart} locked={locked} orderingAllowed={orderingAllowed} hasUnavailable={unavailable}
-      subtotalPaise={subtotal} deliveryFeePaise={fee} minOrderPaise={minOrder} discountPaise={billing.discountPaise} details={details} setDetails={setDetails} recipient={draft.recipient} addrs={addrs}
+      subtotalPaise={subtotal} deliveryFeePaise={fee} minOrderPaise={minOrder} discountPaise={billing.discountPaise} dishSavingsPaise={view.dishSavingsPaise} linePricing={view.lines}
+      discountLabel={view.dishSavingsPaise > 0 ? discountLabel(offers.quote?.pricing.offer) : undefined} suggestionPaise={suggestionPaise} details={details} setDetails={setDetails} recipient={draft.recipient} addrs={addrs}
       minimum={minimum} suggestions={suggestions} placeLabel={busy ? 'Please wait…' : minimum.applies ? minimumCopy(minimum, businessId).button : offers.pending ? 'Updating your offer…' : market.session && !addrs.selected ? addrs.addresses?.length === 0 && !addrs.error ? 'Add a delivery address' : 'Choose a delivery address' : 'Place order'}
       offerSlot={demo ? null : <CartOffer signedIn={signedIn} offers={offers.active} pricing={offers.quote?.pricing ?? null} nudge={offers.quote?.nudge ?? null} code={offers.code} message={offers.message} applying={offers.applying} disabled={locked || busy}
-        shortfall={offers.shortfall} checkFailed={offers.checkFailed} onRetry={offers.retry} onApply={code => void offers.apply(code)} onRemove={offers.remove} onSignIn={() => navigation.current?.login('/cart')} />}
+        shortfall={offers.shortfall} hasSpecial={view.hasSpecial} allSpecial={view.allSpecial} checkFailed={offers.checkFailed} onRetry={offers.retry} onApply={code => void offers.apply(code)} onRemove={offers.remove} onSignIn={() => navigation.current?.login('/cart')} />}
       placeDisabled={busy || locked || minimum.applies || offers.pending || offers.checkFailed || offers.blocked || unavailable || demo || !market.business?.orderingEnabled || (!!market.session && addrs.addresses === null && !addrs.error)}
       localError={localError} undoSlot={undoBar} change={changeCart} onPlace={() => void checkout()} onBrowse={() => navigation.current?.go('/')} /> : null}
     {page === 'Account' || page === 'Login' ? <AuthPanel onLegal={path => navigation.current?.go(path)} market={{ ...market, preferences: { ...market.preferences, signOut: signOutAndClear } }} /> : null}

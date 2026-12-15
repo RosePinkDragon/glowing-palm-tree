@@ -4,7 +4,8 @@ import { AccessibilityInfo, findNodeHandle, Platform, Pressable, Text, View } fr
 import { OutsideHoursError, type ActiveOffer, type OfferError, type OfferNudge, type OrderQuote, type PricingTerms } from '@market/services';
 import { MarketButton, MarketField } from './components';
 import { MarketIcon } from './MarketIcons';
-import { bannerText, nudgeText, offerChangedMessage, offerErrorMessage } from './offer-model';
+import { bannerText, nudgeText, offerErrorMessage } from './offer-model';
+import { afterPlaceRejection, quoteSpecials, specialsNotInCoupons } from './cart-pricing-model';
 import { useMarketFonts, useMarketTheme } from './theme';
 
 /** A small strip with the restaurant's active automatic offer, for signed-out visitors (top of the menu and in the cart). */
@@ -24,6 +25,8 @@ export type CartOfferProps = {
   code: string | null; message: string; applying: boolean; disabled: boolean;
   /** The server says the kept code needs more in the cart ("Add ₹X more to use this code"); empty when it does not. */
   shortfall?: string;
+  /** #182: the cart holds dish special prices (some / every dish). The server leaves them out of every coupon, so the offer row says so and counts only the others. */
+  hasSpecial?: boolean; allSpecial?: boolean;
   /** The quote for the applied code failed or timed out: say so and offer a retry. */
   checkFailed?: boolean;
   onApply: (code: string) => void; onRemove: () => void; onSignIn: () => void; onRetry?: () => void;
@@ -68,7 +71,7 @@ export function CartOffer(p: CartOfferProps) {
     <View role="status" accessibilityLiveRegion="polite" style={{ gap: 4 }}>
       {applied ? <>
         <Text ref={appliedRef} {...({ tabIndex: -1 } as object)} style={{ ...body, ...bold }}>{`Offer applied: ${applied.name}`}</Text>
-        <Text style={{ color: colors.primary, fontSize: 14, lineHeight: 20, ...bold }}>{`Saves ${formatINRFromPaise(p.pricing?.discount_paise ?? 0)}`}</Text>
+        <Text style={{ color: colors.primary, fontSize: 14, lineHeight: 20, ...bold }}>{`Saves ${formatINRFromPaise(p.pricing?.discount_paise ?? 0)}${p.hasSpecial && applied.kind !== 'free_delivery' ? ' on regular-price dishes' : ''}`}</Text>
       </> : null}
       {p.shortfall ? <Text style={{ color: colors.danger, fontSize: 15, lineHeight: 22 }}>{p.shortfall}</Text> : null}
       {p.message ? <Text style={{ color: colors.danger, fontSize: 15, lineHeight: 22 }}>{p.message}</Text> : null}
@@ -79,11 +82,12 @@ export function CartOffer(p: CartOfferProps) {
     {p.checkFailed ? <View role="alert" style={{ gap: 4 }}>
       <Text style={{ color: colors.danger, fontSize: 15, lineHeight: 22 }}>Couldn't check your offer.</Text>{link('Try again', () => p.onRetry?.())}
     </View> : null}
-    {p.nudge ? <Text style={{ color: colors.primary, fontSize: 14, lineHeight: 20, ...bold }}>{nudgeText(p.nudge)}</Text> : null}
+    {p.nudge ? <Text style={{ color: colors.primary, fontSize: 14, lineHeight: 20, ...bold }}>{nudgeText(p.nudge, { hasSpecial: !!p.hasSpecial, allSpecial: !!p.allSpecial })}</Text> : null}
     {!open ? link('Have a code?', () => setOpen(true), 'Have a code?', haveRef) : <View style={{ gap: 8 }}>
       <MarketField label="Offer code" value={entry} autoCapitalize="characters" autoCorrect={false} maxLength={15} editable={!p.disabled && !p.applying} onChangeText={setEntry} onSubmitEditing={() => apply(entry)} />
       <MarketButton label={p.applying ? 'Checking…' : 'Apply'} disabled={p.disabled || p.applying || !entry.trim()} onPress={() => apply(entry)} />
     </View>}
+    {p.hasSpecial ? <Text style={{ color: colors.muted, fontSize: 14, lineHeight: 20 }}>{specialsNotInCoupons}</Text> : null}
   </View>;
 }
 
@@ -131,7 +135,7 @@ export function useOfferQuote(p: { services: OfferServices; quoting: boolean; li
     const timer = setTimeout(() => {
       services.quoteOrder(latest.current.lines, code).then(quote => {
         if (id !== seq.current) return;
-        if (quote.offerError && quote.offerError.reason !== 'min_order') { setCode(null); setMessage(offerErrorMessage(quote.offerError)); setHeld({ signature, code: null, quote }); } // the quote is already priced without the code
+        if (quote.offerError && quote.offerError.reason !== 'min_order') { setCode(null); setMessage(offerErrorMessage(quote.offerError, quoteSpecials(quote.pricing))); setHeld({ signature, code: null, quote }); } // the quote is already priced without the code
         else if (quote.offerError) setHeld({ signature, code, quote }); // below the minimum: keep the code, show the shortfall
         else setHeld({ signature, code, quote });
       }).catch(error => { if (id !== seq.current) return; if (error instanceof OutsideHoursError) outside.current?.(error); setHeld({ signature, code, quote: null }); });
@@ -146,18 +150,23 @@ export function useOfferQuote(p: { services: OfferServices; quoting: boolean; li
     const at = latest.current.signature; setApplying(true); setMessage('');
     try {
       const quote = await services.quoteOrder(latest.current.lines, entered);
-      if (quote.offerError && quote.offerError.reason !== 'min_order') { setMessage(offerErrorMessage(quote.offerError)); setHeld({ signature: at, code: null, quote }); }
+      if (quote.offerError && quote.offerError.reason !== 'min_order') { setMessage(offerErrorMessage(quote.offerError, quoteSpecials(quote.pricing))); setHeld({ signature: at, code: null, quote }); }
       else { setCode(entered); setHeld({ signature: at, code: entered, quote }); } // a code below its minimum is kept (the quote carries the shortfall)
     } catch (error) { if (error instanceof OutsideHoursError) outside.current?.(error); else setMessage('Could not check the code. Try again.'); } finally { setApplying(false); }
   }, [services]);
   const remove = useCallback(() => { setCode(null); setMessage(''); }, []);
   /** Quote again after a failure or timeout. The cart is pending (and ordering waits) until it answers or times out. */
   const retry = useCallback(() => { setHeld(null); setTries(n => n + 1); }, []);
-  /** place_order refused the quoted offer: nothing was ordered. Drop the code, show why with the repriced total, and wait for another tap. */
-  const rejected = useCallback((e: OfferError) => {
-    seq.current++; setCode(null);
-    setMessage(offerChangedMessage(e, e.pricing?.total_paise ?? null));
-    if (e.pricing) setHeld({ signature: latest.current.signature, code: null, quote: { pricing: e.pricing, offerError: null, nudge: null } });
+  /**
+   * place_order refused the quoted offer: nothing was ordered. Show why with the repriced total and wait for another tap. A code the repriced quote still
+   * carries is kept (a dish special price ended, the code did not); a code the server dropped, or an automatic offer, is not. `accepted` is the cart and
+   * pricing that was sent, so a special price that ended is named.
+   */
+  const rejected = useCallback((e: OfferError, accepted?: { lines: readonly CartLine[]; pricing: PricingTerms } | null) => {
+    seq.current++;
+    const next = afterPlaceRejection(e, accepted);
+    setCode(next.code); setMessage(next.message);
+    if (e.pricing) setHeld({ signature: latest.current.signature, code: next.code, quote: { pricing: e.pricing, offerError: null, nudge: null } });
   }, []);
 
   const current = held && held.signature === signature && held.code === code ? held : null;
@@ -165,7 +174,7 @@ export function useOfferQuote(p: { services: OfferServices; quoting: boolean; li
   return {
     code, message, applying, active, apply, remove, rejected, retry,
     /** The kept code is short of its minimum: how much more to add, in words. Empty otherwise. */
-    shortfall: refusal ? offerErrorMessage(refusal) : '',
+    shortfall: refusal ? offerErrorMessage(refusal, quoteSpecials(current?.quote?.pricing)) : '',
     /** The quote reports an offer error for the applied code (only min_order is kept): ordering waits until it clears. */
     blocked: !!refusal,
     /** The server's quote for this cart and code, or null while it is being fetched (or when it could not be). */

@@ -82,6 +82,14 @@ test('suggestions are available real dishes not already in the cart, preferring 
   assert.deepEqual(suggestDishes([], [], 100), []);
 });
 
+test('suggestions count a dish at the price it would cost in the cart (dish special prices)', () => {
+  const menu = [dish('a', 'Poha', 5000), dish('b', 'Sol kadhi', 4000), dish('c', 'Misal pav', 9000), dish('d', 'Free dessert', 7000)];
+  const special = (item: { id: string; pricePaise: number }) => item.id === 'c' ? 4500 : item.id === 'd' ? 0 : item.pricePaise;
+  assert.deepEqual(suggestDishes(menu, [], 5000, 3).map(item => item.name), ['Poha', 'Free dessert', 'Misal pav'], 'menu prices: all three close a Rs 50 gap');
+  assert.deepEqual(suggestDishes(menu, [], 5000, 4, special).map(item => item.name), ['Poha', 'Misal pav', 'Sol kadhi'], 'the Rs 45 special no longer closes it, and a free dish is not offered at all');
+  assert.deepEqual(suggestDishes(menu, [], 4500, 3, special).map(item => item.name), ['Misal pav', 'Poha', 'Sol kadhi'], 'cheapest closing price first: the special price');
+});
+
 test('no-match copy is per brand', () => {
   assert.deepEqual(noMatchCopy(' paneer ', 'ammu-sammu'), { title: 'No dishes match “paneer”', message: 'Check the spelling, or try one of these:' });
   assert.equal(noMatchCopy('lollipop', 'kokani-dine-inn').title, 'Nothing matches “lollipop”');

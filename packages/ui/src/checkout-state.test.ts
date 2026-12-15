@@ -300,14 +300,15 @@ test('dish pricing round-trips the exact server snapshot and rejects stale terms
   const quote = { ...plain, lines: [{ ...plain.lines[0], dish_offer: dish, dish_discount_paise: 40000, line_total_paise: 20000 }],
     dish_discount_paise: 40000, subtotal_paise: 20000, total_paise: 22000 };
   const shipping = { ...quote, discount_paise: 2000, offer: { ...offer, kind: 'free_delivery' as const }, total_paise: 20000 };
-  for (const [server, savings] of [[quote, 40000], [shipping, 42000]] as const) {
+  for (const [server, discount] of [[quote, 0], [shipping, 2000]] as const) {
     const terms = quotedOffer(server);
     const captured = capturePricing(lines, 2000, 0, terms);
     assert.equal(JSON.stringify(captured), JSON.stringify(server));
     assert.notEqual(captured, server);
     assert.notEqual(captured.lines[0].dish_offer, server.lines[0].dish_offer);
     if ('offer' in server) assert.notEqual(captured.offer, server.offer);
-    assert.deepEqual(billTotals(60000, 2000, terms), { discountPaise: savings, totalPaise: server.total_paise });
+    // The effective subtotal is Rs 200; the special prices are kept apart from the order discount (free delivery here).
+    assert.deepEqual(billTotals(server.subtotal_paise, 2000, terms), { discountPaise: discount, dishSavingsPaise: 40000, totalPaise: server.total_paise });
     for (const cart of [[{ item: item('b', 30000), quantity: 2 }], [{ item: item('a', 29000), quantity: 2 }], [{ ...lines[0], quantity: 1 }]]) {
       assert.deepEqual(capturePricing(cart, 2000, 0, terms), capturePricing(cart, 2000, 0));
     }
