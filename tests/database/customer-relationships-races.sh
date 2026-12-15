@@ -195,10 +195,10 @@ wait "$relationship_pid"
 {
  echo 'begin;';
  echo "delete from public.customer_businesses where customer_id='35200000-0000-4000-8000-000000000009';";
- sed -n '/^-- BEGIN CUSTOMER RELATIONSHIP BACKFILL$/,/^-- END CUSTOMER RELATIONSHIP BACKFILL$/p' supabase/migrations/20261117000000_baseline.sql
+ sed -n '/^-- BEGIN CUSTOMER RELATIONSHIP BACKFILL$/,/^-- END CUSTOMER RELATIONSHIP BACKFILL$/p' supabase/migrations/*.sql
  echo "select public.test_assert((select joined_at=(select min(created_at) from public.orders where customer_id=r.customer_id and business_id=r.business_id) from public.customer_businesses r where customer_id='35200000-0000-4000-8000-000000000009'),'backfill earliest order');";
  echo 'create temp table backfill_before as select * from public.customer_businesses;';
- sed -n '/^-- BEGIN CUSTOMER RELATIONSHIP BACKFILL$/,/^-- END CUSTOMER RELATIONSHIP BACKFILL$/p' supabase/migrations/20261117000000_baseline.sql
+ sed -n '/^-- BEGIN CUSTOMER RELATIONSHIP BACKFILL$/,/^-- END CUSTOMER RELATIONSHIP BACKFILL$/p' supabase/migrations/*.sql
  echo "select public.test_assert(not exists((select * from public.customer_businesses) except (select * from backfill_before)),'backfill preserves existing generation'); rollback;";
 } | relationship_sql >/dev/null
 rm -rf "$relationship_tmp"

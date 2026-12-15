@@ -18,7 +18,7 @@ sql_in() { docker exec -i "$container" psql -X -q -v ON_ERROR_STOP=1 "$@" -U pos
 sql_cmd() { docker exec "$container" psql -X -q -v ON_ERROR_STOP=1 -U postgres -d "$db" -c "$1"; }
 
 # ---------------------------------------------------------------------------
-# Final-schema pass: the baseline migration (every file in supabase/migrations) once per PostGIS layout (a fresh install, and one where
+# Final-schema pass: the baseline migration parts (every file in supabase/migrations, in order) once per PostGIS layout (a fresh install, and one where
 # PostGIS already lives in public), then seed, then every suite and every race.
 # ---------------------------------------------------------------------------
 # Suites that need nothing but the migrated, seeded schema; each rolls back.
