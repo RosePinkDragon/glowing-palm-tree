@@ -879,7 +879,7 @@ Each customer site serves a public page at `/delete-account` (no login wall; bot
 
 ## Offers and discounts (#182, slice A: database and pricing)
 
-Added by the forward-only migration `20261120070000_offers_and_pricing.sql`; the baseline is untouched. This slice is the
+Added by the migration `20261120070000_offers_and_pricing.sql`, now folded into the baseline (#368); the baseline file keeps its statements under a `-- Folded from` header. This slice is the
 database and the services only: no owner or customer screens (slices B and C), and no dish-level offers (slice D, see [Dish-level offers](#dish-level-offers-database-and-pricing-182-slice-d1); it widens the `kind` check). Nothing here is applied to a remote project by agents.
 
 - `public.offers` (per restaurant) holds order-level offers: `percent` (1 to 90), `flat` (Rs 1 to Rs 1,000) and `free_delivery`,
@@ -923,7 +923,7 @@ database and the services only: no owner or customer screens (slices B and C), a
 
 Screens and services, plus one later migration: no customer screens, no dish-level offers. Owners reach **Offers** from Settings.
 
-- `listOffers` reads the restaurant's `offers`, then usage in one call to `offer_usage_stats` (migration `20261125000000_offer_usage_stats.sql`, #186):
+- `listOffers` reads the restaurant's `offers`, then usage in one call to `offer_usage_stats` (migration `20261125000000_offer_usage_stats.sql`, #186, now folded into the baseline, #368):
   a security-invoker aggregate per offer, so RLS still means only an owner sees any rows, backed by the index `offer_redemptions (business_id, offer_id)`. Uses and
   "given" count non-cancelled orders only. Terms are shown locked once ANY redemption exists, even on a since-cancelled order, because that is what the
   trigger locks on. Status is derived as ended, used up, paused, scheduled, active, in that order.
