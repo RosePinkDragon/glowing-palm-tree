@@ -83,7 +83,7 @@ try {
     const reset = (patch = {}) => { Object.assign(fx, { offers: listing, mode: 'list', calls: 0, answered: 0, ordersAnswered: 0, orders: [], demo: false, menu: dishes, hold: false, release: null }, patch); };
     const until = async (check, what) => { for (let i = 0; i < 300 && !check(); i++) await new Promise(resolve => setTimeout(resolve, 50)); if (!check()) assert.fail(typeof what === 'function' ? await what() : what); };
     /** The answer has reached the page and been drawn: a short wait on the page's own clock, after the response itself is known to be sent. */
-    /** Jump the page's clock by `ms` (firing due timers once, as the laptop-lid case) and check that the page really reads the later time: Playwright's jump is sometimes dropped, so ask again if it was. */
+    /** Jump the page's clock by `ms`, firing due timers once (the laptop-lid case), and check that the page really reads the later time: Playwright's jump is sometimes dropped, so ask again if it was. For the steps that only need the later time, not a fired timer, use `shift`. */
     const jump = async (page, ms) => {
       const before = await page.evaluate(() => Date.now());
       for (let attempt = 0; attempt < 4; attempt++) {
@@ -91,6 +91,15 @@ try {
         for (let i = 0; i < 25; i++) { if (await page.evaluate(() => Date.now()) >= before + ms) return; await new Promise(resolve => setTimeout(resolve, 20)); }
       }
       assert.fail(`the clock jumped ${ms} ms`);
+    };
+    /** Set the page's clock `ms` later by an absolute time: asking again can never add up (a repeated jump by an amount could land twice and move the clock by 2 x ms), so it is repeated until the page reads the time. No timer fires. */
+    const shift = async (page, ms) => {
+      const target = (await page.evaluate(() => Date.now())) + ms;
+      for (let attempt = 0; attempt < 20; attempt++) {
+        await page.clock.setSystemTime(target);
+        for (let i = 0; i < 25; i++) { if (await page.evaluate(() => Date.now()) >= target) return; await new Promise(resolve => setTimeout(resolve, 20)); }
+      }
+      assert.fail(`the clock was set ${ms} ms later`);
     };
     /** Let `ms` of the page's time pass, running every timer that falls due in it (a timer that is due is always run, unlike a jump). */
     const run = async (page, ms) => {
@@ -301,7 +310,7 @@ try {
       for (const event of ['online', 'visibilitychange', 'focus']) {
         await page.waitForLoadState('networkidle');
         const before = fx.calls;
-        await jump(page, 31_000); await send(page, event);
+        await shift(page, 31_000); await send(page, event);
         // The page may still be taking in the previous answer (a request in flight is never doubled), so the first event can be ignored for that reason: say it again, without moving the clock, only while no new request has reached the server.
         for (let i = 0; i < 15 && fx.calls <= before; i++) { await new Promise(resolve => setTimeout(resolve, 1000)); if (fx.calls <= before) await send(page, event); }
         await until(() => fx.calls > before, async () => `${event} asks again after 31 s (calls ${fx.calls}, answered ${fx.answered}, page ${JSON.stringify(await state(page))})`); await until(() => fx.answered >= fx.calls, 'answered');
