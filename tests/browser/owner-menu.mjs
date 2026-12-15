@@ -5,7 +5,8 @@ import { serveWeb } from '../../scripts/serve-web.mjs';
 import { ownerOtpSignIn } from './otp-login.mjs';
 
 // Owners' Menu and Edit dish (#102): search, availability switch, move/drag
-// reordering with stale-order recovery, categories and the dish editor.
+// reordering with stale-order recovery, categories and the dish editor. Section 9 (#182 slice D4b): a dish that sits in an offer cannot
+// be deleted; the editor says which offers hold it and offers "Mark unavailable instead", from a pre-check or from the server's refusal alone.
 // Optional: --brand=kokani-dine-inn --screenshots=/tmp/review102
 const selectedBrand = process.argv.find(arg => arg.startsWith('--brand='))?.slice(8);
 const shots = process.argv.find(arg => arg.startsWith('--screenshots='))?.slice(14) ?? 'dist/browser';
@@ -42,6 +43,8 @@ try {
     const id = name => dishes.find(row => row.name === name).id;
     const rows = () => dishes.map(row => { const category = categories.find(entry => entry.id === row.category_id); return { ...row, menu_categories: { name: category.name, sort_order: category.sort_order } }; });
     const errors = [], external = [], patches = [], posts = [], deletes = [], reorders = [], categoryWrites = [];
+    // Offers by dish (what the editor's pre-check reads), dishes the database refuses to delete (offer_dishes_menu_fk is RESTRICT), and what the fixture does to the pre-check.
+    const offerRefs = new Map(), blockedDeletes = new Set(), hiddenUntilDelete = new Set(), unreadableAfterDelete = new Set(), deleteAttempts = [], offerReads = [], patchQueries = [], ordersBlocked = new Set(), otherBlocked = new Set();
     let menuLoads = 0, failPatch = false, staleNext = false, patchGate = null;
     await context.routeWebSocket(/.*/, socket => {
       if (new URL(socket.url()).origin !== 'wss://market-fixture.supabase.co') { external.push(socket.url()); socket.close(); return; }
@@ -70,14 +73,28 @@ try {
         if (method === 'GET') { menuLoads++; return json(rows()); }
         if (method !== 'POST') assert.equal(url.searchParams.get('business_id'), `eq.${businessId}`, 'owner writes stay inside the business');
         if (method === 'PATCH') {
-          const values = req.postDataJSON(); patches.push({ id: rowId(), values });
+          const values = req.postDataJSON(); patches.push({ id: rowId(), values }); patchQueries.push(Object.fromEntries(url.searchParams));
           if (patchGate) await patchGate.wait;
           if (failPatch) { failPatch = false; return json({ message: 'Fixture availability failure' }, 500); }
           dishes = dishes.map(row => row.id === rowId() ? { ...row, ...values } : row);
           return json(rows().find(row => row.id === rowId()));
         }
         if (method === 'POST') { const values = req.postDataJSON(); posts.push(values); const row = { image_url: null, ...values, id: uuid('25', nextId++) }; dishes.push(row); return json(rows().find(entry => entry.id === row.id)); }
-        if (method === 'DELETE') { deletes.push(rowId()); dishes = dishes.filter(row => row.id !== rowId()); return json({ id: rowId() }); }
+        if (method === 'DELETE') {
+          deleteAttempts.push(rowId());
+          // Past orders keep a dish (order_items has no ON DELETE action); any other table is an unrelated refusal.
+          if (ordersBlocked.has(rowId())) return json({ code: '23503', message: 'update or delete on table "menu_items" violates foreign key constraint "order_items_menu_item_id_fkey" on table "order_items"', details: 'Key (id)=(x) is still referenced from table "order_items".', hint: null }, 409);
+          if (otherBlocked.has(rowId())) return json({ code: '23503', message: 'update or delete on table "menu_items" violates foreign key constraint "reviews_menu_item_id_fkey" on table "reviews"', details: null, hint: null }, 409);
+          if (blockedDeletes.has(rowId())) return json({ code: '23503', message: 'update or delete on table "menu_items" violates foreign key constraint "offer_dishes_menu_fk" on table "offer_dishes"', details: 'Key (business_id, id)=(x, y) is still referenced from table "offer_dishes".', hint: null }, 409);
+          deletes.push(rowId()); dishes = dishes.filter(row => row.id !== rowId()); return json({ id: rowId() });
+        }
+      }
+      if (url.pathname === '/rest/v1/offer_dishes') {
+        assert.equal(method, 'GET', 'the menu only reads which offers hold a dish'); assert.equal(url.searchParams.get('business_id'), `eq.${businessId}`);
+        const dishId = url.searchParams.get('menu_item_id')?.replace(/^eq\./, ''); offerReads.push(dishId);
+        if (unreadableAfterDelete.has(dishId) && deleteAttempts.includes(dishId)) return json({ code: 'XX000', message: 'Fixture offers unavailable', details: null, hint: null }, 500);
+        if (hiddenUntilDelete.has(dishId) && !deleteAttempts.includes(dishId)) return json([]);
+        return json((offerRefs.get(dishId) ?? []).map(offer => ({ menu_item_id: dishId, offers: offer })));
       }
       if (url.pathname === '/rest/v1/menu_categories') {
         if (method === 'GET') return json(categories);
@@ -96,6 +113,29 @@ try {
       }
       throw new Error(`Unhandled owner menu fixture: ${method} ${url.pathname}`);
     });
+    // D4b fixtures: dishes added to the fixture before a reload. `hidden` dishes show no offers until the owner first tries to delete them (the dish joined an offer after the editor opened).
+    let nextExtra = 30, nextOffer = 1;
+    const widths = [390, 320];
+    const longDish = width => `${width}`.padEnd(80, 'D'); // 80 characters, no spaces
+    const longOffer = `Unbroken${'x'.repeat(32)}`; // 40 characters, no spaces
+    const extraNames = width => ({ free: `Free dish ${width}`, one: `Lunch thali ${width}`, many: `Combo platter ${width}`, long: longDish(width), race: `Race dish ${width}`, unknown: `Race unknown ${width}`, off: `Off thali ${width}`, fail: `Fail dish ${width}`, dirty: `Dirty dish ${width}`,
+      orders: `${width}`.padEnd(80, 'O'), both: `On orders and offers ${width}`, ordersOff: `Ordered off ${width}`, other: `Other refusal ${width}` });
+    const manyOffers = ['Weekend thali', 'Lunch special', 'Festival feast', 'Monsoon deal', 'Family pack'];
+    const addExtras = width => {
+      const names = extraNames(width), add = (name, offers, values = {}) => {
+        const row = dish(nextExtra++, snacks, 10 + nextExtra, name, { image_url: null, ...values }); dishes.push(row);
+        if (offers.length) offerRefs.set(row.id, offers.map(offerName => ({ id: uuid('18', nextOffer++), name: offerName })));
+        return row;
+      };
+      add(names.free, []); add(names.one, ['Lunch special']); add(names.many, manyOffers); add(names.long, [longOffer]);
+      hiddenUntilDelete.add(add(names.race, ['Weekend thali', 'Lunch special']).id); blockedDeletes.add(id(names.race));
+      hiddenUntilDelete.add(add(names.unknown, ['Lunch special']).id); unreadableAfterDelete.add(id(names.unknown)); blockedDeletes.add(id(names.unknown));
+      // On past orders: the server only ever says so when asked to delete. `both` is also in offers and the database names order_items first.
+      ordersBlocked.add(add(names.orders, []).id); hiddenUntilDelete.add(add(names.both, ['Lunch special', 'Weekend thali']).id); ordersBlocked.add(id(names.both));
+      if (width === 390) { ordersBlocked.add(add(names.ordersOff, [], { available: false }).id); otherBlocked.add(add(names.other, []).id); }
+      if (width === 390) { add(names.off, ['Lunch special'], { available: false }); add(names.fail, ['Lunch special']); add(names.dirty, ['Weekend thali']); }
+      for (const name of [names.one, names.many, names.long, names.off, names.fail, names.dirty]) if (dishes.some(row => row.name === name)) blockedDeletes.add(id(name));
+    };
     try {
       const page = await context.newPage(); page.on('pageerror', e => errors.push(e.message));
       const cpuRate = Number(process.env.OWNER_MENU_CPU_RATE ?? 1);
@@ -288,16 +328,189 @@ try {
       await button('Edit Prawn thali').click(); await focused('Edit dish');
       await button('Delete this dish').click(); await focused('Delete Prawn thali?');
       await button('Keep dish').click(); await focused('Delete this dish');
+      addExtras(390); // shown by the reload that follows the delete
       await button('Delete this dish').click(); await button('Delete dish').click();
       await text('Prawn thali deleted.').waitFor(); await focused('Search dishes');
       assert.deepEqual(deletes, [prawn]);
+      assert.equal(deleteAttempts.length, 1, 'only the dish in no offer was ever sent to the database');
       assert.equal(await button('Edit Prawn thali').count(), 0);
       console.log(`PASS ${slug} owner menu: edit/add validation, category picker, featured "${feature}", no sample switch, saved position and delete confirmation`);
+
+      // 9. A dish that sits in an offer cannot be deleted (#182 slice D4b): say which offers, offer "Mark unavailable instead", never a raw error.
+      // The copy the owner reads, written out here on purpose (not imported), so changing the product's wording fails this journey.
+      const dishDeleteCopy = { title: "Can't delete this dish", markUnavailable: 'Mark unavailable instead', keep: 'Keep the dish' };
+      const quote = name => `“${name}”`;
+      const nameList = names => names.length > 3 ? `${names.slice(0, 3).map(quote).join(', ')} and ${names.length - 3} more` : names.length === 1 ? quote(names[0]) : `${names.slice(0, -1).map(quote).join(', ')} and ${quote(names.at(-1))}`;
+      const inOfferNote = names => `In ${names.length === 1 ? 'offer' : 'offers'}: ${nameList(names)}`;
+      const dishInOfferMessage = (names, unavailable = false) => `This dish is part of ${names.length ? `the ${names.length === 1 ? 'offer' : 'offers'} ${nameList(names)}` : 'an offer'}, so it can't be deleted. ${unavailable ? 'It is already marked unavailable, so customers cannot order it.' : 'You can mark it unavailable instead.'}`;
+      const markedUnavailableNote = name => `${name} is now marked unavailable. It stays in its offers; customers cannot order it.`;
+      const rgb = value => value.match(/[\d.]+/g).map(Number);
+      const luminance = ([r, g, b]) => { const f = v => { v /= 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; }; return 0.2126 * f(r) + 0.7152 * f(g) + 0.0722 * f(b); };
+      const contrastOf = async locator => {
+        const { color, backdrop } = await locator.evaluate(el => { let node = el; while (node && getComputedStyle(node).backgroundColor === 'rgba(0, 0, 0, 0)') node = node.parentElement; return { color: getComputedStyle(el).color, backdrop: node ? getComputedStyle(node).backgroundColor : 'rgb(255, 255, 255)' }; });
+        const [a, b] = [luminance(rgb(color)), luminance(rgb(backdrop))].sort((x, y) => y - x); return (a + 0.05) / (b + 0.05);
+      };
+      const fits = async width => {
+        const overflow = await page.getByRole('dialog').last().evaluate((root, w) => [root, ...root.querySelectorAll('*')].filter(el => { const r = el.getBoundingClientRect(); return r.width > 0 && (r.right > w + 0.5 || r.left < -0.5); }).map(el => `${el.tagName} ${el.textContent?.slice(0, 30)} ${Math.round(el.getBoundingClientRect().left)}..${Math.round(el.getBoundingClientRect().right)}`), width);
+        assert.deepEqual(overflow, [], `nothing in the panel leaves a ${width}px screen`);
+        assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), `the page does not scroll sideways at ${width}px`);
+      };
+      const heading = () => page.getByRole('dialog').last().getByRole('heading', { name: dishDeleteCopy.title, exact: true });
+      const openEditorFor = async name => { await button(`Edit ${name}`).click(); await focused('Edit dish'); };
+      const closeEditorX = async () => { await page.getByRole('dialog').last().getByRole('button', { name: 'Close', exact: true }).click(); await page.getByRole('heading', { name: 'Edit dish', exact: true }).waitFor({ state: 'detached' }); };
+      const ordersMessage = (unavailable = false) => `This dish is on past orders, so it can't be deleted. ${unavailable ? 'It is already marked unavailable, so customers cannot order it.' : 'You can mark it unavailable instead: customers can no longer order it, and your order history keeps it.'}`;
+      const blockedPanel = async (name, offers, { unavailable = false, orders = false } = {}) => {
+        await heading().waitFor(); await focused(dishDeleteCopy.title);
+        const reason = page.getByRole('dialog').last().getByText(orders ? ordersMessage(unavailable) : dishInOfferMessage(offers, unavailable), { exact: true });
+        await reason.waitFor(); assert.ok(!/23503|constraint|offer_dishes|order_items|foreign key|relation/i.test(await page.getByRole('dialog').last().innerText()), 'never a raw database error');
+        assert.equal(await page.getByRole('dialog').last().getByText(name, { exact: true }).count(), 1, 'the panel names the dish');
+        assert.equal(await button('Delete dish').count(), 0, 'a blocked dish offers no delete');
+        const keep = button(dishDeleteCopy.keep), mark = button(dishDeleteCopy.markUnavailable);
+        assert.equal(await mark.count(), unavailable ? 0 : 1); assert.equal(await keep.count(), 1);
+        for (const control of unavailable ? [keep] : [keep, mark]) { const box = await control.boundingBox(); assert.ok(box.height >= 44 && box.width >= 44, 'buttons are at least 44px'); }
+        for (const target of [reason, page.getByRole('dialog').last().getByText(name, { exact: true }), ...(unavailable ? [] : [mark.getByText(dishDeleteCopy.markUnavailable)]), keep.getByText(dishDeleteCopy.keep)]) assert.ok(await contrastOf(target) >= 4.5, 'text contrast is at least 4.5');
+        return { reason, keep, mark };
+      };
+      const keepTheDish = async () => { await button(dishDeleteCopy.keep).click(); await heading().waitFor({ state: 'detached' }); await focused('Delete this dish'); };
+      const markUnavailable = async name => {
+        const patchesBefore = patches.length, deletesBefore = deletes.length;
+        await button(dishDeleteCopy.markUnavailable).click();
+        await page.getByRole('status').filter({ hasText: markedUnavailableNote(name) }).waitFor();
+        assert.equal(patches.length, patchesBefore + 1, 'one save'); assert.equal(patches.at(-1).id, id(name)); assert.equal(patches.at(-1).values.available, false, 'saved as unavailable');
+        assert.equal(patches.at(-1).values.name, name, 'the normal dish save, not a special write'); assert.equal(patchQueries.at(-1).available, 'eq.true', 'the save is conditional on the dish as opened (version check)');
+        assert.equal(deletes.length, deletesBefore, 'no dish was deleted'); assert.equal(dishes.find(row => row.name === name).available, false);
+        await focused(`Edit ${name}`);
+        assert.equal(await toggle(name).isChecked(), false); assert.equal(await button(`Edit ${name}`).getByText('Currently unavailable').count(), 1, 'the list shows it as unavailable');
+      };
+      for (const width of widths) {
+        await page.setViewportSize({ width, height: width === 390 ? 844 : 700 });
+        const names = extraNames(width), tag = `${slug}-d4b-${width}`;
+        await button(`Edit ${names.one}`).waitFor();
+        // A dish in no offer deletes exactly as before.
+        await openEditorFor(names.free);
+        const freeId = id(names.free); await eventually(() => offerReads.includes(freeId));
+        assert.equal(await page.getByText(/^In offers?: /).count(), 0, 'no offer note on a dish in no offer');
+        await button('Delete this dish').click(); await focused(`Delete ${names.free}?`);
+        assert.equal(await button(dishDeleteCopy.markUnavailable).count(), 0);
+        if (width === 390) addExtras(320); // shown by the reload that follows this delete
+        await button('Delete dish').click(); await text(`${names.free} deleted.`).waitFor(); await focused('Search dishes');
+        assert.ok(deletes.includes(freeId), 'a dish in no offer is deleted as before'); assert.ok(!blockedDeletes.has(freeId));
+
+        // One offer, known before the owner presses Delete: the note, then the blocked panel, with no delete sent.
+        const attempts = deleteAttempts.length;
+        await openEditorFor(names.one); await text(inOfferNote(['Lunch special'])).waitFor();
+        assert.ok(await contrastOf(text(inOfferNote(['Lunch special']))) >= 4.5, 'the note is readable');
+        await button('Delete this dish').click();
+        let panel = await blockedPanel(names.one, ['Lunch special']); await fits(width);
+        await page.screenshot({ path: `${shots}/${tag}-blocked-1-offer.png` });
+        assert.equal(deleteAttempts.length, attempts, 'a known offer blocks the delete before the database is asked');
+        await keepTheDish(); assert.equal(patches.filter(patch => patch.id === id(names.one)).length, 0, 'Keep the dish changes nothing'); assert.equal(dishes.find(row => row.name === names.one).available, true);
+        await button('Delete this dish').click(); await blockedPanel(names.one, ['Lunch special']);
+        await markUnavailable(names.one);
+
+        // Many offers: three names, then "and 2 more", in the order the owner would read them.
+        const sorted = [...manyOffers].sort((a, b) => a.localeCompare(b));
+        await openEditorFor(names.many); await text(inOfferNote(sorted)).waitFor();
+        await button('Delete this dish').click(); await blockedPanel(names.many, sorted); await fits(width);
+        await text(dishInOfferMessage(sorted)).waitFor(); assert.ok(dishInOfferMessage(sorted).includes('and 2 more'));
+        await page.screenshot({ path: `${shots}/${tag}-blocked-many-offers.png` });
+        await keepTheDish(); await closeEditorX();
+
+        // An 80-character dish name and a 40-character unbroken offer name stay inside the screen.
+        await openEditorFor(names.long); await text(inOfferNote([longOffer])).waitFor(); await fits(width);
+        await page.getByRole('dialog').last().getByRole('button', { name: 'Delete this dish', exact: true }).scrollIntoViewIfNeeded();
+        const [noteBox, switchBox, deleteBox] = await Promise.all([text(inOfferNote([longOffer])).boundingBox(), page.getByRole('dialog').last().getByRole('switch', { name: feature, exact: true }).boundingBox(), page.getByRole('dialog').last().getByRole('button', { name: 'Delete this dish', exact: true }).boundingBox()]);
+        assert.ok(noteBox.y >= switchBox.y + switchBox.height && noteBox.y + noteBox.height <= deleteBox.y + 1, 'the note sits between the toggles and Delete this dish');
+        await page.screenshot({ path: `${shots}/${tag}-editor-note-long.png` });
+        await button('Delete this dish').click(); await blockedPanel(names.long, [longOffer]); await fits(width);
+        await page.screenshot({ path: `${shots}/${tag}-blocked-long-names.png` });
+        await keepTheDish(); await closeEditorX();
+
+        // The race: the editor knew of no offer, then the server refuses. The error alone explains it, naming the offers; Delete dish was a real request.
+        const raceId = id(names.race), raceOffers = ['Lunch special', 'Weekend thali'];
+        await openEditorFor(names.race); await eventually(() => offerReads.includes(raceId));
+        assert.equal(await page.getByText(/^In offers?: /).count(), 0, 'nothing known yet');
+        await button('Delete this dish').click(); await focused(`Delete ${names.race}?`);
+        await button('Delete dish').click();
+        await eventually(() => deleteAttempts.includes(raceId)); assert.ok(!deletes.includes(raceId), 'the database kept the dish');
+        await blockedPanel(names.race, raceOffers); await fits(width);
+        await page.screenshot({ path: `${shots}/${tag}-blocked-race.png` });
+        await keepTheDish(); await text(inOfferNote(raceOffers)).waitFor(); // learned from the refusal
+        await button('Delete this dish').click(); await blockedPanel(names.race, raceOffers);
+        await markUnavailable(names.race);
+
+        // The race when the offers' names cannot be read: still blocked, still a way out, "an offer".
+        const unknownId = id(names.unknown);
+        await openEditorFor(names.unknown); await eventually(() => offerReads.includes(unknownId));
+        await button('Delete this dish').click(); await focused(`Delete ${names.unknown}?`); await button('Delete dish').click();
+        await blockedPanel(names.unknown, []); await fits(width);
+        assert.equal(await page.getByRole('dialog').last().getByText(dishInOfferMessage([]), { exact: true }).count(), 1);
+        assert.equal(await page.getByText(/^In offers?: /).count(), 0, 'no names to show');
+        await keepTheDish(); await closeEditorX();
+        assert.ok(!deletes.includes(unknownId));
+
+        // Past orders keep the dish (80-character name): learned from the refusal alone, no offers involved, the same panel and the same way out.
+        const ordersId = id(names.orders);
+        await openEditorFor(names.orders); await eventually(() => offerReads.includes(ordersId));
+        assert.equal(await page.getByText(/^In offers?: /).count(), 0, 'nothing is read about orders beforehand');
+        await button('Delete this dish').click(); await focused(`Delete ${names.orders}?`); await button('Delete dish').click();
+        await eventually(() => deleteAttempts.includes(ordersId)); assert.ok(!deletes.includes(ordersId), 'the database kept the dish');
+        await blockedPanel(names.orders, [], { orders: true }); await fits(width);
+        await page.screenshot({ path: `${shots}/${tag}-blocked-orders.png` });
+        const attemptsOrders = deleteAttempts.length;
+        await keepTheDish(); assert.equal(patches.filter(patch => patch.id === ordersId).length, 0, 'Keep the dish changes nothing');
+        await button('Delete this dish').click(); await blockedPanel(names.orders, [], { orders: true });
+        assert.equal(deleteAttempts.length, attemptsOrders, 'once refused, the editor does not ask the database again');
+        await markUnavailable(names.orders);
+
+        // On past orders and in offers: the offers are the reason given, with their names, whichever table the database names first.
+        const bothId = id(names.both), bothOffers = ['Lunch special', 'Weekend thali'];
+        await openEditorFor(names.both); await eventually(() => offerReads.includes(bothId));
+        await button('Delete this dish').click(); await focused(`Delete ${names.both}?`); await button('Delete dish').click();
+        await blockedPanel(names.both, bothOffers); await fits(width);
+        assert.equal(await page.getByText('This dish is on past orders', { exact: false }).count(), 0, 'only the offers are given as the reason');
+        await keepTheDish(); await closeEditorX();
+        assert.ok(!deletes.includes(bothId));
+
+        if (width === 390) {
+          // Already unavailable: the reason is given, with nothing to offer but Keep.
+          await openEditorFor(names.off); await text(inOfferNote(['Lunch special'])).waitFor();
+          await button('Delete this dish').click(); await blockedPanel(names.off, ['Lunch special'], { unavailable: true });
+          await keepTheDish(); await closeEditorX();
+          // Marking fails: the panel gets out of the way and the error sits beside Save; nothing was deleted and the dish is unchanged.
+          await openEditorFor(names.fail); await text(inOfferNote(['Lunch special'])).waitFor();
+          await button('Delete this dish').click(); await blockedPanel(names.fail, ['Lunch special']);
+          failPatch = true; const before = patches.length; await button(dishDeleteCopy.markUnavailable).click();
+          await heading().waitFor({ state: 'detached' }); await text('Could not save dish').waitFor(); await focused('Delete this dish');
+          assert.equal(patches.length, before + 1); assert.equal(dishes.find(row => row.name === names.fail).available, true); assert.ok(!deletes.includes(id(names.fail)));
+          await closeEditorX();
+          // Unsaved edits are saved together with the switch, and the panel says so.
+          await openEditorFor(names.dirty); await text(inOfferNote(['Weekend thali'])).waitFor();
+          await page.getByRole('dialog').last().getByLabel('Description (optional)', { exact: true }).fill('Changed before deleting.');
+          await button('Delete this dish').click(); await blockedPanel(names.dirty, ['Weekend thali']);
+          await text('Your other changes on this form are saved too.').waitFor();
+          await markUnavailable(names.dirty); assert.equal(patches.at(-1).values.description, 'Changed before deleting.');
+          // On past orders and already unavailable: the reason, with nothing to offer but Keep.
+          await openEditorFor(names.ordersOff); await button('Delete this dish').click(); await focused(`Delete ${names.ordersOff}?`); await button('Delete dish').click();
+          await blockedPanel(names.ordersOff, [], { orders: true, unavailable: true }); await keepTheDish(); await closeEditorX();
+          // A refusal that is not about offers or orders is still the plain error in the confirm panel, not the blocked panel.
+          await openEditorFor(names.other); await button('Delete this dish').click(); await focused(`Delete ${names.other}?`); await button('Delete dish').click();
+          await text('Could not delete dish').waitFor(); assert.equal(await heading().count(), 0); assert.equal(await button(dishDeleteCopy.markUnavailable).count(), 0);
+          await button('Keep dish').click(); await closeEditorX();
+        }
+        console.log(`PASS ${slug} owner menu at ${width}px: a dish in an offer cannot be deleted; offers named (1, many, long, race, unknown), past orders, "${dishDeleteCopy.markUnavailable}" saves it unavailable, "${dishDeleteCopy.keep}" changes nothing`);
+      }
+      // A category that still has dishes cannot be deleted (empty-only), so no dish in an offer can be orphaned that way either.
+      await button('Manage categories').click(); await focused('Categories');
+      assert.equal(await button('Delete category Snacks').isDisabled(), true, 'Snacks still has dishes'); assert.equal(await button('Delete category Thalis').isDisabled(), true);
+      await button('Done').click(); await focused('Manage categories');
+      assert.equal(deleteAttempts.filter(attempt => blockedDeletes.has(attempt)).length > 0, true);
+      assert.deepEqual(deletes.filter(attempt => blockedDeletes.has(attempt) || ordersBlocked.has(attempt) || otherBlocked.has(attempt)), [], 'no dish that sits in an offer or is on past orders was ever deleted');
       assert.deepEqual(errors, []); assert.deepEqual(external, []);
     } finally { await context.close(); await owner.close(); }
   }
 } finally { await browser?.close(); }
 async function eventually(check) {
-  for (let i = 0; i < 200; i++) { if (await check()) return; await new Promise(resolve => setTimeout(resolve, 25)); }
+  for (let i = 0; i < 1200; i++) { if (await check()) return; await new Promise(resolve => setTimeout(resolve, 25)); } // up to 30 s: a loaded runner answers the editor's three pre-check reads late
   assert.fail('Condition did not become true');
 }
