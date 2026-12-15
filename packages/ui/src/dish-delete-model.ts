@@ -58,3 +58,21 @@ export function dishInOfferFromError(error: unknown): string[] | null {
   const names = (error as { offerNames?: unknown }).offerNames;
   return cleanOfferNames(Array.isArray(names) ? names : []);
 }
+
+export const dishHasOrdersCode = 'DISH_HAS_ORDERS';
+/** Why a dish cannot be deleted: offers hold it (names may be empty when unknown), or past orders keep it. */
+export type DeleteBlock = { kind: 'offers'; names: string[] } | { kind: 'orders' };
+
+/** The reason a delete was refused, from the error alone; null when the error is anything else. */
+export function dishDeleteBlockFromError(error: unknown): DeleteBlock | null {
+  const names = dishInOfferFromError(error);
+  if (names) return { kind: 'offers', names };
+  if (typeof error === 'object' && error !== null && (error as { code?: unknown }).code === dishHasOrdersCode) return { kind: 'orders' };
+  return null;
+}
+
+/** The blocked panel's text for either reason. */
+export function dishDeleteBlockMessage(block: DeleteBlock, unavailable = false): string {
+  if (block.kind === 'offers') return dishInOfferMessage(block.names, unavailable);
+  return `This dish is on past orders, so it can't be deleted. ${unavailable ? 'It is already marked unavailable, so customers cannot order it.' : 'You can mark it unavailable instead: customers can no longer order it, and your order history keeps it.'}`;
+}

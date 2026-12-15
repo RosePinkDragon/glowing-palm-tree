@@ -405,9 +405,19 @@ export class DishInOfferError extends ServiceError {
     this.name = 'DishInOfferError'; this.offerNames = offerNames;
   }
 }
+/** A dish that was ever ordered cannot be deleted (order_items.menu_item_id has no ON DELETE action), so past orders keep their lines. `code` is DISH_HAS_ORDERS. */
+export class DishHasOrdersError extends ServiceError {
+  constructor(cause?: unknown) {
+    super('INVALID_MENU_ITEM', "This dish is on past orders, so it can't be deleted. You can mark it unavailable instead.", cause, 'DISH_HAS_ORDERS');
+    this.name = 'DishHasOrdersError';
+  }
+}
 /** Is this the database refusing to delete a dish because an offer lists it (foreign key violation on offer_dishes)? Other foreign keys are not this. */
 export const isDishInOfferViolation = (error: { code?: string; message?: string; details?: string | null } | null | undefined): boolean =>
   !!error && error.code === '23503' && /offer_dishes/.test(`${error.message ?? ''} ${error.details ?? ''}`);
+/** Is this the database refusing to delete a dish because past order lines point at it (foreign key violation on order_items)? */
+export const isDishOnOrdersViolation = (error: { code?: string; message?: string; details?: string | null } | null | undefined): boolean =>
+  !!error && error.code === '23503' && /order_items/.test(`${error.message ?? ''} ${error.details ?? ''}`);
 const offerKinds: ReadonlySet<string> = new Set(['percent', 'flat', 'free_delivery', 'dish_price']);
 const clockPattern = /^(?:[01][0-9]|2[0-3]):[0-5][0-9]$/;
 const instant = (v: unknown): number | null => typeof v === 'string' && v.trim() !== '' && Number.isFinite(Date.parse(v)) ? Date.parse(v) : null;
@@ -1659,10 +1669,12 @@ export function createMarketServices(options: ServiceOptions) {
     const db = requireClient(); const business = await requireAdminBusiness();
     const { data, error } = await db.from('menu_items').delete().eq('id', id).eq('business_id', business.id).select('id').maybeSingle();
     inactiveSessionError(error);
-    if (isDishInOfferViolation(error)) {
-      // Name the offers when they can be read; the dish is blocked either way.
+    if (isDishInOfferViolation(error) || isDishOnOrdersViolation(error)) {
+      // Name the offers when they can be read; the dish is blocked either way. A dish can be both in an offer and on past orders, and Postgres reports whichever
+      // foreign key it checks first (the order is not something to rely on). So the offers are always looked up: if any hold the dish, that is the reason given.
       const names = await listDishOffers(id).then(refs => refs.map(ref => ref.name), () => []);
-      throw new DishInOfferError(names, error);
+      if (isDishInOfferViolation(error) || names.length) throw new DishInOfferError(names, error);
+      throw new DishHasOrdersError(error);
     }
     fail(error, 'Could not delete menu item');
     if (!data) throw new ServiceError('NOT_FOUND', 'Menu item was not found in this business.');
