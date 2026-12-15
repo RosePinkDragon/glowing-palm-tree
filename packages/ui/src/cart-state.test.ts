@@ -209,6 +209,18 @@ test('reorder uses fresh same-restaurant dishes and original quantities, names s
   assert.throws(() => prepareReorder(pastOrder({ businessId: 'kokani-dine-inn' }), [fresh], business), /this restaurant/);
 });
 
+test('reorder of an order placed at a dish special price copies the quantity only: the cart gets the current menu price and no old special (#182)', () => {
+  const special = { menuItemId: item.id, name: 'Dish', quantity: 2, unitPricePaise: 25000, lineTotalPaise: 39800, dishDiscountPaise: 10200, dishOffer: { id: 'happy', name: 'Happy hour', kind: 'dish_price' as const, pricePaise: 19900 } };
+  const order = pastOrder({ subtotalPaise: 39800, totalPaise: 39800, dishDiscountPaise: 10200, lines: [special] });
+  const frozen = JSON.stringify(order);
+  const fresh = { ...item, pricePaise: 27000 };
+  const result = prepareReorder(order, [fresh], business);
+  assert.deepEqual(result.lines, [{ item: fresh, quantity: 2 }]);
+  assert.equal(result.lines[0].item.pricePaise, 27000, 'the current menu price, not the 250 menu or 199 special of the old order');
+  assert.doesNotMatch(JSON.stringify(result.lines), /19900|10200|Happy hour|dishOffer/, 'nothing of the old special is copied into the cart');
+  assert.equal(JSON.stringify(order), frozen);
+});
+
 test('a reorder choice binds the latest locked cart revision, including an initially empty cart changed in another tab', async () => {
   const storage = memory(), a = new CustomerCartStore(business, storage), b = new CustomerCartStore(business, storage);
   await a.setIdentity('a'); await b.setIdentity('a');

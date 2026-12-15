@@ -1,7 +1,8 @@
 import { Text, View } from 'react-native';
-import { formatINRFromPaise } from '@market/core';
+import { formatINRFromPaise, type OrderLine } from '@market/core';
 import { useFamilies } from './DishAction';
 import { DARK_OFFER_CHIP, isRealDiscount, offerChipText, specialPriceText, wasNowLabel, type DishSpecial } from './dish-special-display';
+import { dishDiscountText, orderLineLabel, ownerLineLabel, ownerPriceLine, savedText, type OrderLineSpecial } from './order-pricing-model';
 import { useMarketTheme } from './theme';
 
 /** The group label already says everything, so the pieces inside stay out of screen readers and the tab order (as the dish photo does). */
@@ -37,4 +38,45 @@ export function DishPrice({ menuPaise, special, size, lineHeight = size + 6, hea
     <Text {...hiddenFromReader} style={{ color: ink, ...(heading ? f.heading(size, lineHeight) : f.semi(size, lineHeight)) }}>{specialPriceText(special.specialPricePaise)}</Text>
     {chip ? <OfferChip offerName={special.offerName} onDark={onDark} hidden /> : null}
   </View>;
+}
+
+/** Under an order line with a special price (#182 D3b): the offer chip with its name, and what it saved ("You saved ₹102"; the owner reads "Dish discount −₹102"). Wraps at 320 px. */
+export function OrderLineOffer({ special, owner = false, end = false, saved = true }: { special: OrderLineSpecial; owner?: boolean; /** False on a cancelled order: the chip stays, the saving is not claimed. */ saved?: boolean; /** Right-aligned, under a right-aligned line (the order page while the order is in progress). */ end?: boolean }) {
+  const { colors } = useMarketTheme();
+  const f = useFamilies();
+  return <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: end ? 'flex-end' : 'flex-start', columnGap: 8, rowGap: 2, minWidth: 0, maxWidth: '100%' }}>
+    <OfferChip offerName={special.offerName} />
+    {saved || owner ? <Text style={{ flexShrink: 1, minWidth: 0, color: colors.primary, ...f.semi(14, 20) }}>{owner ? dishDiscountText(special.savingsPaise) : savedText(special.savingsPaise)}</Text> : null}
+  </View>;
+}
+
+/**
+ * One placed-order line that was charged a special price: "2 × Butter chicken" with the menu total struck above the total charged, then the offer chip and the saving.
+ * Read aloud as one group, like the cart line. The owner also sees the menu and special price of one portion. `children` (the diet mark) stay inside the group.
+ * Draw a line with no special as before: this is only for lines `orderLineSpecial` accepts.
+ */
+export function SpecialOrderLine({ line, special, owner = false, muted = false, saved = true, children }: { line: OrderLine; special: OrderLineSpecial; owner?: boolean; muted?: boolean; /** False on a cancelled order. */ saved?: boolean; children?: React.ReactNode }) {
+  const { colors } = useMarketTheme();
+  const f = useFamilies();
+  const ink = muted ? colors.muted : colors.ink;
+  return <View role="group" accessibilityLabel={owner ? ownerLineLabel(line, special) : orderLineLabel(line, special, saved)} style={{ gap: 2, minWidth: 0 }}>
+    <View style={{ flexDirection: 'row', alignItems: 'flex-start', justifyContent: 'space-between', gap: 12 }}>
+      <Text style={{ flex: 1, flexShrink: 1, minWidth: 0, color: ink, ...f.body(15, 22) }}>{`${line.quantity} × ${line.name}`}</Text>
+      <View style={{ alignItems: 'flex-end' }}>
+        <Text aria-hidden style={{ color: colors.muted, textDecorationLine: 'line-through', ...f.body(13, 18) }}>{formatINRFromPaise(special.menuTotalPaise)}</Text>
+        <Text style={{ color: ink, ...f.semi(15, 22) }}>{formatINRFromPaise(special.totalPaise)}</Text>
+      </View>
+    </View>
+    {owner ? <Text style={{ color: colors.muted, ...f.body(14, 20) }}>{ownerPriceLine(special)}</Text> : null}
+    <OrderLineOffer special={special} owner={owner} saved={saved} />
+    {children}
+  </View>;
+}
+
+/** A bill row of a placed order whose label may be a long offer name ("Discount (…)"): the label wraps instead of pushing the amount off the screen. */
+export function OrderBillLine({ label, value, color, bold = false }: { label: string; value: string; color?: string; bold?: boolean }) {
+  const { colors } = useMarketTheme();
+  const f = useFamilies();
+  const style = { color: color ?? colors.ink, ...(bold ? f.semi(15, 22) : f.body(15, 22)) };
+  return <View style={{ flexDirection: 'row', alignItems: 'flex-start', justifyContent: 'space-between', gap: 12 }}><Text style={{ ...style, flex: 1, flexShrink: 1, minWidth: 0 }}>{label}</Text><Text style={style}>{value}</Text></View>;
 }

@@ -12,6 +12,8 @@ import { businessContactLinks, supportConfig } from './support-model';
 import { PhoneText, useDialMode } from './PhoneAction';
 import { useSupportOrders } from './useSupportOrders';
 import { orderName } from './CustomerOrderStatus';
+import { SpecialOrderLine } from './DishPrice';
+import { orderBill, orderLineSpecial, savedText, showsSaved } from './order-pricing-model';
 import { sameIdentity, type Identity } from './checkout-state';
 
 /** `hidden`: Help's visible title is the screen header; this stays as the focus target and the page's h1 for assistive technology. */
@@ -93,7 +95,7 @@ export function CustomerSupport({ businessId, market, go, orderReference }: { bu
         <MarketText variant="eyebrow">Selected active order</MarketText>
         <View style={{ gap: 2 }}><MarketText variant="muted">Order reference</MarketText><Text selectable style={{ color: colors.ink, ...f.semi(17, 24) }}>{orderName(order)}</Text></View>
         <View role="status" accessibilityLiveRegion="polite" style={{ alignSelf: 'flex-start', flexDirection: 'row', alignItems: 'center', gap: 7, borderRadius: 999, backgroundColor: pill.fill, paddingHorizontal: 12, paddingVertical: 5 }}><View aria-hidden style={{ width: 7, height: 7, borderRadius: 4, backgroundColor: pill.dot }} /><Text style={{ color: pill.text, ...f.semi(14, 20) }}>Status: {order.status.replaceAll('_', ' ')}</Text></View>
-        <View style={{ gap: 2 }}>{order.lines.map((line, i) => <MarketText key={`${line.menuItemId}-${i}`} variant="muted">{line.quantity} × {line.name} · {formatINRFromPaise(line.lineTotalPaise)}</MarketText>)}<MarketText variant="muted">Total: {formatINRFromPaise(order.totalPaise)}</MarketText></View>
+        <View style={{ gap: 2 }}>{order.lines.map((line, i) => { const special = orderLineSpecial(line); return special ? <SpecialOrderLine key={`${line.menuItemId}-${i}`} line={line} special={special} muted saved={showsSaved(order)} /> : <MarketText key={`${line.menuItemId}-${i}`} variant="muted">{line.quantity} × {line.name} · {formatINRFromPaise(line.lineTotalPaise)}</MarketText>; })}<MarketText variant="muted">Total: {formatINRFromPaise(order.totalPaise)}</MarketText>{orderBill(order).hasSpecial && showsSaved(order) ? <MarketText variant="muted">{savedText(orderBill(order).savedPaise)}</MarketText> : null}</View>
         <MarketButton label="View selected order" variant="secondary" onPress={() => go(`/orders/${order.id}`)} />
       </View> : null}
       <MarketText>Questions about your order? Get in touch with {name}.</MarketText>

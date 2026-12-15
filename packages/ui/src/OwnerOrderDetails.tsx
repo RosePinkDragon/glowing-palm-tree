@@ -3,6 +3,8 @@ import { Pressable, Text, View } from 'react-native';
 import { addressTitle, formatINRFromPaise, type Order } from '@market/core';
 import { MarketButton, MarketLinkButton, MarketStatus, MarketText } from './components';
 import { DietMark } from './DietMark';
+import { OrderBillLine, SpecialOrderLine } from './DishPrice';
+import { orderBill, orderLineSpecial, ownerBillLabels } from './order-pricing-model';
 import { MarketLine, MarketSection } from './MarketList';
 import { MarketPill } from './MarketChips';
 import { AccessiblePanel, capturePanelFocus, restorePanelFocus } from './AccessiblePanel';
@@ -46,6 +48,7 @@ export function OwnerOrderDetails({ queue, orderId, now, onClose }: { queue: Own
   </AccessiblePanel>;
 
   const reference = ownerReference(order);
+  const bill = orderBill(order);
   const busy = queue.busyIds.has(order.id);
   const locked = busy || queue.demo;
   const next = nextAction(order.status);
@@ -86,11 +89,19 @@ export function OwnerOrderDetails({ queue, orderId, now, onClose }: { queue: Own
       </View>
     </MarketSection>
     <MarketSection title="Items">
-      {order.lines.map((line, index) => <View key={`${line.menuItemId}-${index}`} style={{ gap: 4 }}><MarketLine left={<><Text style={{ fontWeight: '700' }}>{line.quantity}</Text>{` × ${line.name}`}</>} right={formatINRFromPaise(line.lineTotalPaise)} /><DietMark diet={line.diet} /></View>)}
+      {order.lines.map((line, index) => {
+        const special = orderLineSpecial(line);
+        return special ? <SpecialOrderLine key={`${line.menuItemId}-${index}`} line={line} special={special} owner><DietMark diet={line.diet} /></SpecialOrderLine>
+          : <View key={`${line.menuItemId}-${index}`} style={{ gap: 4 }}><MarketLine left={<><Text style={{ fontWeight: '700' }}>{line.quantity}</Text>{` × ${line.name}`}</>} right={formatINRFromPaise(line.lineTotalPaise)} /><DietMark diet={line.diet} /></View>;
+      })}
       <View style={{ borderTopWidth: 1, borderTopColor: colors.border, borderStyle: 'dashed', paddingTop: 10, gap: 4 }}>
-        <MarketLine left="Items" right={formatINRFromPaise(order.subtotalPaise)} />
+        {bill.hasSpecial ? <>
+          <MarketLine left={ownerBillLabels.itemTotal} right={formatINRFromPaise(bill.itemTotalPaise)} />
+          <MarketLine left={ownerBillLabels.special} right={minus(bill.specialPaise)} />
+          <MarketLine bold left={ownerBillLabels.subtotal} right={formatINRFromPaise(bill.subtotalPaise)} />
+        </> : <MarketLine left={ownerBillLabels.plain} right={formatINRFromPaise(order.subtotalPaise)} />}
         <MarketLine left="Delivery" right={formatINRFromPaise(order.deliveryFeePaise)} />
-        {order.discountPaise ? <MarketLine left={discountLabel(order.offer)} right={minus(order.discountPaise)} /> : null}
+        {order.discountPaise ? bill.hasSpecial ? <OrderBillLine label={discountLabel(order.offer)} value={minus(order.discountPaise)} /> : <MarketLine left={discountLabel(order.offer)} right={minus(order.discountPaise)} /> : null}
       </View>
       <View style={{ padding: 12, borderRadius: 12, backgroundColor: colors.tint }}><MarketLine bold left="Collect in cash" right={<Text style={{ color: colors.ink, fontSize: 22, lineHeight: 28, ...(fonts.heading ? { fontFamily: fonts.heading } : { fontWeight: '700' as const }) }}>{formatINRFromPaise(order.totalPaise)}</Text>} /></View>
     </MarketSection>

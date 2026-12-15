@@ -21,7 +21,8 @@
       "tests/browser/owner48.mjs",
       "tests/browser/owner53name.mjs",
       "tests/browser/owner58.mjs",
-      "tests/browser/owner60.mjs"
+      "tests/browser/owner60.mjs",
+      "tests/browser/customer-dish-offers-orders182.mjs"
     ],
     "telemetry": [
       { "script": "scripts/check-telemetry-privacy.mjs", "args": ["--negative-control"], "env": { "TELEMETRY_BRAND": "ammu-sammu" } },
