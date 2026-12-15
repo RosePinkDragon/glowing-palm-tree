@@ -107,7 +107,7 @@ function BillRow({ label, value, muted }: { label: string; value: string; muted?
   const { colors } = useMarketTheme();
   const fonts = useMarketFonts();
   const style = { color: muted ? colors.muted : colors.ink, fontSize: 15, lineHeight: 22, ...(fonts.body ? { fontFamily: fonts.body } : {}) };
-  return <View style={{ flexDirection: 'row', justifyContent: 'space-between', gap: 12 }}><Text style={style}>{label}</Text><Text style={style}>{value}</Text></View>;
+  return <View style={{ flexDirection: 'row', justifyContent: 'space-between', gap: 12 }}><Text style={{ ...style, flexShrink: 1, minWidth: 0 }}>{label}</Text><Text style={style}>{value}</Text></View>;
 }
 
 export function CartPage(p: CartPageProps) {
